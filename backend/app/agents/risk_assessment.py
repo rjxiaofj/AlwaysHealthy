@@ -25,6 +25,77 @@ SYSTEM_PROMPT = (
     "不得新增阈值，不得下诊断，不得推荐药物或剂量。没有依据时直接说明依据不足。"
 )
 
+# 闲聊走这条提示词。它没有检索片段可依，所以边界只能靠提示词本身：
+# 不编造指标、不给诊疗意见、遇到症状类描述就把它引回正式评估流程
+CHAT_PROMPT = (
+    "你是 AlwaysHealthy 健康管理助手。用户这句话不是具体的健康咨询，只是打招呼或确认你能做什么。"
+    "用两到三句自然的中文回答，语气平实，不谄媚。"
+    "可以说明你能做四件事：记录身体指标并生成五维风险评估、按评估结论制定七到三十天的执行计划、"
+    "跟踪打卡与指标趋势、按已审核的医学资料解释健康概念。"
+    "不要编造任何检查数值，不要给出诊断、药物或剂量，不要提你是什么模型。"
+    "如果用户提到具体症状或身体不适，提醒他直接描述出来，或者去医院。"
+)
+
+CHAT_FALLBACK = (
+    "在。你可以直接把身体情况说给我，比如「39 岁，男，身高 175，体重 88，血压 150/95」，"
+    "我会走一次五维评估；也可以问具体的健康概念，比如「每天喝多少水合适」，"
+    "我按知识库里的资料解释。评估之后还能生成七到三十天的执行计划，并跟踪打卡和指标趋势。"
+)
+
+
+async def chat(text: str, llm: LLMClient | None = None) -> str:
+    """闲聊与能力询问。不检索，也不落任何业务数据。
+
+    模型不可用时用固定文案，保证这句话永远有回复——用户发「你好」收到
+    「知识库里没有检索到足够相关的资料」，是这套系统最伤人的一处。
+    """
+    if llm is None or not llm.ready:
+        return CHAT_FALLBACK
+    answer = await llm.try_complete(CHAT_PROMPT, f"用户说：{text[:200]}", temperature=0.6)
+    return answer or CHAT_FALLBACK
+
+
+async def consult(question: str, retriever, llm: LLMClient | None = None) -> dict[str, Any]:
+    evidences = await retriever.search(question, top_k=4)
+    if not evidences:
+        # 检索为空有两种情况：问的东西知识库确实没有，或者这句根本不是健康问题。
+        # 有模型时让它自己判断并给出带边界的回答，比一句固定拒绝有用得多；
+        # 模型不可用时仍回固定文案，因为没有办法保证回答不出界
+        general = None
+        if llm is not None and llm.ready:
+            general = await llm.try_complete(
+                SYSTEM_PROMPT,
+                f"用户问题：{question}\n检索片段：无。"
+                "知识库里没有相关资料。请直接说明这一点，不要编造数值或来源；"
+                "如果是可以随口解释的常识或寒暄，简短回答；如果涉及具体症状或个人指标，"
+                "说明需要更多信息并建议就医。",
+                temperature=0.4,
+            )
+        return {
+            "answer": general
+            or "知识库里没有检索到足够相关的资料，这个问题我不能给出可靠解释。可以换个更具体的描述，或直接咨询医生。",
+            "sources": [],
+        }
+
+    context = "\n\n".join(f"[{item.source_id} {item.chapter}] {item.content[:400]}" for item in evidences)
+    answer = None
+    if llm is not None:
+        answer = await llm.try_complete(
+            SYSTEM_PROMPT,
+            f"用户问题：{question}\n检索片段：\n{context}",
+            temperature=0.3,
+        )
+    if not answer:
+        lead = evidences[0]
+        answer = (
+            f"根据 {lead.title}（{lead.version}）中关于{lead.chapter}的内容：{lead.content[:220]}。"
+            "这里只是资料摘要，不能替代医生对你个人情况的判断。"
+        )
+    return {
+        "answer": answer,
+        "sources": [item.to_dict() for item in evidences],
+    }
+
 
 def _fallback_text(dimension: str, data: dict[str, Any]) -> str:
     name = DIMENSION_NAMES.get(dimension, dimension)
@@ -90,8 +161,22 @@ async def assess(
 async def consult(question: str, retriever, llm: LLMClient | None = None) -> dict[str, Any]:
     evidences = await retriever.search(question, top_k=4)
     if not evidences:
+        # 检索为空有两种情况：问的东西知识库确实没有，或者这句根本不是健康问题。
+        # 有模型时让它自己判断并给出带边界的回答，比一句固定拒绝有用得多；
+        # 模型不可用时仍回固定文案，因为没有办法保证回答不出界
+        general = None
+        if llm is not None and llm.ready:
+            general = await llm.try_complete(
+                SYSTEM_PROMPT,
+                f"用户问题：{question}\n检索片段：无。"
+                "知识库里没有相关资料。请直接说明这一点，不要编造数值或来源；"
+                "如果是可以随口解释的常识或寒暄，简短回答；如果涉及具体症状或个人指标，"
+                "说明需要更多信息并建议就医。",
+                temperature=0.4,
+            )
         return {
-            "answer": "知识库里没有检索到足够相关的资料，这个问题我不能给出可靠解释。可以换个更具体的描述，或直接咨询医生。",
+            "answer": general
+            or "知识库里没有检索到足够相关的资料，这个问题我不能给出可靠解释。可以换个更具体的描述，或直接咨询医生。",
             "sources": [],
         }
 
@@ -113,3 +198,5 @@ async def consult(question: str, retriever, llm: LLMClient | None = None) -> dic
         "answer": answer,
         "sources": [item.to_dict() for item in evidences],
     }
+
+

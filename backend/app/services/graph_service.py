@@ -34,6 +34,7 @@ NODE_LABELS = {
     "final_check": "输出前安全复核",
     "report": "正在生成健康报告",
     "consult": "正在检索健康资料",
+    "chat": "正在回复",
     "track": "正在分析执行情况",
     "report_query": "正在查询历史评估",
     "adjust": "正在调整计划",

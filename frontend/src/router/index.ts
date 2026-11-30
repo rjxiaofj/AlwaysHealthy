@@ -41,6 +41,7 @@ const adminRoutes: RouteRecordRaw[] = [
       { path: 'overview', name: 'admin-overview', component: () => import('@/views/AdminView.vue'), meta: { panel: 'overview' } },
       { path: 'analytics', redirect: '/admin/overview' },
       { path: 'accounts', name: 'admin-accounts', component: () => import('@/views/AdminView.vue'), meta: { panel: 'accounts' } },
+      { path: 'knowledge', name: 'admin-knowledge', component: () => import('@/views/AdminView.vue'), meta: { panel: 'knowledge' } },
       { path: 'audit', name: 'admin-audit', component: () => import('@/views/AdminView.vue'), meta: { panel: 'audit' } },
       { path: 'incidents', name: 'admin-incidents', component: () => import('@/views/AdminView.vue'), meta: { panel: 'incidents' } },
       { path: 'runtime', name: 'admin-runtime', component: () => import('@/views/AdminView.vue'), meta: { panel: 'runtime' } },

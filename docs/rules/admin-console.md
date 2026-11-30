@@ -32,6 +32,7 @@
 | --- | --- | --- |
 | 管理员总览 | `/admin/overview` | 用户总数、管理员数、待处置事件、今日登录失败、今日新增账号、服务状态，以及近 7 天新增账号与登录失败折线、账号角色/状态分布、审计动作 Top、事件分级、工作流状态 |
 | 账号 | `/admin/accounts` | 列表（搜索/筛选/分页）、角色变更、停用/启用、硬删除 |
+| 知识库 | `/admin/knowledge` | 资料清单（搜索/状态筛选）、新建/修改/停用/删除、正文分章节预览、索引重建 |
 | 审计 | `/admin/audit` | `security_audit_logs` 分页查询，按 action / actor / result 过滤 |
 | 安全事件 | `/admin/incidents` | 列表（按 status/severity 筛选）、`open -> resolved` 处置 |
 | 模型与 Agent | `/admin/runtime` | 模型参数在线管理、Agent 清单加载状态、工作流运行统计、知识库状态 |
@@ -71,6 +72,18 @@
 - 时间归日按业务时区（`BUSINESS_TZ`）算，不在 SQL 里按天分组——SQLite 与 Postgres 对带时区时间戳的 `date()` 语义不同，同一份 SQL 会切出不同日界。
 - 图表手写 SVG / div，不引图表库；颜色走 CSS 变量，深浅主题自动跟随。
 
+### 知识库管理
+
+- `GET /admin/knowledge/sources` 列出 `knowledge/*.md` 的台账，支持 `keyword`（编号/标题/机构模糊）与 `effective_status`（active/archived）过滤，同时返回当前索引切片数。
+- `GET /admin/knowledge/sources/{source_id}` 返回文件头元数据、正文与按 `## ` 切出的章节（含每节是否可索引）。正文只在这个后台接口出，不进用户端。
+- `POST /admin/knowledge/sources` 新建资料：写文件 + 同步台账。`source_id` 是文件名与台账主键，只允许字母开头的字母/数字/下划线、3 到 64 位；建后不可改；正文至少 40 字；元数据值含 `---` 直接拒绝（会切断文件头分隔符）。
+- `PATCH /admin/knowledge/sources/{source_id}` 改资料：字段不传表示不动，正文不传保留原正文。
+- `DELETE /admin/knowledge/sources/{source_id}` 删除：删文件 + 删台账，二者都不存在返回 404。
+- 停用语义只改文件头 `effective_status: archived`，不删文件；检索器在建索引时跳过停用资料，关键词与向量两条通道同时生效。
+- `POST /admin/knowledge/reindex` 手动重建索引，改过服务器上的 md 或换了检索通道后使用。
+- 写操作完成后就地重建检索单例并回写 `app.state.retriever` 与 `GraphDeps.retriever`，不重启进程新资料即可被检索到。
+- 新建/修改/删除/重建都写审计，`resource_type` 为 `knowledge_source` 或 `knowledge_base`。
+
 ### 模型与 Agent
 
 - 模型参数可在线修改并热生效：`llm_model`、`llm_api_key`、`embedding_backend`。
@@ -107,9 +120,13 @@
 
 2026-11-07 补齐：管理后台改为独立外壳 `AdminLayout`（`/admin` 不再挂在 `AppLayout` 下，侧边栏只剩管理菜单）、六个路由化面板、`GET /api/v1/admin/analytics` 与数据看板（7 日折线 + 五组分布条形）。详见 `docs/impact/2026-11-07-admin-shell-and-analytics.md`。
 
+2026-11-30 补齐：知识库可在后台维护（清单/详情/新建/修改/停用/删除/重建索引，写操作热生效不重启），删掉每页顶部的说明头卡改为紧凑工具行，闲聊意图（`small_talk`）独立成 `chat` 节点不再被检索空结果挡回。详见 `docs/impact/2026-11-30-admin-knowledge-and-chat.md`。
+
 ## 回归范围
 
 - `backend/tests/api/test_admin_console.py`：权限、字段范围、角色/状态/删除护栏、事件收敛、审计、模型参数、看板聚合。
+- `backend/tests/api/test_admin_knowledge.py`：知识库 401/403、编号与正文校验、`---` 注入拒绝、重复编号 409、停用后不进索引、删除、审计。
+- `backend/tests/unit/test_supervisor_intent.py`：寒暄 → `small_talk`，招呼后带身体数据/业务问题不走闲聊。
 - `backend/tests/api/test_auth_role.py`：邀请码注册这条建管理员入口。
 - `backend/tests/contract/test_frontend_types.py`：管理接口响应的字段一致性。
 - `frontend/src/layouts/AdminLayout.spec.ts`：侧边栏只含管理菜单、用户端入口不出现、菜单改路由、退出登录。

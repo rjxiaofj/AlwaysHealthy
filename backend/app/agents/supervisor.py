@@ -15,7 +15,109 @@ INTENT_STAGE = {
     "report": "report_query",
     "plan_adjust": "plan_adjust",
     "consult": "consult",
+    "small_talk": "small_talk",
 }
+
+# 打招呼、确认身份、道谢这一类，没有健康问题也没有身体数据。
+# 归到 consult 会被「检索不到片段」挡成一句冷冰冰的拒绝，用户感受就是模型不会说话
+GREETINGS = (
+    "你好",
+    "您好",
+    "hi",
+    "hello",
+    "嗨",
+    "在吗",
+    "在么",
+    "早上好",
+    "中午好",
+    "下午好",
+    "晚上好",
+    "早安",
+    "晚安",
+    "谢谢",
+    "多谢",
+    "感谢",
+    "辛苦了",
+    "你是谁",
+    "你叫什么",
+    "你能做什么",
+    "你会什么",
+    "怎么用",
+    "如何使用",
+)
+
+# 这些词一出现就说明用户确实在问健康或平台业务，不能当闲聊打发
+DOMAIN_WORDS = (
+    "血压",
+    "血糖",
+    "血脂",
+    "体重",
+    "身高",
+    "腰围",
+    "睡眠",
+    "心率",
+    "体温",
+    "bmi",
+    "运动",
+    "饮食",
+    "吃饭",
+    "减重",
+    "减肥",
+    "抽烟",
+    "吸烟",
+    "喝酒",
+    "饮酒",
+    "压力",
+    "焦虑",
+    "抑郁",
+    "情绪",
+    "失眠",
+    "头疼",
+    "头痛",
+    "头晕",
+    "胸痛",
+    "胸闷",
+    "喘",
+    "血糖",
+    "体检",
+    "用药",
+    "吃药",
+    "计划",
+    "打卡",
+    "指标",
+    "报告",
+    "档案",
+    "健康",
+    "医生",
+    "医院",
+    "症状",
+)
+
+
+def _is_greeting(text: str) -> bool:
+    """整句话只是招呼语时才算闲聊。
+
+    判断方式是「把招呼词全部挖掉，剩下的几乎没有内容」。这样「你好，我血压 150」
+    会剩下「我血压150」判为实质问题，「谢谢，那我还想问睡眠」也会剩下内容，
+    不会被一句寒暄挡掉。
+    """
+    normalized = re.sub(r"[\s，。！？、,.!?~～]+", "", text.lower())
+    if not normalized:
+        return False
+    if any(word in normalized for word in DOMAIN_WORDS):
+        return False
+    if len(re.findall(r"\d", normalized)) >= 2:
+        # 报了一串数字，交给 data_collector 走评估
+        return False
+
+    residue = normalized
+    hit = False
+    # 长词先挖，否则「早上好」会被「好」这类短词拆碎
+    for word in sorted(GREETINGS, key=len, reverse=True):
+        if word in residue:
+            hit = True
+            residue = residue.replace(word, "")
+    return hit and len(residue) <= 2
 
 
 def detect(text: str) -> str:
@@ -25,6 +127,8 @@ def detect(text: str) -> str:
     # 用户直接报了一串身体数据时按评估处理，不必等他说出评估两个字
     if len(data_collector.extract(text)) >= 2:
         return "assessment"
+    if _is_greeting(text):
+        return "small_talk"
     return "consult"
 
 

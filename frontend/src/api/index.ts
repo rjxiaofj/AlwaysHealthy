@@ -2,6 +2,8 @@ import { api, apiUrl } from './client'
 import type {
   AccountRole,
   AdminAnalytics,
+  AdminKnowledgeDetail,
+  AdminKnowledgeList,
   AdminOverview,
   AdminUser,
   AgentStatus,
@@ -98,6 +100,36 @@ export const adminApi = {
   agents: () => api<AgentStatus[]>('/admin/agents'),
   workflowStats: () => api<Record<string, number>>('/admin/workflow-stats'),
   knowledge: () => api<{ chunks: number }>('/admin/knowledge'),
+  knowledgeSources: (filters?: { keyword?: string; effective_status?: string }) =>
+    api<AdminKnowledgeList>('/admin/knowledge/sources', { params: filters }),
+  knowledgeDetail: (sourceId: string) =>
+    api<AdminKnowledgeDetail>(`/admin/knowledge/sources/${encodeURIComponent(sourceId)}`),
+  createKnowledge: (payload: KnowledgeSourcePayload) =>
+    api<KnowledgeSource>(`/admin/knowledge/sources`, { body: payload }),
+  updateKnowledge: (sourceId: string, payload: Partial<KnowledgeSourcePayload>) =>
+    api<KnowledgeSource>(`/admin/knowledge/sources/${encodeURIComponent(sourceId)}`, {
+      method: 'PATCH',
+      body: payload,
+    }),
+  deleteKnowledge: (sourceId: string) =>
+    api<null>(`/admin/knowledge/sources/${encodeURIComponent(sourceId)}`, { method: 'DELETE' }),
+  reindexKnowledge: () => api<{ synced: number; chunks: number }>('/admin/knowledge/reindex', { body: {} }),
+}
+
+/** 后台写入知识库的请求体，body 是 Markdown 正文 */
+export type KnowledgeSourcePayload = {
+  source_id: string
+  title: string
+  issuing_org?: string | null
+  document_type?: string
+  version?: string | null
+  publish_date?: string | null
+  effective_status?: 'active' | 'archived'
+  applicable_population?: string | null
+  dimensions?: string[]
+  original_url?: string | null
+  license_note?: string | null
+  body: string
 }
 
 export const profileApi = {

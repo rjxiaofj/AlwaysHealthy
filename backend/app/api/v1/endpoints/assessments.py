@@ -6,7 +6,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.agents import intervention, risk_assessment
 from app.agents.profile_validator import validate as validate_profile
 from app.api.deps import current_user, db_session
-from app.core.config import get_settings
 from app.core.exceptions import InvalidHealthData, NotFound
 from app.core.response import ok, paged
 from app.db.models import RiskAssessment, User
@@ -31,7 +30,7 @@ async def create_assessment(
         snapshot,
         request.app.state.retriever,
         request.app.state.llm,
-        use_llm=bool(get_settings().llm_api_key),
+        use_llm=request.app.state.llm.ready,
     )
     recommendations = intervention.build(risk)
     assessment = await assessment_service.save_assessment(

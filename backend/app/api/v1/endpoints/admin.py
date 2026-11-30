@@ -6,10 +6,26 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import admin_user, db_session, request_id
 from app.core.response import ok, paged
 from app.db.models import User
-from app.schemas.admin import RolePatchIn, RuntimePatchIn, StatusPatchIn
-from app.services import admin_service
+from app.repositories import chat as chat_repo
+from app.schemas.admin import KnowledgeSourceIn, KnowledgeSourcePatchIn, RolePatchIn, RuntimePatchIn, StatusPatchIn
+from app.services import admin_service, knowledge_service
+from app.tools.knowledge_base.retriever import reload_retriever
 
 router = APIRouter(prefix="/admin", tags=["admin"])
+
+
+def _apply_retriever(request: Request):
+    """知识库文件被改过之后，把新索引实例换到端点和图持有的那一份引用上。
+
+    图节点是 `partial(node, deps=deps)` 绑定的，`deps` 是同一个对象，
+    所以改 `deps.retriever` 就生效，不需要重建整张图。
+    """
+    retriever = reload_retriever()
+    request.app.state.retriever = retriever
+    deps = getattr(request.app.state, "graph_deps", None)
+    if deps is not None:
+        deps.retriever = retriever
+    return retriever
 
 
 @router.get("/overview")
@@ -186,3 +202,128 @@ async def knowledge_status(
 ):
     retriever = getattr(request.app.state, "retriever", None)
     return ok(request, admin_service.knowledge_status(retriever))
+
+
+@router.get("/knowledge/sources")
+async def list_knowledge_sources(
+    request: Request,
+    keyword: str | None = Query(default=None),
+    effective_status: str | None = Query(default=None),
+    user: User = Depends(admin_user),
+    session: AsyncSession = Depends(db_session),
+):
+    rows = await knowledge_service.list_sources(session)
+    items = [
+        row
+        for row in rows
+        if (not keyword or keyword.lower() in f"{row['source_id']}{row['title']}{row['issuing_org']}".lower())
+        and (not effective_status or row["effective_status"] == effective_status)
+    ]
+    retriever = getattr(request.app.state, "retriever", None)
+    return ok(
+        request,
+        {
+            "items": items,
+            "total": len(items),
+            "chunks": getattr(retriever, "size", 0),
+        },
+    )
+
+
+@router.get("/knowledge/sources/{source_id}")
+async def knowledge_source_detail(
+    source_id: str,
+    request: Request,
+    user: User = Depends(admin_user),
+):
+    return ok(request, knowledge_service.detail_of(source_id))
+
+
+@router.post("/knowledge/sources")
+async def create_knowledge_source(
+    request: Request,
+    payload: KnowledgeSourceIn,
+    user: User = Depends(admin_user),
+    session: AsyncSession = Depends(db_session),
+):
+    data = await knowledge_service.create_source(session, payload.model_dump())
+    chat_repo.audit(
+        session,
+        actor_user_id=user.id,
+        action="create_knowledge_source",
+        resource_type="knowledge_source",
+        resource_id=payload.source_id,
+        result="success",
+        request_id=request_id(request),
+    )
+    await session.commit()
+    _apply_retriever(request)
+    return ok(request, data, "资料已入库")
+
+
+@router.patch("/knowledge/sources/{source_id}")
+async def update_knowledge_source(
+    source_id: str,
+    request: Request,
+    payload: KnowledgeSourcePatchIn,
+    user: User = Depends(admin_user),
+    session: AsyncSession = Depends(db_session),
+):
+    changes = payload.model_dump(exclude_unset=True)
+    data = await knowledge_service.update_source(session, source_id, changes)
+    chat_repo.audit(
+        session,
+        actor_user_id=user.id,
+        action="update_knowledge_source",
+        resource_type="knowledge_source",
+        resource_id=source_id,
+        result="success",
+        request_id=request_id(request),
+    )
+    await session.commit()
+    _apply_retriever(request)
+    return ok(request, data, "资料已更新")
+
+
+@router.delete("/knowledge/sources/{source_id}")
+async def delete_knowledge_source(
+    source_id: str,
+    request: Request,
+    user: User = Depends(admin_user),
+    session: AsyncSession = Depends(db_session),
+):
+    await knowledge_service.delete_source(session, source_id)
+    chat_repo.audit(
+        session,
+        actor_user_id=user.id,
+        action="delete_knowledge_source",
+        resource_type="knowledge_source",
+        resource_id=source_id,
+        result="success",
+        request_id=request_id(request),
+    )
+    await session.commit()
+    _apply_retriever(request)
+    return ok(request, None, "资料已删除")
+
+
+@router.post("/knowledge/reindex")
+async def reindex_knowledge(
+    request: Request,
+    user: User = Depends(admin_user),
+    session: AsyncSession = Depends(db_session),
+):
+    """手动重建索引。改了服务器上的 md 文件、或者换了检索通道之后用这个。"""
+    synced = await knowledge_service.sync_sources(session)
+    chat_repo.audit(
+        session,
+        actor_user_id=user.id,
+        action="reindex_knowledge",
+        resource_type="knowledge_base",
+        resource_id="all",
+        result="success",
+        request_id=request_id(request),
+    )
+    await session.commit()
+    retriever = _apply_retriever(request)
+    return ok(request, {"synced": synced, "chunks": getattr(retriever, "size", 0)}, "索引已重建")

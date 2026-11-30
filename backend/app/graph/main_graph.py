@@ -40,6 +40,7 @@ def route_intent(state: HealthState) -> str:
         "health_tracking": "track",
         "report_query": "report_query",
         "plan_adjust": "adjust",
+        "small_talk": "chat",
     }
     return mapping.get(intent, "consult")
 
@@ -97,6 +98,7 @@ def build_main_graph(deps: GraphDeps, checkpointer=None):
     graph.add_node("final_check", partial(final_check_node, deps=deps))
     graph.add_node("report", partial(nodes.report_node, deps=deps))
     graph.add_node("consult", partial(nodes.consult_node, deps=deps))
+    graph.add_node("chat", partial(nodes.chat_node, deps=deps))
     graph.add_node("track", partial(nodes.track_node, deps=deps))
     graph.add_node("report_query", partial(nodes.report_query_node, deps=deps))
     graph.add_node("adjust", partial(nodes.adjust_node, deps=deps))
@@ -110,6 +112,7 @@ def build_main_graph(deps: GraphDeps, checkpointer=None):
         {
             "collect": "collect",
             "consult": "consult",
+            "chat": "chat",
             "track": "track",
             "report_query": "report_query",
             "adjust": "adjust",
@@ -152,6 +155,7 @@ def build_main_graph(deps: GraphDeps, checkpointer=None):
     graph.add_edge("finish_plan", END)
     graph.add_edge("report", END)
     graph.add_edge("consult", END)
+    graph.add_edge("chat", END)
     graph.add_edge("track", END)
     graph.add_edge("report_query", END)
     graph.add_edge("emergency", END)

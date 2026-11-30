@@ -22,6 +22,7 @@ const crossPortalLinks = CROSS_PORTAL_LINKS
 const menu = [
   { to: '/admin/overview', label: '管理员总览', icon: 'grid' as const },
   { to: '/admin/accounts', label: '账号', icon: 'user' as const },
+  { to: '/admin/knowledge', label: '知识库', icon: 'book' as const },
   { to: '/admin/audit', label: '审计', icon: 'list' as const },
   { to: '/admin/incidents', label: '安全事件', icon: 'shield' as const },
   { to: '/admin/runtime', label: '模型与 Agent', icon: 'pulse' as const },
@@ -102,9 +103,6 @@ onMounted(() => {
           </button>
           <div>
             <p class="text-[13px] font-medium">管理后台 · {{ pageTitle }}</p>
-            <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-              管理员不查看任何人的健康档案、评估或计划
-            </p>
           </div>
         </div>
         <RouterLink v-if="crossPortalLinks" to="/" class="chip">前台首页</RouterLink>

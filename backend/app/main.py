@@ -39,10 +39,11 @@ async def lifespan(app: FastAPI):
         session_factory=SessionLocal,
         retriever=retriever,
         llm=llm,
-        use_llm=bool(settings.llm_api_key),
     )
     app.state.retriever = retriever
     app.state.llm = llm
+    # 后台改知识库时要就地换掉图持有的检索实例，这里把 deps 暴露出来
+    app.state.graph_deps = deps
     app.state.graph_service = GraphService(deps, checkpointer)
     async with SessionLocal() as session:
         synced = await knowledge_service.sync_sources(session)

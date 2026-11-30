@@ -12,6 +12,18 @@ async def all_sources(session: AsyncSession) -> list[KnowledgeSource]:
     return list(rows)
 
 
+async def source_of(session: AsyncSession, source_id: str) -> KnowledgeSource | None:
+    return await session.get(KnowledgeSource, source_id)
+
+
+async def drop(session: AsyncSession, source_id: str) -> bool:
+    row = await session.get(KnowledgeSource, source_id)
+    if row is None:
+        return False
+    await session.delete(row)
+    return True
+
+
 async def upsert(session: AsyncSession, source_id: str, payload: dict[str, Any]) -> bool:
     """按 source_id 幂等写入。checksum 没变就不动行，返回值表示这次是否真的改了库。"""
     row = await session.get(KnowledgeSource, source_id)

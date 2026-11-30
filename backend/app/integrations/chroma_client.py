@@ -55,6 +55,21 @@ class VectorRetriever:
         )
         log.info("chroma indexed chunks=%s", len(chunks))
 
+    def refresh(self) -> None:
+        """后台改过知识库文件后整表重建。
+
+        只 add 不删，会让已删除资料的 chunk 继续参与检索；只按 source_id 删，
+        又漏掉同一份资料里删掉的那几节。整表重来最省心，语料只有十几份。
+        """
+        try:
+            self.client.delete_collection(self.collection_name)
+        except Exception as exc:  # chroma 对不存在的 collection 抛的异常类型不稳定
+            log.info("chroma collection 无需删除: %s", exc)
+        self.collection = self.client.get_or_create_collection(
+            name=self.collection_name, metadata={"hnsw:space": "cosine"}
+        )
+        self._index()
+
     @property
     def size(self) -> int:
         return self.collection.count()

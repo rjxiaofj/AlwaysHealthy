@@ -377,6 +377,22 @@ export interface KnowledgeSource {
   import_date: string
 }
 
+/** GET /api/v1/admin/knowledge/sources 的返回，chunks 是当前索引切片数 */
+export interface AdminKnowledgeList {
+  items: KnowledgeSource[]
+  total: number
+  chunks: number
+}
+
+/** GET /api/v1/admin/knowledge/sources/{id}，正文与章节只在后台返回 */
+export interface AdminKnowledgeDetail {
+  source_id: string
+  meta: Record<string, unknown>
+  body: string
+  sections: { chapter: string; content: string; indexable: boolean }[]
+  indexable_chunks: number
+}
+
 export interface Reminder {
   id: string
   notification_type: string

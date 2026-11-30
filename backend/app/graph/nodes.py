@@ -137,7 +137,7 @@ async def review_profile_node(state: HealthState, deps: GraphDeps) -> dict[str, 
 async def assess_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
     snapshot = dict(state.get("profile_snapshot", {}))
     feedback = state.get("human_feedback")
-    result = await risk_assessment.assess(snapshot, deps.retriever, deps.llm, deps.use_llm)
+    result = await risk_assessment.assess(snapshot, deps.retriever, deps.llm, use_llm=deps.llm.ready)
     if feedback:
         for data in result["dimensions"].values():
             data.setdefault("limitations", []).append(f"用户补充说明：{feedback}")
@@ -245,6 +245,17 @@ async def consult_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
         "sources": result["sources"],
         "workflow_status": "completed",
         "current_stage": "consult",
+    }
+
+
+async def chat_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
+    """寒暄与能力询问。不检索、不落业务数据，也不进入任何评估链路。"""
+    reply = await risk_assessment.chat(_last_text(state), deps.llm)
+    return {
+        "reply": reply,
+        "sources": [],
+        "workflow_status": "completed",
+        "current_stage": "small_talk",
     }
 
 

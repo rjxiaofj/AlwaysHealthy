@@ -64,6 +64,10 @@ def read_metadata(path: Path) -> dict[str, Any]:
 
 def _parse_document(path: Path) -> list[Evidence]:
     meta, body = load_document(path)
+    # 后台把资料停用后只改文件头，不删文件。停用的资料不进索引，
+    # 否则「停用」只是台账上的字，检索照样能命中
+    if str(meta.get("effective_status", "active")) == "archived":
+        return []
 
     chunks: list[Evidence] = []
     sections = re.split(r"\n##\s+", "\n" + body.strip())
@@ -170,3 +174,20 @@ def get_retriever() -> KeywordRetriever:
             _retriever = KeywordRetriever()
         _retriever_backend = backend
     return _retriever
+
+
+def reload_retriever():
+    """知识库文件被后台改过之后重建索引，返回新的检索实例。
+
+    图和端点都持有检索实例的引用，重建单例不会自动换掉它们，调用方必须把
+    返回值重新赋给 `app.state.retriever` 与 `GraphDeps.retriever`，
+    否则新资料写进磁盘后当前进程仍然检索不到。
+    """
+    global _retriever
+    _retriever = None
+    # 向量通道不重建会命中 chroma 里已有的 collection，新文件永远进不去
+    retriever = get_retriever()
+    refresh = getattr(retriever, "refresh", None)
+    if callable(refresh):
+        refresh()
+    return retriever

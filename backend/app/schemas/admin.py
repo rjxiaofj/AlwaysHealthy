@@ -1,8 +1,8 @@
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class AdminUserOut(BaseModel):
@@ -31,3 +31,36 @@ class RuntimePatchIn(BaseModel):
     llm_model: str | None = None
     llm_api_key: str | None = None
     embedding_backend: Literal["keyword", "bge"] | None = None
+
+
+class KnowledgeSourceIn(BaseModel):
+    """后台新建资料。source_id 同时是文件名与台账主键，建完不允许改。"""
+
+    source_id: str = Field(min_length=3, max_length=64)
+    title: str = Field(min_length=1, max_length=255)
+    issuing_org: str | None = Field(default=None, max_length=128)
+    document_type: Literal["guideline", "technical_guideline", "consensus", "standard", "review"] = "guideline"
+    version: str | None = Field(default=None, max_length=32)
+    publish_date: date | None = None
+    effective_status: Literal["active", "archived"] = "active"
+    applicable_population: str | None = Field(default="adult", max_length=64)
+    dimensions: list[str] = Field(default_factory=lambda: ["common"])
+    original_url: str | None = Field(default=None, max_length=512)
+    license_note: str | None = Field(default=None, max_length=255)
+    body: str = Field(min_length=40)
+
+
+class KnowledgeSourcePatchIn(BaseModel):
+    """后台改资料。字段不传表示不动，正文不传表示保留原正文。"""
+
+    title: str | None = Field(default=None, min_length=1, max_length=255)
+    issuing_org: str | None = Field(default=None, max_length=128)
+    document_type: Literal["guideline", "technical_guideline", "consensus", "standard", "review"] | None = None
+    version: str | None = Field(default=None, max_length=32)
+    publish_date: date | None = None
+    effective_status: Literal["active", "archived"] | None = None
+    applicable_population: str | None = Field(default=None, max_length=64)
+    dimensions: list[str] | None = None
+    original_url: str | None = Field(default=None, max_length=512)
+    license_note: str | None = Field(default=None, max_length=255)
+    body: str | None = Field(default=None, min_length=40)

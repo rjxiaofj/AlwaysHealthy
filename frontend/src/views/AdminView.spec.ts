@@ -28,6 +28,12 @@ const mocks = vi.hoisted(() => ({
   agents: vi.fn(),
   workflowStats: vi.fn(),
   knowledge: vi.fn(),
+  knowledgeSources: vi.fn(),
+  knowledgeDetail: vi.fn(),
+  createKnowledge: vi.fn(),
+  updateKnowledge: vi.fn(),
+  deleteKnowledge: vi.fn(),
+  reindexKnowledge: vi.fn(),
 }))
 
 const routeState = vi.hoisted(() => ({ meta: { panel: 'overview' } as Record<string, unknown> }))
@@ -55,6 +61,12 @@ vi.mock('@/api', () => ({
     agents: mocks.agents,
     workflowStats: mocks.workflowStats,
     knowledge: mocks.knowledge,
+    knowledgeSources: mocks.knowledgeSources,
+    knowledgeDetail: mocks.knowledgeDetail,
+    createKnowledge: mocks.createKnowledge,
+    updateKnowledge: mocks.updateKnowledge,
+    deleteKnowledge: mocks.deleteKnowledge,
+    reindexKnowledge: mocks.reindexKnowledge,
   },
 }))
 
@@ -167,6 +179,18 @@ beforeEach(() => {
     .mockReset()
     .mockResolvedValue({ running: 0, waiting_user: 0, cancelled: 0, failed: 0, completed: 1 })
   mocks.knowledge.mockReset().mockResolvedValue({ chunks: 48 })
+  mocks.knowledgeSources.mockReset().mockResolvedValue({ items: [], total: 0, chunks: 48 })
+  mocks.knowledgeDetail.mockReset().mockResolvedValue({
+    source_id: 'KB_CN_001',
+    meta: { title: '高血压指南', effective_status: 'active' },
+    body: '## 概述\n内容',
+    sections: [],
+    indexable_chunks: 1,
+  })
+  mocks.createKnowledge.mockReset().mockResolvedValue({ source_id: 'KB_CN_NEW' })
+  mocks.updateKnowledge.mockReset().mockResolvedValue({ source_id: 'KB_CN_001' })
+  mocks.deleteKnowledge.mockReset().mockResolvedValue(null)
+  mocks.reindexKnowledge.mockReset().mockResolvedValue({ synced: 1, chunks: 48 })
 })
 
 describe('后台面板', () => {
@@ -356,5 +380,63 @@ describe('安全事件处置', () => {
 
     expect(mocks.resolveIncident).toHaveBeenCalledWith('i1')
     expect(wrapper.text()).toContain('已处置')
+  })
+})
+
+describe('知识库面板', () => {
+  const source = {
+    source_id: 'KB_CN_001',
+    title: '中国高血压防治指南',
+    issuing_org: '国家心血管病中心',
+    document_type: 'guideline',
+    version: '2024',
+    publish_date: '2024-06-01',
+    effective_status: 'active',
+    applicable_population: 'adult',
+    dimensions: ['cardiovascular'],
+    original_url: null,
+    import_date: '2026-11-01T00:00:00Z',
+  }
+
+  it('知识库面板不复用首屏聚合请求，自己拉资料清单', async () => {
+    mocks.knowledgeSources.mockResolvedValue({ items: [source], total: 1, chunks: 12 })
+    const { wrapper } = mountAdmin(null, 'knowledge')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('中国高血压防治指南')
+    expect(wrapper.text()).toContain('索引切片 12')
+    // 首屏 10 路接口不该为知识库面板白跑一趟
+    expect(mocks.services).not.toHaveBeenCalled()
+    expect(mocks.knowledgeSources).toHaveBeenCalled()
+  })
+
+  it('停用资料走 PATCH 更新单字段', async () => {
+    mocks.knowledgeSources.mockResolvedValue({ items: [source], total: 1, chunks: 12 })
+    const { wrapper } = mountAdmin(null, 'knowledge')
+    await flushPromises()
+
+    await wrapper.findAll('button').find((b) => b.text().includes('中国高血压防治指南'))!.trigger('click')
+    await flushPromises()
+
+    await buttonByText(wrapper, '停用这份资料')!.trigger('click')
+    await flushPromises()
+
+    expect(mocks.updateKnowledge).toHaveBeenCalledWith('KB_CN_001', { effective_status: 'archived' })
+  })
+
+  it('新建资料前端拦截非法编号，不提交', async () => {
+    const { wrapper } = mountAdmin(null, 'knowledge')
+    await flushPromises()
+
+    await buttonByText(wrapper, '新建资料')!.trigger('click')
+    await wrapper.find('#kb-id').setValue('1bad')
+    await wrapper.find('#kb-title').setValue('测试资料')
+    await wrapper.find('#kb-body').setValue('## 章节\n' + '这是足够长的正文内容，用于通过四十字校验。'.repeat(3))
+    await flushPromises()
+
+    await buttonByText(wrapper, '创建并入库')!.trigger('click')
+    await flushPromises()
+
+    expect(mocks.createKnowledge).not.toHaveBeenCalled()
   })
 })

@@ -12,8 +12,10 @@ safety -> supervisor -> collect -> validate -> review_profile -> assess
        -> intervene -> plan -> validate_plan -> review_plan -> final_check -> report
 ```
 
-咨询、跟踪、报告查询、计划调整是旁路，直接进对应节点后结束。
+咨询、跟踪、报告查询、计划调整、闲聊是旁路，直接进对应节点后结束。
 高危消息在 safety 节点拦下，进入 emergency 节点，不经过任何普通节点。
+
+闲聊（`small_talk` → `chat` 节点）单独成路，不检索、不落库。判断标准是「整句只由招呼词组成」：把招呼词挖掉后剩余不超过两个字才算。招呼后面跟了身体数据或健康/业务关键词就走原来的评估或咨询链路，不能被一句寒暄挡回「知识库里没有检索到足够相关的资料」。
 
 ## 为什么节点不写业务表
 
@@ -39,5 +41,6 @@ safety -> supervisor -> collect -> validate -> review_profile -> assess
 ## 改动回归范围
 
 改 safety 或 emergency：`tests/unit/test_emergency_router.py`、`tests/e2e/test_e2e.py::test_e2e_03_emergency_blocks_normal_flow`。
+改 supervisor 意图识别：`tests/unit/test_supervisor_intent.py`（寒暄与实质内容的边界）。
 改中断或恢复：`tests/e2e/test_e2e.py::test_e2e_04_resume_does_not_duplicate_writes`、`tests/api/test_features.py::test_nh_04_plan_generate_approve_checkin_adjust`。
 改节点顺序：全部 graph 相关用例，并人工走一遍从采集到报告的页面流程。

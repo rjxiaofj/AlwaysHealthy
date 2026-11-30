@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 
 import { adminApi } from '@/api'
@@ -15,6 +15,7 @@ import type {
   ServiceStatus,
 } from '@/api/types'
 import AdminBarChart from '@/components/AdminBarChart.vue'
+import AdminKnowledgePanel from '@/components/AdminKnowledgePanel.vue'
 import AdminTrendChart from '@/components/AdminTrendChart.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import { useAuthStore } from '@/stores/auth'
@@ -24,7 +25,7 @@ const toast = useToastStore()
 const auth = useAuthStore()
 const route = useRoute()
 
-type MenuKey = 'overview' | 'accounts' | 'audit' | 'incidents' | 'runtime'
+type MenuKey = 'overview' | 'accounts' | 'knowledge' | 'audit' | 'incidents' | 'runtime'
 
 // 侧边栏在 AdminLayout，这里只按路由决定画哪块内容：
 // 一个组件对应 6 个路由，URL 换一下就切面板，刷新和直达链接都能用
@@ -85,6 +86,7 @@ const auditActionItems = computed(() =>
 const PANEL_TITLES: Record<MenuKey, string> = {
   overview: '管理员总览',
   accounts: '账号与角色',
+  knowledge: '知识库',
   audit: '审计日志',
   incidents: '安全事件',
   runtime: '模型与 Agent',
@@ -251,7 +253,22 @@ async function saveRuntime() {
 }
 
 onMounted(() => {
+  // 知识库面板自己拉数据，不跟着总览那 10 路聚合请求一起跑
+  if (active.value === 'knowledge') {
+    loading.value = false
+    return
+  }
   void loadActive()
+})
+
+// 六个面板共用同一个组件，路由切换不会重新挂载，onMounted 只跑一次。
+// 从知识库切回其它面板时补一次拉取，否则会停在上一次的旧数据或者空白
+watch(active, (next, prev) => {
+  if (next === 'knowledge') {
+    loading.value = false
+    return
+  }
+  if (prev === 'knowledge') void loadActive()
 })
 
 function formatTime(value: string | null): string {
@@ -271,17 +288,23 @@ function severityClass(value: string | null): string {
 <template>
   <div class="flex min-w-0 flex-col gap-4">
     <div class="flex min-w-0 flex-1 flex-col gap-4">
-      <section class="glass card-pad flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 class="text-[20px] font-semibold">{{ panelTitle }}</h1>
-          <p class="mt-1 text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
-            账号、审计、安全事件与运行状态。管理员不查看任何人的健康档案、评估或计划。
-          </p>
-        </div>
-        <button class="btn btn-ghost" type="button" :disabled="loading" @click="loadActive">刷新</button>
-      </section>
+      <div class="flex items-center justify-between gap-3">
+        <h1 class="text-[16px] font-semibold">{{ panelTitle }}</h1>
+        <button
+          v-if="active !== 'knowledge'"
+          class="btn btn-ghost"
+          type="button"
+          :disabled="loading"
+          @click="loadActive"
+        >
+          刷新
+        </button>
+      </div>
 
-      <div v-if="loading" class="glass card-pad text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">加载中</div>
+      <div v-if="loading && active !== 'knowledge'" class="glass card-pad text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">加载中</div>
+
+      <!-- 知识库 -->
+      <AdminKnowledgePanel v-else-if="active === 'knowledge'" />
 
       <!-- 总览 -->
       <template v-else-if="active === 'overview'">

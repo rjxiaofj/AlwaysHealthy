@@ -24,6 +24,7 @@ function buildRouter() {
           { path: 'overview', component: EMPTY },
           { path: 'analytics', component: EMPTY },
           { path: 'accounts', component: EMPTY },
+          { path: 'knowledge', component: EMPTY },
           { path: 'audit', component: EMPTY },
           { path: 'incidents', component: EMPTY },
           { path: 'runtime', component: EMPTY },
@@ -51,7 +52,7 @@ describe('管理后台外壳', () => {
     const { wrapper } = await mountLayout()
     const labels = wrapper.findAll('aside nav a').map((link) => link.text())
 
-    expect(labels).toEqual(['管理员总览', '账号', '审计', '安全事件', '模型与 Agent'])
+    expect(labels).toEqual(['管理员总览', '账号', '知识库', '审计', '安全事件', '模型与 Agent'])
     expect(wrapper.get('[data-testid="app-logo"]').attributes('src')).toBe('/logo.svg')
 
     const text = wrapper.text()

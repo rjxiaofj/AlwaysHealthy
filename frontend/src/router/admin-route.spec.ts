@@ -26,7 +26,7 @@ describe('后台路由形状', () => {
   })
 
   it('每个后台面板都带 panel 标记，组件复用同一份', () => {
-    const panels = ['overview', 'accounts', 'audit', 'incidents', 'runtime']
+    const panels = ['overview', 'accounts', 'knowledge', 'audit', 'incidents', 'runtime']
 
     for (const panel of panels) {
       const resolved = router.resolve(`/admin/${panel}`)

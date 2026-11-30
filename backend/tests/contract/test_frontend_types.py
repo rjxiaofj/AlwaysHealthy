@@ -156,6 +156,8 @@ NO_MODEL: dict[str, str] = {
     "AdminAnalytics": "admin_service.analytics 拼 dict，运行时见 test_admin_analytics_keys",
     "AnalyticsBucket": "AdminAnalytics 的分桶内部结构，后端 _LEVEL_LABELS 等映射拼 dict",
     "AnalyticsDay": "AdminAnalytics 折线上的点，后端 _count_by_day 拼 dict",
+    "AdminKnowledgeList": "knowledge_service.list_sources 拼 dict，运行时见 test_admin_knowledge_list_keys",
+    "AdminKnowledgeDetail": "knowledge_service.detail_of 拼 dict，运行时见 test_admin_knowledge_detail_keys",
 }
 
 
