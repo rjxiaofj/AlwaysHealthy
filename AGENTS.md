@@ -26,7 +26,7 @@
 已确认不采用的方案，不要在执行时重新引入：
 
 - 不拆微服务，不引入 Kubernetes。
-- 前后端分离部署：前端是独立静态容器（`frontend/Dockerfile`，node serve 托管，一个镜像出两份产物），用户端门户在 8085、管理员独立门户在 8091，后端只提供接口（监听 8086），跨端口靠 `CORS_ORIGINS` 同时放行 8085 与 8091。前端地址由构建参数 `VITE_API_ORIGIN` 写进产物，端口/域名由构建参数 `VITE_PORTAL`（`auto`/`user`/`admin`）决定这份产物收录哪些路由。管理员门户是与用户端物理隔离的第二份静态产物（只含 `/admin` 与 `/login`），不是把入口藏起来。仍然不用 Nginx；不使用 FastAPI 托管前端产物。
+- 前后端分离部署：前端是独立静态容器（`frontend/Dockerfile`，node serve 托管，一个镜像出两份产物），用户端门户在 8085、管理员独立门户在 8086，后端只提供接口（监听 8087），跨端口靠 `CORS_ORIGINS` 同时放行 8085 与 8086。前端地址由构建参数 `VITE_API_ORIGIN` 写进产物，端口/域名由构建参数 `VITE_PORTAL`（`auto`/`user`/`admin`）决定这份产物收录哪些路由。管理员门户是与用户端物理隔离的第二份静态产物（只含 `/admin` 与 `/login`），不是把入口藏起来。仍然不用 Nginx；不使用 FastAPI 托管前端产物。
 - 不用 WebSocket，实时内容走 SSE，前端 fetch + ReadableStream。
 - 不引入 APScheduler。提醒按用户访问时生成，备份交给宿主机计划任务。
 - 不部署独立 Embedding 服务，BGE-M3 在 Backend 进程内加载且只加载一次。

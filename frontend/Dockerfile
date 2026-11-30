@@ -9,8 +9,8 @@ RUN npm ci --no-audit --no-fund
 COPY frontend/ ./
 
 # 后端源在构建时写进产物。跨端口部署必须指到后端容器映射到宿主机的地址，
-# 留空则回落到同源 /api/v1（同源方案已废弃，这里默认给 8086）
-ARG VITE_API_ORIGIN=http://127.0.0.1:8086
+# 留空则回落到同源 /api/v1（同源方案已废弃，这里默认给 8087）
+ARG VITE_API_ORIGIN=http://127.0.0.1:8087
 ENV VITE_API_ORIGIN=${VITE_API_ORIGIN}
 
 # 出两份产物：
@@ -26,8 +26,8 @@ WORKDIR /app
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/dist-admin ./dist-admin
 
-# 8085 用户端，8091 管理员端（两个门户互相独立，各自 SPA 回退）
-EXPOSE 8085 8091
+# 8085 用户端，8086 管理员端（两个门户互相独立，各自 SPA 回退）
+EXPOSE 8085 8086
 # -s 开启 SPA 回退，前端路由刷新不会 404。
 # 两个 serve 进程并行跑；任一退出就用 trap 收掉另一个，让容器状态和单进程时一样
-CMD ["sh", "-c", "serve -s dist -l 8085 & P1=$!; serve -s dist-admin -l 8091 & P2=$!; trap 'kill $P1 $P2 2>/dev/null' TERM INT; wait $P1 $P2"]
+CMD ["sh", "-c", "serve -s dist -l 8085 & P1=$!; serve -s dist-admin -l 8086 & P2=$!; trap 'kill $P1 $P2 2>/dev/null' TERM INT; wait $P1 $P2"]

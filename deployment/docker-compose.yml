@@ -49,7 +49,7 @@ services:
       - "127.0.0.1:8001:8000"
     logging: *default-logging
 
-  # 后端只提供接口，对外映射到宿主机 8086
+  # 后端只提供接口，对外映射到宿主机 8087
   backend:
     build:
       context: ..
@@ -71,8 +71,8 @@ services:
       EMBEDDING_BACKEND: ${EMBEDDING_BACKEND:-keyword}
       KNOWLEDGE_DIR: /srv/knowledge
       STORAGE_DIR: /srv/storage
-      # 前端两块入口：8085 用户端、8091 管理员端，都要放行
-      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8085,http://127.0.0.1:8085,http://localhost:8091,http://127.0.0.1:8091}
+      # 前端两块入口：8085 用户端、8086 管理员端，都要放行
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8085,http://127.0.0.1:8085,http://localhost:8086,http://127.0.0.1:8086}
       EMERGENCY_PHONE: ${EMERGENCY_PHONE:-120}
     volumes:
       - ../knowledge:/srv/knowledge:ro
@@ -85,7 +85,7 @@ services:
       redis:
         condition: service_healthy
     ports:
-      - "127.0.0.1:8086:8080"
+      - "127.0.0.1:8087:8080"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health/live', timeout=3)"]
       interval: 15s
@@ -96,20 +96,20 @@ services:
 
   # 前端独立静态容器：一个容器两个端口
   #   8085 用户端门户（不含 /admin）
-  #   8091 管理员独立门户（只含 /admin 与 /login）
+  #   8086 管理员独立门户（只含 /admin 与 /login）
   frontend:
     build:
       context: ..
       dockerfile: frontend/Dockerfile
       args:
         # 构建时写死后端源，浏览器从宿主机访问后端要用宿主机地址，不是容器名
-        VITE_API_ORIGIN: ${VITE_API_ORIGIN:-http://127.0.0.1:8086}
+        VITE_API_ORIGIN: ${VITE_API_ORIGIN:-http://127.0.0.1:8087}
     restart: unless-stopped
     depends_on:
       - backend
     ports:
       - "127.0.0.1:8085:8085"
-      - "127.0.0.1:8091:8091"
+      - "127.0.0.1:8086:8086"
     logging: *default-logging
 
 volumes:
