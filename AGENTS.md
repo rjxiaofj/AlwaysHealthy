@@ -26,7 +26,7 @@
 已确认不采用的方案，不要在执行时重新引入：
 
 - 不拆微服务，不引入 Kubernetes。
-- 前后端分离部署：前端是独立静态容器（`frontend/Dockerfile`，node serve 托管 dist，监听 8085），后端只提供接口（监听 8086），跨端口靠 `CORS_ORIGINS` 放行前端源。前端地址由构建参数 `VITE_API_ORIGIN` 写进产物。仍然不用 Nginx；不使用 FastAPI 托管前端产物。
+- 前后端分离部署：前端是独立静态容器（`frontend/Dockerfile`，node serve 托管，一个镜像出两份产物），用户端门户在 8085、管理员独立门户在 8091，后端只提供接口（监听 8086），跨端口靠 `CORS_ORIGINS` 同时放行 8085 与 8091。前端地址由构建参数 `VITE_API_ORIGIN` 写进产物，端口/域名由构建参数 `VITE_PORTAL`（`auto`/`user`/`admin`）决定这份产物收录哪些路由。管理员门户是与用户端物理隔离的第二份静态产物（只含 `/admin` 与 `/login`），不是把入口藏起来。仍然不用 Nginx；不使用 FastAPI 托管前端产物。
 - 不用 WebSocket，实时内容走 SSE，前端 fetch + ReadableStream。
 - 不引入 APScheduler。提醒按用户访问时生成，备份交给宿主机计划任务。
 - 不部署独立 Embedding 服务，BGE-M3 在 Backend 进程内加载且只加载一次。
@@ -57,7 +57,7 @@
 | 启动配置 | `app/core/config.py` | prod 用默认密钥启动等于谁都能签出合法令牌 |
 | 后台管理接口 | `app/api/deps.py::admin_user`、`app/api/v1/endpoints/admin.py`、`app/api/v1/endpoints/security.py` | 少一次角色判断或多返回一个字段，等于把全站账号开出去 |
 | 运行时配置 | `app/core/config.py`、后台模型参数改接口 | 在线改 llm 参数并热生效，改错会停掉整条咨询链路；密钥回显有泄露面 |
-| 后台外壳与菜单 | `src/layouts/AdminLayout.vue`、`src/router/index.ts` | `/admin` 挂回 `AppLayout` 就会把用户端侧边栏带进后台；路由守卫放松等于普通账号能进 |
+| 后台外壳与菜单 | `src/layouts/AdminLayout.vue`、`src/router/index.ts`、`src/utils/portal.ts` | `/admin` 挂回 `AppLayout` 就会把用户端侧边栏带进后台；路由守卫放松等于普通账号能进；管理员门户必须用 `VITE_PORTAL=admin` 单独构建，混进用户端产物等于把后台暴露在用户域名下 |
 
 ## 4. 数据规则
 

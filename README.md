@@ -48,7 +48,7 @@ npm run dev                        # 开发态热更新，Vite 把 /api 与 /hea
 
 生产构建由 `frontend/Dockerfile` 在镜像里完成（`npm ci && npm run build`，产物由 serve 托管），本地不必手动 `npm run build`。
 
-前后端在 Docker 里是分离部署：前端容器监听 8085、后端容器映射 8086。构建前端时用构建参数 `VITE_API_ORIGIN` 指定后端源（默认 `http://127.0.0.1:8086`，不要带 `/api/v1`），后端 `CORS_ORIGINS` 放行前端源。普通接口、SSE、鉴权头像、文件下载和报告导出共用这一配置。手动构建独立产物时，把 `frontend/.env.example` 复制成 `frontend/.env` 并填 `VITE_API_ORIGIN` 即可。
+前后端在 Docker 里是分离部署：前端容器一个镜像跑两个门户，用户端监听 8085、管理员端监听 8091；后端容器映射 8086。构建前端时用构建参数 `VITE_API_ORIGIN` 指定后端源（默认 `http://127.0.0.1:8086`，不要带 `/api/v1`），后端 `CORS_ORIGINS` 同时放行 8085 与 8091 两个源。普通接口、SSE、鉴权头像、文件下载和报告导出共用这一配置。手动构建独立产物时，把 `frontend/.env.example` 复制成 `frontend/.env` 并填 `VITE_API_ORIGIN` 即可；要出管理员门户则额外用 `VITE_PORTAL=admin npx vite build --outDir dist-admin`。
 
 ## 环境变量
 
@@ -59,7 +59,7 @@ npm run dev                        # 开发态热更新，Vite 把 /api 与 /hea
 - `LLM_API_KEY`：DeepSeek 兼容接口密钥，留空时降级到规则回答
 - `VISION_API_KEY` / `VISION_BASE_URL` / `VISION_MODEL`：多模态云模型，图片与扫描件识别用；DeepSeek 文本模型读不了图，这条通道独立配置，留空则图片类只保存不识别
 - `EMBEDDING_BACKEND`：`keyword` 走本地 TF-IDF，`bge` 走 BGE-M3 加 Chroma
-- `CORS_ORIGINS`：前端容器（8085）的源，默认放行 `http://localhost:8085` 与 `http://127.0.0.1:8085`
+- `CORS_ORIGINS`：前端两个门户的源，默认放行 `http://localhost:8085`、`http://127.0.0.1:8085`（用户端）与 `http://localhost:8091`、`http://127.0.0.1:8091`（管理员端）
 - `VITE_API_ORIGIN`：前端容器构建时写进产物的后端源，默认 `http://127.0.0.1:8086`
 
 切到 `bge` 之前先装可选依赖，首次启动会下载模型权重并建索引：
@@ -108,7 +108,7 @@ PowerShell 里第一行换成 `if (-not (Test-Path deployment/.env)) { Copy-Item
 python -c "import secrets; print(secrets.token_urlsafe(36))"
 ```
 
-compose 会自动读同目录的 `deployment/.env`，不用额外 `--env-file`。`--build` 触发两个镜像的构建：后端 `python:3.13-slim` 镜像（启动先 `alembic upgrade head` 再起 uvicorn，监听容器内 8080），前端 `node:22-alpine` 镜像（`npm ci && npm run build` 后由 serve 托管静态产物，监听 8085）。后端容器映射宿主机 **8086**，前端容器映射宿主机 **8085**。首次构建视网络而定，通常 5–10 分钟；慢网下光 Python 依赖（PyMuPDF 等）就可能拖到几十分钟，重建时已装好的层走缓存会快很多。
+compose 会自动读同目录的 `deployment/.env`，不用额外 `--env-file`。`--build` 触发两个镜像的构建：后端 `python:3.13-slim` 镜像（启动先 `alembic upgrade head` 再起 uvicorn，监听容器内 8080），前端 `node:22-alpine` 镜像（`npm ci` 后分别用 `VITE_PORTAL=user`、`VITE_PORTAL=admin` 构建出 `dist` 与 `dist-admin` 两份产物，各由一个 serve 进程托管在 8085 与 8091）。后端容器映射宿主机 **8086**，前端容器映射宿主机 **8085（用户端）和 8091（管理员端）**。首次构建视网络而定，通常 5–10 分钟；慢网下光 Python 依赖（PyMuPDF 等）就可能拖到几十分钟，重建时已装好的层走缓存会快很多。
 
 检查与访问：
 
@@ -117,7 +117,7 @@ docker compose -f deployment/docker-compose.yml ps   # postgres / redis / backen
 curl http://127.0.0.1:8086/health/live              # 200
 ```
 
-前端在 `http://127.0.0.1:8085`，接口在 `http://127.0.0.1:8086`，接口文档在 `http://127.0.0.1:8086/api/docs`。容器只绑 127.0.0.1，不对局域网开放。前端构建时把 `VITE_API_ORIGIN`（默认 `http://127.0.0.1:8086`）写进产物，后端 `CORS_ORIGINS` 默认放行 `http://localhost:8085` 与 `http://127.0.0.1:8085`，改端口要两边同步改。
+用户端在 `http://127.0.0.1:8085`，管理员端在 `http://127.0.0.1:8091`，接口在 `http://127.0.0.1:8086`，接口文档在 `http://127.0.0.1:8086/api/docs`。容器只绑 127.0.0.1，不对局域网开放。前端构建时把 `VITE_API_ORIGIN`（默认 `http://127.0.0.1:8086`）写进产物，后端 `CORS_ORIGINS` 默认放行 8085 与 8091，改端口要三处（compose 端口映射、VITE_API_ORIGIN 不变、CORS_ORIGINS）同步改。
 
 Windows 下也有现成的一键脚本，额外兜住「找 `docker.exe`、引擎没起就拉起 Docker Desktop、首次生成 `.env`」：
 
@@ -139,15 +139,17 @@ Windows 下也有现成的一键脚本，额外兜住「找 `docker.exe`、引�
 
 ### 管理员登录与注册
 
-登录页顶部有「用户登录 / 管理员登录」选项卡，可随时切换。管理员登录后进 `/admin`（服务状态 + 账号角色 + 登录安全事件），普通用户登录回健康首页。管理入口只在侧边栏对管理员显示，且管理员不查看任何人的健康档案、评估或计划。
+前端出两份互相独立的产物，跑在同一前端容器的两个端口：**用户端 `http://127.0.0.1:8085`**、**管理员端 `http://127.0.0.1:8091`**。管理员端由 `VITE_PORTAL=admin` 单独构建，只收录 `/admin` 与 `/login` 两条路由，用户端那些页面（健康首页、智能助手、评估等）在这份产物里根本不存在，用浏览器手输 URL 也进不去；反过来用户端产物里没有 `/admin` 路由，管理员入口也不会出现。这是物理隔离，不是把按钮藏起来。
 
-管理员账号从「管理员登录 → 没有管理员账号？管理员注册」创建，注册时要填**再次确认密码、算术图形验证码和管理员邀请码**。普通用户注册同样需要确认密码并完成验证码；验证码由后端签发，5 分钟内有效且只能使用一次：
+管理员在 `8091` 的登录页只有管理员一个身份，没有「用户登录 / 管理员登录」选项卡；用户端 `8085` 也只有用户身份。只有本地单站开发（`VITE_PORTAL` 不设或 `auto`）才是一个页面带两个选项卡、登录后按身份分流到 `/` 或 `/admin`——这是开发便利，不是部署形态。
+
+管理员账号从 `8091` 登录页点「管理员注册」创建，注册时要填**再次确认密码、算术图形验证码和管理员邀请码**。普通用户注册在 `8085`，同样需要确认密码并完成验证码；验证码由后端签发，5 分钟内有效且只能使用一次：
 
 1. 在 `deployment/.env` 设置 `ADMIN_REGISTRATION_CODE`（`.env.example` 里有演示值，正式演示前请换成不易猜的值）；
 2. `docker compose -f deployment/docker-compose.yml up -d` 让配置生效（只改 `.env` 不用重新 build）；
 3. 在管理员注册表单里输入同一个值。
 
-`ADMIN_REGISTRATION_CODE` 留空 = 不开放管理员自助注册，这是安全默认值。已有 `role=admin` 的账号可直接从「管理员登录」进；普通账号从管理员通道登录会被后端拒绝（403「该账号不是管理员」），选项卡不是摆设。本地开发时把同一个变量写进 `backend/.env` 即可。
+`ADMIN_REGISTRATION_CODE` 留空 = 不开放管理员自助注册，这是安全默认值。已有 `role=admin` 的账号可直接在 `8091` 登录；普通账号若经单站开发态的管理员通道登录会被后端拒绝（403「该账号不是管理员」），身份校验在后端 `expected_role`，不是前端说了算。本地开发时把同一个变量写进 `backend/.env` 即可。
 
 对应接口：`POST /api/v1/auth/register` 的 `role` / `admin_code`，`POST /api/v1/auth/login` 的 `expected_role`；管理页读 `GET /health/services` 与 `GET /api/v1/security/incidents`，两者仍由后端 `admin_user` 依赖按库里的 role 把关，前端路由守卫只是少跑一趟，不是权限边界。
 

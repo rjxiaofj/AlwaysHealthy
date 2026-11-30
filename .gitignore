@@ -24,6 +24,7 @@ logs/
 # 前端
 node_modules/
 frontend/dist/
+frontend/dist-admin/
 frontend/.vite/
 
 # 编辑器与系统

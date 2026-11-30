@@ -7,6 +7,7 @@ import { authApi } from '@/api'
 import AppLogo from '@/components/AppLogo.vue'
 import type { AccountRole } from '@/api/types'
 import { useAuthStore } from '@/stores/auth'
+import { PORTAL } from '@/utils/portal'
 import { safeRedirect } from '@/utils/redirect'
 
 const auth = useAuthStore()
@@ -20,7 +21,10 @@ const tabs: { value: AccountRole; label: string }[] = [
   { value: 'admin', label: '管理员登录' },
 ]
 
-const tab = ref<AccountRole>('user')
+// 独立管理员门户只保留管理员通道；单站与用户门户默认停在用户登录
+const tab = ref<AccountRole>(PORTAL === 'admin' ? 'admin' : 'user')
+// 只有同站部署才需要切换身份的两个选项卡；独立门户各自只有一个身份，不显示选项卡
+const showRoleTabs = PORTAL === 'auto'
 const mode = ref<Mode>('login')
 const username = ref('')
 const password = ref('')
@@ -55,7 +59,9 @@ const switchLabel = computed(() => {
 // 两种身份都常驻这一行：用 v-if 增删节点会让卡片变高，外层垂直居中会把整页上下推
 const footerNote = computed(() =>
   isAdminTab.value
-    ? '管理入口只管账号与平台安全，不查看任何人的健康档案。'
+    ? PORTAL === 'admin'
+      ? '这里是管理员独立入口，只管账号与平台安全，不查看任何人的健康档案。'
+      : '管理入口只管账号与平台安全，不查看任何人的健康档案。'
     : '健康数据仅本人可见，管理员也不查看任何人的健康档案。',
 )
 
@@ -136,8 +142,13 @@ async function submit() {
       )
     }
     // 按选中的通道决定去向：管理员从「用户登录」进来仍是看前台，
-    // 侧边栏的管理入口由 /users/me 的 role 决定，两件事分开
-    router.push(tab.value === 'admin' ? '/admin' : safeRedirect(route.query.redirect))
+    // 侧边栏的管理入口由 /users/me 的 role 决定，两件事分开。
+    // 独立管理员门户没有前台，落点固定回后台。
+    if (PORTAL === 'admin') {
+      router.push('/admin')
+    } else {
+      router.push(tab.value === 'admin' ? '/admin' : safeRedirect(route.query.redirect))
+    }
   } catch (exc) {
     error.value = exc instanceof ApiError ? exc.message : '网络异常，请稍后重试'
     if (mode.value === 'register') await loadCaptcha(false)
@@ -171,7 +182,7 @@ async function submit() {
         class="glass-strong flex h-[664px] max-h-[calc(100vh-3rem)] flex-col overflow-y-auto p-6 lg:p-8"
         data-testid="login-card"
       >
-        <div class="segment" role="tablist" aria-label="登录身份">
+        <div v-if="showRoleTabs" class="segment" role="tablist" aria-label="登录身份">
           <button
             v-for="item in tabs"
             :key="item.value"

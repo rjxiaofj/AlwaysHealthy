@@ -6,6 +6,7 @@ import AppIcon from '@/components/AppIcon.vue'
 import AppLogo from '@/components/AppLogo.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useThemeStore } from '@/stores/theme'
+import { CROSS_PORTAL_LINKS } from '@/utils/portal'
 
 // 管理后台有自己的外壳：侧边栏只有管理菜单，不复用 AppLayout。
 // 复用 AppLayout 会让健康首页/智能助手/评估这些用户端入口出现在管理员视野里，
@@ -15,6 +16,8 @@ const theme = useThemeStore()
 const route = useRoute()
 const router = useRouter()
 const drawer = ref(false)
+// 只有单站部署才谈得上「返回前台」；独立管理员门户没有前台可回
+const crossPortalLinks = CROSS_PORTAL_LINKS
 
 const menu = [
   { to: '/admin/overview', label: '管理员总览', icon: 'grid' as const },
@@ -82,7 +85,7 @@ onMounted(() => {
         >
           <AppIcon :name="theme.mode === 'light' ? 'moon' : 'sun'" />
         </button>
-        <RouterLink to="/" class="btn btn-ghost !px-3" aria-label="返回前台">
+        <RouterLink v-if="crossPortalLinks" to="/" class="btn btn-ghost !px-3" aria-label="返回前台">
           <AppIcon name="home" />
         </RouterLink>
         <button class="btn btn-ghost !px-3" type="button" aria-label="退出登录" @click="logout">
@@ -104,7 +107,7 @@ onMounted(() => {
             </p>
           </div>
         </div>
-        <RouterLink to="/" class="chip">前台首页</RouterLink>
+        <RouterLink v-if="crossPortalLinks" to="/" class="chip">前台首页</RouterLink>
       </header>
 
       <main class="min-h-0 flex-1">
@@ -135,7 +138,7 @@ onMounted(() => {
               <span>{{ item.label }}</span>
             </RouterLink>
           </nav>
-          <RouterLink to="/" class="btn btn-ghost mt-4 w-full" @click="drawer = false">返回前台</RouterLink>
+          <RouterLink v-if="crossPortalLinks" to="/" class="btn btn-ghost mt-4 w-full" @click="drawer = false">返回前台</RouterLink>
           <button class="btn btn-ghost mt-2 w-full" type="button" @click="theme.toggle()">
             {{ theme.mode === 'light' ? '深色主题' : '浅色主题' }}
           </button>

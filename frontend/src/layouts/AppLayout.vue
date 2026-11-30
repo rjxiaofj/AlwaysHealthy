@@ -9,6 +9,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useReminderStore } from '@/stores/reminders'
 import { useThemeStore } from '@/stores/theme'
 import { isNavActive } from '@/utils/nav'
+import { CROSS_PORTAL_LINKS } from '@/utils/portal'
 
 const auth = useAuthStore()
 const theme = useThemeStore()
@@ -27,10 +28,11 @@ const baseNav = [
 ]
 
 // 管理入口只对库里 role=admin 的账号出现。ensureUser 是挂载后才回来的，
-// 所以这里必须是 computed，不能是常量数组
+// 所以这里必须是 computed，不能是常量数组。
+// 独立门户部署时，管理员去自己的域名/端口进后台，用户端不显示这个入口
 const nav = computed(() => [
   ...baseNav,
-  ...(auth.isAdmin ? [{ to: '/admin', label: '管理后台', icon: 'shield' as const }] : []),
+  ...(auth.isAdmin && CROSS_PORTAL_LINKS ? [{ to: '/admin', label: '管理后台', icon: 'shield' as const }] : []),
 ])
 
 async function logout() {

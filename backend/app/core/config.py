@@ -10,8 +10,12 @@ class Settings(BaseSettings):
     app_name: str = "AlwaysHealthy"
     env: str = "dev"
     api_prefix: str = "/api/v1"
-    # 同源部署不需要 CORS；前端独立部署（frontend 容器 8085）时在这里列明它的源，不能用 * 代替白名单
-    cors_origins: str = "http://localhost:8085,http://127.0.0.1:8085"
+    # 同源部署不需要 CORS；前端独立部署时在这里列明它的源，不能用 * 代替白名单。
+    # 8085 = 用户端门户，8091 = 管理员独立门户，两块都要放行
+    cors_origins: str = (
+        "http://localhost:8085,http://127.0.0.1:8085,"
+        "http://localhost:8091,http://127.0.0.1:8091"
+    )
 
     database_url: str = "postgresql+asyncpg://alwayshealthy:alwayshealthy@localhost:5432/alwayshealthy"
     db_echo: bool = False

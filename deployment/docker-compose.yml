@@ -71,8 +71,8 @@ services:
       EMBEDDING_BACKEND: ${EMBEDDING_BACKEND:-keyword}
       KNOWLEDGE_DIR: /srv/knowledge
       STORAGE_DIR: /srv/storage
-      # 前端已拆分到 8085，放行它的两个回环地址
-      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8085,http://127.0.0.1:8085}
+      # 前端两块入口：8085 用户端、8091 管理员端，都要放行
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8085,http://127.0.0.1:8085,http://localhost:8091,http://127.0.0.1:8091}
       EMERGENCY_PHONE: ${EMERGENCY_PHONE:-120}
     volumes:
       - ../knowledge:/srv/knowledge:ro
@@ -94,7 +94,9 @@ services:
       start_period: 30s
     logging: *default-logging
 
-  # 前端独立静态容器，对外映射到宿主机 8085
+  # 前端独立静态容器：一个容器两个端口
+  #   8085 用户端门户（不含 /admin）
+  #   8091 管理员独立门户（只含 /admin 与 /login）
   frontend:
     build:
       context: ..
@@ -107,6 +109,7 @@ services:
       - backend
     ports:
       - "127.0.0.1:8085:8085"
+      - "127.0.0.1:8091:8091"
     logging: *default-logging
 
 volumes:
