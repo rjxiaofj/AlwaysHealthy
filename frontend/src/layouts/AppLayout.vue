@@ -3,6 +3,8 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import AppIcon from '@/components/AppIcon.vue'
+import AppLogo from '@/components/AppLogo.vue'
+import UserAvatar from '@/components/UserAvatar.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useReminderStore } from '@/stores/reminders'
 import { useThemeStore } from '@/stores/theme'
@@ -48,7 +50,7 @@ onMounted(async () => {
   <div class="flex min-h-screen w-full gap-5 p-4 lg:p-6">
     <aside class="glass hidden w-[236px] shrink-0 flex-col p-4 lg:flex lg:sticky lg:top-6 lg:h-[calc(100vh-3rem)] lg:self-start">
       <div class="flex items-center gap-2 px-2 pb-6 pt-2">
-        <div class="h-8 w-8 rounded-full" :style="{ background: 'var(--color-primary)' }" />
+        <AppLogo :size="32" />
         <div>
           <p class="text-[14px] font-semibold leading-tight">AlwaysHealthy</p>
           <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">健康评估与管理</p>
@@ -68,41 +70,45 @@ onMounted(async () => {
         </RouterLink>
       </nav>
 
-      <div class="mt-4 flex items-center justify-between border-t px-2 pt-4" :style="{ borderColor: 'var(--color-border)' }">
+      <div class="mt-4 flex items-center gap-2 border-t px-2 pt-4" :style="{ borderColor: 'var(--color-border)' }">
+        <RouterLink to="/profile" class="shrink-0 rounded-full" aria-label="个人中心头像">
+          <UserAvatar :size="32" />
+        </RouterLink>
         <button class="btn btn-ghost !px-3" @click="theme.toggle()" :aria-label="theme.mode === 'light' ? '切换深色' : '切换浅色'">
           <AppIcon :name="theme.mode === 'light' ? 'moon' : 'sun'" />
         </button>
-        <button class="btn btn-ghost !px-3" aria-label="退出登录" @click="logout">
+        <button class="btn btn-ghost ml-auto !px-3" aria-label="退出登录" @click="logout">
           <AppIcon name="logout" />
         </button>
       </div>
     </aside>
 
     <div class="flex min-w-0 flex-1 flex-col gap-4">
-      <header class="glass flex items-center justify-between px-4 py-3 lg:px-5">
-        <div class="flex items-center gap-3">
-          <button class="btn btn-ghost !px-2 lg:hidden" aria-label="打开菜单" @click="drawer = true">
-            <AppIcon name="menu" />
-          </button>
-          <div>
-            <p class="text-[13px] font-medium">{{ auth.user?.username || '健康用户' }}</p>
-            <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-              数据仅用于健康管理参考，不构成诊断
-            </p>
-          </div>
-        </div>
-        <div class="flex items-center gap-2">
-          <RouterLink to="/reminders" class="chip">
-            待办提醒
-            <span v-if="reminders.unread" class="ml-1 font-semibold" :style="{ color: 'var(--color-danger)' }">{{ reminders.unread }}</span>
-          </RouterLink>
-        </div>
+      <!-- 桌面端不再放顶部状态栏，内容直接铺开；小屏只保留一个打开抽屉的入口，否则手机端无法导航 -->
+      <header class="glass flex items-center gap-3 px-4 py-2.5 lg:hidden">
+        <button class="btn btn-ghost !px-2" aria-label="打开菜单" @click="drawer = true">
+          <AppIcon name="menu" />
+        </button>
+        <span class="text-[13px] font-semibold">AlwaysHealthy</span>
       </header>
 
       <main class="min-h-0 flex-1">
         <RouterView />
       </main>
     </div>
+
+    <RouterLink
+      to="/reminders"
+      class="glass-strong fixed right-5 top-5 z-30 flex h-11 items-center justify-center gap-2 shadow-lg transition-[width,padding] lg:right-7 lg:top-7"
+      :class="reminders.unread ? 'rounded-full px-4' : 'w-11 rounded-full'"
+      :aria-label="reminders.unread ? `待办提醒，${reminders.unread} 条未读` : '待办提醒，无未读'"
+      data-testid="reminder-float"
+    >
+      <AppIcon name="bell" :size="19" />
+      <span v-if="reminders.unread" class="whitespace-nowrap text-[12px] font-medium">
+        待办 <span :style="{ color: 'var(--color-danger)' }">{{ reminders.unread }}</span>
+      </span>
+    </RouterLink>
 
     <transition name="fade">
       <div v-if="drawer" class="fixed inset-0 z-40 lg:hidden">

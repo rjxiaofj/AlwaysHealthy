@@ -11,6 +11,7 @@ from pathlib import Path
 from pypdf import PdfWriter
 
 from app.db.models import FileAsset
+from tests.helpers import register_user
 
 
 def blank_pdf() -> bytes:
@@ -29,10 +30,7 @@ async def upload(client, headers) -> dict:
 
 
 async def other_user(client) -> dict:
-    response = await client.post(
-        "/api/v1/auth/register",
-        json={"username": f"dl{uuid.uuid4().hex[:8]}", "password": "demo12345"},
-    )
+    response = await register_user(client, f"dl{uuid.uuid4().hex[:8]}")
     return {"Authorization": f"Bearer {response.json()['data']['access_token']}"}
 
 

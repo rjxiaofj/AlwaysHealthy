@@ -42,3 +42,18 @@ SNAPSHOT_METRICS = (
 def metric_label(code: str) -> str:
     definition = METRIC_DEFS.get(code)
     return definition.label if definition else code
+
+
+# 附件里能识别出来直接写基础档案（health_profiles）的字段。
+# 与指标的区别：这些是档案里的「当前值」，写一次覆盖一次，不按时间留多条记录。
+# 身高体重腰围既在指标表也能落档案，这里归到档案，避免同一次上传写两份。
+# (label, unit, low, high)  low/high 为 None 表示非数值字段，另做校验
+PROFILE_FIELD_DEFS: dict[str, tuple[str, str, float | None, float | None]] = {
+    "height_cm": ("身高", "cm", 80, 250),
+    "weight_kg": ("体重", "kg", 25, 300),
+    "waist_cm": ("腰围", "cm", 40, 200),
+    "sex": ("性别", "", None, None),
+    "birth_date": ("出生日期", "", None, None),
+    "occupation": ("职业", "", None, None),
+}
+

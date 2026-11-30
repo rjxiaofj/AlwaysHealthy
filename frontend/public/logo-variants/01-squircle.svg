@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="t d">
+  <title id="t">版本一：清透方圆</title><desc id="d">青蓝渐变方圆中的几何 AH 字母</desc>
+  <defs>
+    <linearGradient id="bg" x1="22" y1="12" x2="108" y2="116" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#64D2FF"/><stop offset=".48" stop-color="#30B0C7"/><stop offset="1" stop-color="#08675B"/>
+    </linearGradient>
+    <filter id="s" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="5" stdDeviation="7" flood-color="#06483F" flood-opacity=".18"/></filter>
+  </defs>
+  <rect x="10" y="10" width="108" height="108" rx="32" fill="url(#bg)" filter="url(#s)"/>
+  <rect x="11" y="11" width="106" height="106" rx="31" fill="none" stroke="#fff" stroke-opacity=".24"/>
+  <path d="M27 88 46 37l19 51M34 70h24" fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M72 37v51M96 37v51M73 62h22" fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round"/>
+</svg>

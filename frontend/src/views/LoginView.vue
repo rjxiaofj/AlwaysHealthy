@@ -3,6 +3,8 @@ import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { ApiError } from '@/api/client'
+import { authApi } from '@/api'
+import AppLogo from '@/components/AppLogo.vue'
 import type { AccountRole } from '@/api/types'
 import { useAuthStore } from '@/stores/auth'
 import { safeRedirect } from '@/utils/redirect'
@@ -22,6 +24,11 @@ const tab = ref<AccountRole>('user')
 const mode = ref<Mode>('login')
 const username = ref('')
 const password = ref('')
+const confirmPassword = ref('')
+const captchaId = ref('')
+const captchaAnswer = ref('')
+const captchaSvg = ref('')
+const captchaBusy = ref(false)
 const adminCode = ref('')
 const error = ref('')
 
@@ -52,6 +59,26 @@ const footerNote = computed(() =>
     : '健康数据仅本人可见，管理员也不查看任何人的健康档案。',
 )
 
+const captchaImage = computed(() =>
+  captchaSvg.value ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(captchaSvg.value)}` : '',
+)
+
+async function loadCaptcha(showError = true) {
+  captchaBusy.value = true
+  captchaAnswer.value = ''
+  try {
+    const challenge = await authApi.captcha()
+    captchaId.value = challenge.captcha_id
+    captchaSvg.value = challenge.svg
+  } catch (exc) {
+    captchaId.value = ''
+    captchaSvg.value = ''
+    if (showError) error.value = exc instanceof ApiError ? exc.message : '验证码加载失败，请稍后重试'
+  } finally {
+    captchaBusy.value = false
+  }
+}
+
 function switchTab(next: AccountRole) {
   if (tab.value === next) return
   tab.value = next
@@ -60,6 +87,8 @@ function switchTab(next: AccountRole) {
   mode.value = 'login'
   error.value = ''
   password.value = ''
+  confirmPassword.value = ''
+  captchaAnswer.value = ''
   adminCode.value = ''
 }
 
@@ -67,12 +96,23 @@ function toggleMode() {
   mode.value = mode.value === 'login' ? 'register' : 'login'
   error.value = ''
   adminCode.value = ''
+  confirmPassword.value = ''
+  captchaAnswer.value = ''
+  if (mode.value === 'register') void loadCaptcha()
 }
 
 async function submit() {
   error.value = ''
   if (username.value.length < 3 || password.value.length < 8) {
     error.value = '用户名至少 3 位，密码至少 8 位'
+    return
+  }
+  if (mode.value === 'register' && password.value !== confirmPassword.value) {
+    error.value = '两次输入的密码不一致'
+    return
+  }
+  if (mode.value === 'register' && (!captchaId.value || !captchaAnswer.value.trim())) {
+    error.value = '请填写图形验证码'
     return
   }
   if (mode.value === 'register' && isAdminTab.value && !adminCode.value.trim()) {
@@ -88,6 +128,11 @@ async function submit() {
         password.value,
         tab.value,
         isAdminTab.value ? adminCode.value.trim() : undefined,
+        {
+          confirmPassword: confirmPassword.value,
+          captchaId: captchaId.value,
+          captchaAnswer: captchaAnswer.value.trim(),
+        },
       )
     }
     // 按选中的通道决定去向：管理员从「用户登录」进来仍是看前台，
@@ -95,6 +140,7 @@ async function submit() {
     router.push(tab.value === 'admin' ? '/admin' : safeRedirect(route.query.redirect))
   } catch (exc) {
     error.value = exc instanceof ApiError ? exc.message : '网络异常，请稍后重试'
+    if (mode.value === 'register') await loadCaptcha(false)
   }
 }
 </script>
@@ -105,7 +151,7 @@ async function submit() {
       <section class="hidden flex-col justify-between p-4 lg:flex">
         <div>
           <div class="mb-8 flex items-center gap-3">
-            <div class="h-9 w-9 rounded-full" :style="{ background: 'var(--color-primary)' }" />
+            <AppLogo :size="36" />
             <span class="text-[15px] font-semibold">AlwaysHealthy</span>
           </div>
           <h1 class="text-[32px] font-semibold leading-tight">
@@ -158,6 +204,42 @@ async function submit() {
               :autocomplete="mode === 'login' ? 'current-password' : 'new-password'"
               placeholder="至少 8 位"
             />
+          </div>
+          <div v-if="mode === 'register'">
+            <label class="label" for="confirm-password">再次确认密码</label>
+            <input
+              id="confirm-password"
+              v-model="confirmPassword"
+              class="field"
+              type="password"
+              autocomplete="new-password"
+              placeholder="再输入一次密码"
+            />
+          </div>
+          <div v-if="mode === 'register'">
+            <label class="label" for="captcha-answer">图形验证码</label>
+            <div class="grid grid-cols-[minmax(0,1fr)_132px] gap-2">
+              <input
+                id="captcha-answer"
+                v-model="captchaAnswer"
+                class="field"
+                inputmode="numeric"
+                autocomplete="off"
+                placeholder="输入计算结果"
+              />
+              <button
+                class="flex h-[42px] items-center justify-center overflow-hidden rounded-[12px] border disabled:opacity-60"
+                :style="{ borderColor: 'var(--color-border)', background: '#edf7f2' }"
+                type="button"
+                :disabled="captchaBusy"
+                aria-label="刷新图形验证码"
+                title="看不清？点击换一题"
+                @click="loadCaptcha()"
+              >
+                <img v-if="captchaImage" :src="captchaImage" alt="算术验证码，点击换一题" class="h-full w-full object-cover" />
+                <span v-else class="text-[11px]">{{ captchaBusy ? '加载中' : '点击加载' }}</span>
+              </button>
+            </div>
           </div>
           <div v-if="mode === 'register' && isAdminTab">
             <label class="label" for="admin-code">管理员邀请码</label>

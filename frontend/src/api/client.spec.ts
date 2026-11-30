@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { ApiError, api, setSessionExpiredHandler, tokens } from '@/api/client'
+import { ApiError, api, apiUrl, setSessionExpiredHandler, tokens } from '@/api/client'
 import type { TokenPayload } from '@/api/types'
 
 type FakeResponse = { ok: boolean; status: number; json: () => Promise<unknown> }
@@ -130,6 +130,22 @@ describe('api 请求封装', () => {
     const error = (await api('/health').catch((err: unknown) => err)) as ApiError
     expect(error.code).toBe('INTERNAL_ERROR')
     expect(error.message).toBe('请求失败 502')
+  })
+
+  it('鉴权文件读取可以返回 Blob', async () => {
+    const blob = new Blob(['avatar'], { type: 'image/png' })
+    fetchMock.mockResolvedValueOnce({ ok: true, status: 200, blob: async () => blob })
+
+    const result = await api<Blob>('/users/me/avatar', { responseType: 'blob' })
+    expect(result).toBe(blob)
+  })
+
+  it('根路径接口地址仍使用当前站点源', () => {
+    expect(apiUrl('/health/services', '')).toBe(`${window.location.origin}/health/services`)
+  })
+
+  it('接口地址支持独立后端源', () => {
+    expect(apiUrl('/health/services', 'http://api.example.com')).toBe('http://api.example.com/health/services')
   })
 })
 

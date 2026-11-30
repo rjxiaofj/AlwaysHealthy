@@ -26,7 +26,7 @@ describe('后台路由形状', () => {
   })
 
   it('每个后台面板都带 panel 标记，组件复用同一份', () => {
-    const panels = ['overview', 'analytics', 'accounts', 'audit', 'incidents', 'runtime']
+    const panels = ['overview', 'accounts', 'audit', 'incidents', 'runtime']
 
     for (const panel of panels) {
       const resolved = router.resolve(`/admin/${panel}`)
@@ -35,6 +35,11 @@ describe('后台路由形状', () => {
       expect(resolved.meta.requiresAdmin).toBe(true)
       expect(resolved.meta.requiresAuth).toBe(true)
     }
+  })
+
+  it('旧数据看板地址重定向到管理员总览', () => {
+    const resolved = router.resolve('/admin/analytics')
+    expect(resolved.matched[1].redirect).toBe('/admin/overview')
   })
 
   it('/admin 根路径重定向到总览', () => {

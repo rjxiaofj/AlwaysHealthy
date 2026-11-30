@@ -5,7 +5,7 @@ from sqlalchemy import select
 
 from app.core.timeutil import business_today
 from app.db.models import HealthPlan, PlanTask, TrackingSummary
-from tests.helpers import activate_plan, today_task_id
+from tests.helpers import activate_plan, register_user, today_task_id
 
 
 async def shift_cycle(session, plan) -> None:
@@ -107,7 +107,7 @@ async def test_report_rejects_cancelled_plan(client, auth) -> None:
 async def test_report_other_user_plan_not_found(client, auth) -> None:
     plan = await activate_plan(client, auth)
 
-    other = await client.post("/api/v1/auth/register", json={"username": "reportother", "password": "demo12345"})
+    other = await register_user(client, "reportother")
     other_headers = {"Authorization": f"Bearer {other.json()['data']['access_token']}"}
 
     response = await client.post(f"/api/v1/plans/{plan['id']}/report", headers=other_headers)

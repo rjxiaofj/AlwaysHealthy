@@ -36,7 +36,7 @@ const router = createRouter({
       children: [
         { path: '', redirect: '/admin/overview' },
         { path: 'overview', name: 'admin-overview', component: () => import('@/views/AdminView.vue'), meta: { panel: 'overview' } },
-        { path: 'analytics', name: 'admin-analytics', component: () => import('@/views/AdminView.vue'), meta: { panel: 'analytics' } },
+        { path: 'analytics', redirect: '/admin/overview' },
         { path: 'accounts', name: 'admin-accounts', component: () => import('@/views/AdminView.vue'), meta: { panel: 'accounts' } },
         { path: 'audit', name: 'admin-audit', component: () => import('@/views/AdminView.vue'), meta: { panel: 'audit' } },
         { path: 'incidents', name: 'admin-incidents', component: () => import('@/views/AdminView.vue'), meta: { panel: 'incidents' } },

@@ -1,7 +1,5 @@
-import { refreshSession, tokens } from './client'
+import { apiUrl, refreshSession, tokens } from './client'
 import { splitSseFrames } from '@/utils/sse'
-
-const BASE = '/api/v1'
 
 /** 这么久没收到任何数据就认为连接死了。健康咨询最长一次跑过二十多秒。 */
 const IDLE_TIMEOUT_MS = 45_000
@@ -83,7 +81,7 @@ async function readStream(response: Response, onEvent: StreamHandler) {
 }
 
 async function sendStream(path: string, body: unknown, signal?: AbortSignal) {
-  return fetch(`${BASE}${path}`, {
+  return fetch(apiUrl(path), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',

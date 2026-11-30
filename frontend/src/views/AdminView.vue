@@ -24,7 +24,7 @@ const toast = useToastStore()
 const auth = useAuthStore()
 const route = useRoute()
 
-type MenuKey = 'overview' | 'analytics' | 'accounts' | 'audit' | 'incidents' | 'runtime'
+type MenuKey = 'overview' | 'accounts' | 'audit' | 'incidents' | 'runtime'
 
 // 侧边栏在 AdminLayout，这里只按路由决定画哪块内容：
 // 一个组件对应 6 个路由，URL 换一下就切面板，刷新和直达链接都能用
@@ -83,8 +83,7 @@ const auditActionItems = computed(() =>
 )
 
 const PANEL_TITLES: Record<MenuKey, string> = {
-  overview: '总览',
-  analytics: '数据看板',
+  overview: '管理员总览',
   accounts: '账号与角色',
   audit: '审计日志',
   incidents: '安全事件',
@@ -327,10 +326,7 @@ function severityClass(value: string | null): string {
           </div>
           <EmptyState v-else title="服务状态读取失败" description="请稍后点「刷新」重试" />
         </section>
-      </template>
-
-      <!-- 数据看板 -->
-      <template v-else-if="active === 'analytics'">
+        <!-- 数据看板与统计总览同页展示，不再单独占一个管理菜单 -->
         <template v-if="analytics">
           <section class="glass card-pad">
             <div class="flex flex-wrap items-center justify-between gap-2">

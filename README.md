@@ -2,11 +2,21 @@
 
 基于 LangGraph 的健康评估与管理平台。用户在对话里给出身体数据，系统抽取画像、跑规则引擎做五维风险评估、生成可执行的改善计划，并在计划周期内跟进打卡。
 
+## 附件识别与档案更新
+
+个人中心的「体检资料」支持上传 PDF、Word（docx）、Excel（xlsx）、JPG、PNG、WEBP，单文件 ≤ 10MB：
+
+- 文本类（PDF/Word/Excel）直读文字层；PDF 是扫描件、或直接传图片时，交多模态云模型转写文字。
+- 再用 LLM 从文字里结构化抽出健康指标（血压、血糖、血脂等）和基础档案字段（身高、体重、腰围、性别、出生日期、职业）。抽取结果按 `METRIC_DEFS` / `PROFILE_FIELD_DEFS` 做范围与格式校验，模型只抽文中明确出现的值，不补造。
+- 识别结果先在页面逐项列出，用户勾选确认后才写入：指标进指标记录 `health_metric_records`，档案字段更新基础档案 `health_profiles` 并递增 `profile_version`。不确认不写。
+
+模型配置：文本抽取用 `LLM_*`（DeepSeek）；图片与扫描件另需 `VISION_BASE_URL` / `VISION_API_KEY` / `VISION_MODEL`（OpenAI 兼容的多模态端点，如通义 qwen-vl）。`VISION_*` 留空则图片类只保存不识别；`LLM_*` 留空则文本类回落到正则抽取且不调外部模型。
+
 ## 目录
 
 ```
 backend/           FastAPI 服务、LangGraph 主图、规则引擎、迁移
-frontend/          Vue3 前端，构建产物由后端同源托管
+frontend/          Vue3 前端，独立静态容器部署（Dockerfile + serve）
 knowledge/         检索用健康知识语料
 deployment/        docker compose 与备份脚本
 docs/              模块规则与影响分析
@@ -33,10 +43,12 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```bash
 cd frontend
 npm install
-npm run build                      # 产物 frontend/dist 由后端直接返回
+npm run dev                        # 开发态热更新，Vite 把 /api 与 /health 代理到 8086
 ```
 
-开发态要热更新时另起 `npm run dev`，Vite 已把 `/api` 代理到 8000。
+生产构建由 `frontend/Dockerfile` 在镜像里完成（`npm ci && npm run build`，产物由 serve 托管），本地不必手动 `npm run build`。
+
+前后端在 Docker 里是分离部署：前端容器监听 8085、后端容器映射 8086。构建前端时用构建参数 `VITE_API_ORIGIN` 指定后端源（默认 `http://127.0.0.1:8086`，不要带 `/api/v1`），后端 `CORS_ORIGINS` 放行前端源。普通接口、SSE、鉴权头像、文件下载和报告导出共用这一配置。手动构建独立产物时，把 `frontend/.env.example` 复制成 `frontend/.env` 并填 `VITE_API_ORIGIN` 即可。
 
 ## 环境变量
 
@@ -45,7 +57,10 @@ npm run build                      # 产物 frontend/dist 由后端直接返回
 - `DATABASE_URL`：默认 sqlite，换 Postgres 时改成 `postgresql+asyncpg://...`
 - `CHECKPOINTER`：`memory` 或 `postgres`，后者需要 `DATABASE_URL` 指向 Postgres
 - `LLM_API_KEY`：DeepSeek 兼容接口密钥，留空时降级到规则回答
+- `VISION_API_KEY` / `VISION_BASE_URL` / `VISION_MODEL`：多模态云模型，图片与扫描件识别用；DeepSeek 文本模型读不了图，这条通道独立配置，留空则图片类只保存不识别
 - `EMBEDDING_BACKEND`：`keyword` 走本地 TF-IDF，`bge` 走 BGE-M3 加 Chroma
+- `CORS_ORIGINS`：前端容器（8085）的源，默认放行 `http://localhost:8085` 与 `http://127.0.0.1:8085`
+- `VITE_API_ORIGIN`：前端容器构建时写进产物的后端源，默认 `http://127.0.0.1:8086`
 
 切到 `bge` 之前先装可选依赖，首次启动会下载模型权重并建索引：
 
@@ -65,7 +80,7 @@ python smoke_check.py              # 端到端冒烟，打印每一步的状态
 cd frontend
 npm test                           # vitest，跑 src 下的 *.spec.ts
 npm run type-check                 # vue-tsc，spec 文件一并检查
-npm run build                      # 产物进 backend 镜像的 /srv/frontend/dist
+npm run build                      # 独立产物，docker 构建时也会跑
 ```
 
 后端测试用 SQLite，每次会话从空库起，不需要 Postgres。前端测试环境是 happy-dom，不依赖浏览器。
@@ -93,16 +108,16 @@ PowerShell 里第一行换成 `if (-not (Test-Path deployment/.env)) { Copy-Item
 python -c "import secrets; print(secrets.token_urlsafe(36))"
 ```
 
-compose 会自动读同目录的 `deployment/.env`，不用额外 `--env-file`。`--build` 触发多阶段构建：`node:22-alpine` 阶段跑 `npm ci && npm run build`，产物拷进 `python:3.13-slim` 的 `/srv/frontend/dist`；容器启动时先 `alembic upgrade head` 再起 uvicorn。首次构建约 5–10 分钟。
+compose 会自动读同目录的 `deployment/.env`，不用额外 `--env-file`。`--build` 触发两个镜像的构建：后端 `python:3.13-slim` 镜像（启动先 `alembic upgrade head` 再起 uvicorn，监听容器内 8080），前端 `node:22-alpine` 镜像（`npm ci && npm run build` 后由 serve 托管静态产物，监听 8085）。后端容器映射宿主机 **8086**，前端容器映射宿主机 **8085**。首次构建视网络而定，通常 5–10 分钟；慢网下光 Python 依赖（PyMuPDF 等）就可能拖到几十分钟，重建时已装好的层走缓存会快很多。
 
 检查与访问：
 
 ```bash
 docker compose -f deployment/docker-compose.yml ps   # postgres / redis / backend 都 healthy
-curl http://127.0.0.1:8080/health/live              # 200
+curl http://127.0.0.1:8086/health/live              # 200
 ```
 
-前端与接口都在 `http://127.0.0.1:8080`，接口文档在 `/api/docs`。容器只绑 127.0.0.1，不对局域网开放。
+前端在 `http://127.0.0.1:8085`，接口在 `http://127.0.0.1:8086`，接口文档在 `http://127.0.0.1:8086/api/docs`。容器只绑 127.0.0.1，不对局域网开放。前端构建时把 `VITE_API_ORIGIN`（默认 `http://127.0.0.1:8086`）写进产物，后端 `CORS_ORIGINS` 默认放行 `http://localhost:8085` 与 `http://127.0.0.1:8085`，改端口要两边同步改。
 
 Windows 下也有现成的一键脚本，额外兜住「找 `docker.exe`、引擎没起就拉起 Docker Desktop、首次生成 `.env`」：
 
@@ -120,13 +135,13 @@ Windows 下也有现成的一键脚本，额外兜住「找 `docker.exe`、引�
 | 停止并保留数据 | `docker compose -f deployment/docker-compose.yml down` |
 | 停止并删库（危险） | 上面加 `-v`，连命名卷一起删 |
 
-`LLM_API_KEY` 留空时降级到规则回答、不调外部模型；要接 DeepSeek 就填进 `deployment/.env` 再 `up -d`。`EMBEDDING_BACKEND=bge` 时还要带 `--profile vector`（或 `start.ps1 -Vector`）把 chroma 拉起来。
+`LLM_API_KEY` 留空时降级到规则回答、不调外部模型；要接 DeepSeek 就填进 `deployment/.env` 再 `up -d`。图片与扫描件识别另需 `VISION_API_KEY` / `VISION_BASE_URL` / `VISION_MODEL`，不填则这类文件只保存不识别。`EMBEDDING_BACKEND=bge` 时还要带 `--profile vector`（或 `start.ps1 -Vector`）把 chroma 拉起来。
 
 ### 管理员登录与注册
 
 登录页顶部有「用户登录 / 管理员登录」选项卡，可随时切换。管理员登录后进 `/admin`（服务状态 + 账号角色 + 登录安全事件），普通用户登录回健康首页。管理入口只在侧边栏对管理员显示，且管理员不查看任何人的健康档案、评估或计划。
 
-管理员账号从「管理员登录 → 没有管理员账号？管理员注册」创建，注册时要填**管理员邀请码**：
+管理员账号从「管理员登录 → 没有管理员账号？管理员注册」创建，注册时要填**再次确认密码、算术图形验证码和管理员邀请码**。普通用户注册同样需要确认密码并完成验证码；验证码由后端签发，5 分钟内有效且只能使用一次：
 
 1. 在 `deployment/.env` 设置 `ADMIN_REGISTRATION_CODE`（`.env.example` 里有演示值，正式演示前请换成不易猜的值）；
 2. `docker compose -f deployment/docker-compose.yml up -d` 让配置生效（只改 `.env` 不用重新 build）；

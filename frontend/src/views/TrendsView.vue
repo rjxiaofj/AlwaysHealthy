@@ -172,10 +172,9 @@ onMounted(load)
       </div>
     </section>
 
-    <!-- items-start：不加的话左栏卡片会被右栏（录入表单加感受列表）撑到同样高，
-         图表下面空出一大块，看着像没渲染完 -->
-    <div class="grid items-start gap-4 xl:grid-cols-[1.4fr_0.6fr]">
-      <section class="glass card-pad">
+    <!-- 录入是主操作，放在图表上方；桌面端双卡片，移动端自然堆叠 -->
+    <div class="flex flex-col gap-4">
+      <section class="glass card-pad order-2">
         <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div class="flex flex-wrap gap-2">
             <button
@@ -219,7 +218,7 @@ onMounted(load)
           <div v-if="selected && selected.points.length">
             <TrendChart :points="selected.points" :label="selected.label" :unit="selected.unit" />
           </div>
-          <EmptyState v-else title="没有该指标的记录" description="在右侧录入一次测量后会生成曲线" />
+          <EmptyState v-else title="没有该指标的记录" description="在上方录入一次测量后会生成曲线" />
         </template>
 
         <div v-if="selected" class="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -244,7 +243,7 @@ onMounted(load)
         </div>
       </section>
 
-      <div class="flex flex-col gap-4">
+      <div class="order-1 grid items-start gap-4 lg:grid-cols-2">
         <section class="glass card-pad">
           <h2 class="text-[14px] font-semibold">录入指标</h2>
           <div class="mt-3 flex flex-col gap-3">

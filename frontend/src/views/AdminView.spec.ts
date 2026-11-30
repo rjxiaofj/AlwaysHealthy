@@ -116,6 +116,8 @@ const account = {
   status: 'active',
   created_at: '2026-11-06T09:00:00Z',
   last_login_at: null,
+  avatar_url: null,
+  avatar_updated_at: null,
 }
 
 const audit = {
@@ -221,7 +223,7 @@ describe('后台面板', () => {
 
 describe('数据看板', () => {
   it('渲染 7 天趋势的两条线与汇总数', async () => {
-    const { wrapper } = mountAdmin(null, 'analytics')
+    const { wrapper } = mountAdmin(null, 'overview')
     await flushPromises()
 
     expect(wrapper.text()).toContain('近 7 天趋势')
@@ -235,7 +237,7 @@ describe('数据看板', () => {
   })
 
   it('分布用条形图列出角色、状态、审计动作、事件分级与工作流', async () => {
-    const { wrapper } = mountAdmin(null, 'analytics')
+    const { wrapper } = mountAdmin(null, 'overview')
     await flushPromises()
 
     for (const label of ['管理员', '普通用户', '启用', 'login', 'update_user_role', '中', '已完成']) {
@@ -246,7 +248,7 @@ describe('数据看板', () => {
 
   it('看板读取失败时降级提示，不影响其它面板', async () => {
     mocks.analytics.mockRejectedValue(new Error('看板 500'))
-    const { wrapper, pinia } = mountAdmin(null, 'analytics')
+    const { wrapper, pinia } = mountAdmin(null, 'overview')
     await flushPromises()
 
     expect(wrapper.text()).toContain('看板读取失败')

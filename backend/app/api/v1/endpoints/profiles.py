@@ -95,7 +95,9 @@ async def apply_document_extracted(
     user: User = Depends(current_user),
     session: AsyncSession = Depends(db_session),
 ):
-    result = await file_service.apply_extracted(session, user.id, file_id, payload.metric_codes)
+    result = await file_service.apply_extracted(
+        session, user.id, file_id, payload.metric_codes, payload.profile_keys
+    )
     chat_repo.audit(
         session,
         actor_user_id=user.id,

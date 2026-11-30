@@ -7,7 +7,7 @@ from sqlalchemy import delete, select
 
 from app.core.timeutil import business_today
 from app.db.models import Notification, User
-from tests.helpers import activate_plan, today_task_id
+from tests.helpers import activate_plan, register_user, today_task_id
 
 
 @pytest.fixture(autouse=True)
@@ -26,7 +26,7 @@ def _freeze_to_late_evening(monkeypatch):
 
 async def fresh_user(client, prefix: str) -> tuple[dict[str, str], str]:
     username = f"{prefix}{uuid.uuid4().hex[:8]}"
-    response = await client.post("/api/v1/auth/register", json={"username": username, "password": "demo12345"})
+    response = await register_user(client, username)
     return {"Authorization": f"Bearer {response.json()['data']['access_token']}"}, username
 
 

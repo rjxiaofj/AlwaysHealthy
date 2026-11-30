@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="t d">
+  <title id="t">版本三：健康圆环</title><desc id="d">多层健康轨道环绕中央 AH 字母</desc>
+  <defs>
+    <linearGradient id="ring" x1="22" y1="20" x2="108" y2="108" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#64D2FF"/><stop offset=".52" stop-color="#30B0C7"/><stop offset="1" stop-color="#63E6BE"/>
+    </linearGradient>
+  </defs>
+  <circle cx="64" cy="64" r="54" fill="#F5F5F7"/>
+  <circle cx="64" cy="64" r="49" fill="none" stroke="#DCE1E5" stroke-width="5"/>
+  <path d="M64 15a49 49 0 1 1-46.6 64" fill="none" stroke="url(#ring)" stroke-width="6" stroke-linecap="round"/>
+  <circle cx="64" cy="64" r="37" fill="#fff" stroke="#E5E7EA"/>
+  <path d="M39 82 52 45l13 37M44 68h16M72 45v37M88 45v37M73 63h14" fill="none" stroke="#1D1D1F" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="102" cy="31" r="5" fill="#63E6BE"/>
+</svg>

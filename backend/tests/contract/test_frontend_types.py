@@ -28,6 +28,7 @@ from app.schemas.admin import AdminUserOut
 from app.schemas.chat import ConversationOut, FileOut, MessageOut, ReminderOut, ReportOut, RunOut
 from app.schemas.health import (
     AssessmentOut,
+    CaptchaOut,
     DimensionOut,
     MedicalHistoryOut,
     ProfileOut,
@@ -101,6 +102,7 @@ INTERFACES, GENERIC_INTERFACES = _parse_types_file()
 
 MAPPED: dict[str, type[BaseModel]] = {
     "UserInfo": UserOut,
+    "CaptchaChallenge": CaptchaOut,
     "AdminUser": AdminUserOut,
     "TokenPayload": TokenOut,
     "Profile": ProfileOut,
@@ -143,6 +145,7 @@ NO_MODEL: dict[str, str] = {
     "EmergencyEvent": "profiles 端点拼 dict，触发条件见 tests/api/test_emergency_events.py",
     "ExtractedDocument": "file_service 拼 dict，需要上传 PDF，见 tests/api/test_document_extract.py",
     "ExtractedField": "同上",
+    "ExtractedProfileField": "file_service.get_extracted 拼 dict，同 ExtractedDocument",
     "ConfirmationPayload": "SSE 事件里的确认卡片，不经过模型序列化",
     "ServiceStatus": "GET /health/services 在端点里直接拼 dict，运行时见 test_admin_service_status_keys",
     "SecurityIncident": "security_repo.as_dict 拼 dict，运行时见 test_security_incident_keys",

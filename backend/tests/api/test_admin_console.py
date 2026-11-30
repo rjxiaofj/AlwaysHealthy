@@ -16,6 +16,7 @@ from app.core.exceptions import Conflict
 from app.db.models import SecurityAuditLog, User
 from app.repositories import security as security_repo
 from app.services import admin_service
+from tests.helpers import register_user
 
 ADMIN_CODE = "test-admin-code"
 PASSWORD = "demo12345"
@@ -34,11 +35,10 @@ def _enable_admin(monkeypatch) -> None:
 
 async def _register(client, *, role: str = "user", monkeypatch=None):
     username = _name()
-    payload = {"username": username, "password": PASSWORD}
     if role == "admin":
         _enable_admin(monkeypatch)
-        payload.update(role="admin", admin_code=ADMIN_CODE)
-    response = await client.post("/api/v1/auth/register", json=payload)
+    extra = {"role": "admin", "admin_code": ADMIN_CODE} if role == "admin" else {}
+    response = await register_user(client, username, PASSWORD, **extra)
     assert response.status_code == 200, response.text
     return response.json()["data"], username
 

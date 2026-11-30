@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import AppIcon from '@/components/AppIcon.vue'
+import AppLogo from '@/components/AppLogo.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useThemeStore } from '@/stores/theme'
 
@@ -16,8 +17,7 @@ const router = useRouter()
 const drawer = ref(false)
 
 const menu = [
-  { to: '/admin/overview', label: '总览', icon: 'grid' as const },
-  { to: '/admin/analytics', label: '数据看板', icon: 'chart' as const },
+  { to: '/admin/overview', label: '管理员总览', icon: 'grid' as const },
   { to: '/admin/accounts', label: '账号', icon: 'user' as const },
   { to: '/admin/audit', label: '审计', icon: 'list' as const },
   { to: '/admin/incidents', label: '安全事件', icon: 'shield' as const },
@@ -43,7 +43,7 @@ onMounted(() => {
       class="glass hidden w-[228px] shrink-0 flex-col p-4 lg:flex lg:sticky lg:top-6 lg:h-[calc(100vh-3rem)] lg:self-start"
     >
       <div class="flex items-center gap-2 px-2 pb-2 pt-2">
-        <div class="h-8 w-8 rounded-full" :style="{ background: 'var(--color-primary)' }" />
+        <AppLogo :size="32" />
         <div>
           <p class="text-[14px] font-semibold leading-tight">AlwaysHealthy</p>
           <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">管理后台</p>

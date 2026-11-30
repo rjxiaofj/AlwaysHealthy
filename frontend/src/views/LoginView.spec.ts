@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   login: vi.fn(),
   register: vi.fn(),
   me: vi.fn(),
+  captcha: vi.fn(),
 }))
 
 vi.mock('@/api', () => ({
@@ -22,6 +23,7 @@ vi.mock('@/api', () => ({
     login: mocks.login,
     register: mocks.register,
     me: mocks.me,
+    captcha: mocks.captcha,
     logout: vi.fn(),
   },
 }))
@@ -43,6 +45,8 @@ const profile = (role: string) => ({
   status: 'active',
   created_at: '2026-11-06T00:00:00Z',
   last_login_at: null,
+  avatar_url: null,
+  avatar_updated_at: null,
 })
 
 async function mountLogin() {
@@ -69,6 +73,13 @@ async function fill(wrapper: Wrapper) {
   await wrapper.find('#password').setValue('demo12345')
 }
 
+async function fillRegister(wrapper: Wrapper) {
+  await fill(wrapper)
+  await wrapper.find('#confirm-password').setValue('demo12345')
+  await wrapper.find('#captcha-answer').setValue('7')
+  await flushPromises()
+}
+
 function tabAt(wrapper: Wrapper, index: number) {
   return wrapper.findAll('[role="tab"]')[index]
 }
@@ -90,6 +101,7 @@ beforeEach(() => {
     return token(currentRole)
   })
   mocks.me.mockReset().mockImplementation(async () => profile(currentRole))
+  mocks.captcha.mockReset().mockResolvedValue({ captcha_id: 'captcha-1', svg: '<svg>3 + 4 = ?</svg>' })
   localStorage.clear()
 })
 
@@ -102,6 +114,7 @@ describe('登录页身份选项卡', () => {
     expect(tabs[0].attributes('aria-selected')).toBe('true')
     expect(tabs[1].attributes('aria-selected')).toBe('false')
     expect(wrapper.text()).toContain('没有账号，去注册')
+    expect(wrapper.get('[data-testid="app-logo"]').attributes('src')).toBe('/logo.svg')
   })
 
   it('切到管理员登录后标题、按钮与底部提示一起变', async () => {
@@ -166,12 +179,16 @@ describe('登录页身份选项卡', () => {
     await buttonWith(wrapper, '管理员注册').trigger('click')
     expect(wrapper.find('#admin-code').exists()).toBe(true)
 
-    await fill(wrapper)
+    await fillRegister(wrapper)
     await wrapper.find('#admin-code').setValue('secret-code')
     await wrapper.find('form').trigger('submit')
     await flushPromises()
 
-    expect(mocks.register).toHaveBeenCalledWith('tester', 'demo12345', 'admin', 'secret-code')
+    expect(mocks.register).toHaveBeenCalledWith('tester', 'demo12345', 'admin', 'secret-code', {
+      confirmPassword: 'demo12345',
+      captchaId: 'captcha-1',
+      captchaAnswer: '7',
+    })
     expect(router.currentRoute.value.path).toBe('/admin')
   })
 
@@ -179,11 +196,36 @@ describe('登录页身份选项卡', () => {
     const { wrapper } = await mountLogin()
     await tabAt(wrapper, 1).trigger('click')
     await buttonWith(wrapper, '管理员注册').trigger('click')
-    await fill(wrapper)
+    await fillRegister(wrapper)
     await wrapper.find('form').trigger('submit')
     await flushPromises()
 
     expect(wrapper.text()).toContain('请填写管理员邀请码')
+    expect(mocks.register).not.toHaveBeenCalled()
+  })
+
+  it('注册时两次密码不一致先拦在前端', async () => {
+    const { wrapper } = await mountLogin()
+    await buttonWith(wrapper, '没有账号').trigger('click')
+    await fillRegister(wrapper)
+    await wrapper.find('#confirm-password').setValue('different1')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('两次输入的密码不一致')
+    expect(mocks.register).not.toHaveBeenCalled()
+  })
+
+  it('注册时必须填写图形验证码', async () => {
+    const { wrapper } = await mountLogin()
+    await buttonWith(wrapper, '没有账号').trigger('click')
+    await fill(wrapper)
+    await wrapper.find('#confirm-password').setValue('demo12345')
+    await flushPromises()
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('请填写图形验证码')
     expect(mocks.register).not.toHaveBeenCalled()
   })
 

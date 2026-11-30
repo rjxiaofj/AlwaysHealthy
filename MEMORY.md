@@ -768,6 +768,23 @@ CI 上一向是绿的、只要 25 秒，因为 `.env` 不入库、密钥为空�
 - 关键取舍：llm_api_key 明文回显（用户要求，安全上建议改只写不回显）；bge 切换不预检依赖；硬删不可恢复；runtime_config 单机成立多实例不共享；Agent loaded 是进程级布尔不是每个 agent 独立状态。
 - 变异验证收口（5/5 被捕获）：M1 停用护栏删整块 `if target.id == actor.id`、M2 硬删 confirm 校验、M3 runtime 白名单（直接测 `set_and_persist` 抛 `ValueError`，不能只走 HTTP 层被 pydantic extra 兜掉）、M4 keyword 过滤（独立前缀造可区分数据）、M5 前端删除二次确认。后端 350 passed、前端 221 passed，提交 `d220262`，CI `42252224017` success。
 
+## 2026-11-19 界面重排、注册验证码、头像与独立部署
+
+| 编号 | 输入 | 期望 | 实际 | 失败日志位置 |
+|---|---|---|---|---|
+| REG-CAPTCHA-01~07 | 算术题签发、密码不一致、错误/过期/重复使用验证码、管理员邀请码、配置的前端源 | 后端签发 SVG，非法注册拒绝且验证码一次性消费，CORS 只放白名单源 | 7 条接口用例通过；登录页 16 条渲染用例通过 | 无 |
+| AVATAR-01~09 | 未登录、无头像、PNG/JPEG/WEBP、伪造图片、SVG、超 2MB、他人账号、越界路径 | 只有本人能上传读取，类型与大小合规，越界路径 404 | 9 条接口用例通过，头像组件 2 条通过 | 无 |
+| UI-TREND-01 | 打开指标趋势 | 录入指标和身体感受在图表上方，桌面双卡片 | 组件断言通过 | 无 |
+| UI-ADMIN-01~03 | 管理员总览与旧 `/admin/analytics` | 计数、服务状态、7 日趋势和五组分布同页，旧链接重定向，菜单仅一个总览 | 外壳 5 条、路由 6 条、面板 16 条通过 | 首轮路由测试把 `resolve()` 当成会跟随重定向；实际它返回带 `redirect` 的记录，属于断言口径错误 |
+| UI-REMINDER-01~02 | 无未读与 1 条未读 | 无未读圆形，有未读椭圆并显示数量 | 3 条 AppLayout 用例通过，头像在主题按钮左侧 | 无 |
+| API-BASE-01~04 | 同源、独立后端源、鉴权 Blob、SSE 与配置 CORS | URL 单点生成，blob 不经过 JSON data 解包，独立源可用 | client 18 条、stream 10 条、CORS 接口 1 条通过 | 无 |
+| E-全链路 | 注册、登录、评估到报告、计划到打卡、数据隔离、文件下载 | 旧业务链路不受新注册和头像字段影响 | 后端 375 passed，包含 e2e、契约、数据范围与计划/报告回归 | 无 |
+| BUILD-01 | `alembic upgrade head`、前端测试/类型/构建/体积 | 迁移到头像字段，前端产物与预算通过 | SQLite 空库迁移到 `b6e4a2c8d1f5`；前端 247 passed、type-check/build 通过，firstLoad 51.4/58、totalJs 101.5/105、singleChunk 46.3/60 | 首轮 totalJs 101.5 超原 100；根因是验证码与头像裁剪的真实功能增量，预算调整原因已写影响文档 |
+
+验证码存放在 Backend 进程内，5 分钟有效且一次消费；重启后旧验证码失效，多进程部署需换共享存储。华为手表仅保留待接入入口，不生成演示绑定状态或数据。头像需执行新迁移，图片在 `storage/avatars/{user_id}`，不进入体检资料与指标表。详见 `docs/impact/2026-11-19-ui-account-and-deployment.md`。
+
+品牌标志最终采用用户选定的「06 极简原生」：透明背景、石墨 AH 与健康绿点。六个候选文件保留在 `frontend/public/logo-variants/`，对比页为 `/logo-preview.html`。登录页、用户端、管理端与 favicon 统一使用 `frontend/public/logo.svg`，深色模式由 `AppLogo` 切换至 `logo-dark.svg` 反白资源；替换仅涉及展示，不改权限或导航。验证：前端 28 个文件 249 passed，type-check/build/size 通过，运行中双主题 SVG 与健康检查均 200。首轮静态 `src` 曾被 Vite 当模块导入，测试环境报 `file:///logo.svg` 无法解析；根因是 public 资源不应走模块导入，组件改为运行时 URL 动态绑定。
+
 ## 已知取舍
 
 
@@ -799,4 +816,4 @@ CI 上一向是绿的、只要 25 秒，因为 `.env` 不入库、密钥为空�
 16. 离开聊天页会 abort 在跑的流，已收到的 token 保留在气泡里，不会补全成完整回复；后台也没有断点续流，回来只能重新发一次。`controller` 是模块级单例，同一时刻只允许一条流，重发会掐掉上一条——这是有意的，否则晚到的 token 会拼进新消息。
 17. 测试永远拿不到模型：`conftest.py` 把 `LLM_API_KEY` 清空。想用真实模型验一遍聊天链路，得手动注释掉那一行再单独跑用例（或直接在浏览器里跑端到端）。这样换来的是测试与 CI 完全一致、不花钱、不随模型输出飘。
 18. `workflow_runs` 与 LangGraph checkpointer 的粒度不同：前者按 run 一行，后者按 `conversation.thread_id` 一份断点。11-06 起同会话只允许一条活 run：`start_run` 前的 `cancel_live_runs` 把 `running` + `waiting_user` 全收成 `cancelled`（`SUPERSEDED`），`resume_run` 用条件 UPDATE 原子抢占 `waiting_user → running`，`_finish/_fail/_mark_waiting` 都尊重 `cancelled` 终态，断连也会把 `running` 收成 `CLIENT_DISCONNECTED`。仍剩两处：`cancelled` 不删 checkpointer 旧断点（真库实测该 thread 的 checkpoint 行数仍会增长，靠新一轮从 `START` 重跑覆盖）；取消状态不中止已在跑的 `astream`，它会继续跑到超时预算并继续写同一 thread，真正隔离要按 `thread_id` 加执行锁。在这条链路上跑真 Postgres 需要 `SelectorEventLoop`（psycopg/asyncpg 不支持 Windows 的 Proactor），完整 app 可用 `httpx.ASGITransport` 进程内起，不必占用端口。
-19. 后台自 2026-11-07 起是独立外壳 `AdminLayout`，`/admin` 不再挂在 `AppLayout` 下，侧边栏只有六个管理菜单（总览/数据看板/账号/审计/安全事件/模型与Agent），路由用 `meta.panel` 决定 `AdminView` 画哪块，URL 可直达。用户端入口（健康首页、智能助手、待办提醒）不得出现在后台。`GET /api/v1/admin/analytics` 给看板数据：7 日折线 + 五组分布，图表手写 SVG/div 不引库。**聚合时间序列不在 SQL 里按天分组**——SQLite 与 Postgres 对带时区时间戳的 `date()` 语义不同，会切出不同日界；取原始时间戳、服务层按 `BUSINESS_TZ` 归日、缺天补 0。测试分三层：`AdminLayout.spec.ts` 管外壳、`router/admin-route.spec.ts` 管路由形状与布局组件身份、`AdminView.spec.ts` 管面板内容，缺一层就有假绿。
+19. 后台自 2026-11-07 起是独立外壳 `AdminLayout`，`/admin` 不再挂在 `AppLayout` 下；自 2026-11-19 起总览与数据看板合并为「管理员总览」，侧边栏只有五个管理菜单（管理员总览/账号/审计/安全事件/模型与Agent），旧 `/admin/analytics` 重定向到总览。路由用 `meta.panel` 决定 `AdminView` 画哪块，URL 可直达。用户端入口（健康首页、智能助手、待办提醒）不得出现在后台。`GET /api/v1/admin/analytics` 给看板数据：7 日折线 + 五组分布，图表手写 SVG/div 不引库。**聚合时间序列不在 SQL 里按天分组**——SQLite 与 Postgres 对带时区时间戳的 `date()` 语义不同，会切出不同日界；取原始时间戳、服务层按 `BUSINESS_TZ` 归日、缺天补 0。测试分三层：`AdminLayout.spec.ts` 管外壳、`router/admin-route.spec.ts` 管路由形状与布局组件身份、`AdminView.spec.ts` 管面板内容，缺一层就有假绿。

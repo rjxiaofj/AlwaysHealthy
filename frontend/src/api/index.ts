@@ -1,4 +1,4 @@
-import { api } from './client'
+import { api, apiUrl } from './client'
 import type {
   AccountRole,
   AdminAnalytics,
@@ -8,6 +8,7 @@ import type {
   Assessment,
   AuditLog,
   AssessmentSummary,
+  CaptchaChallenge,
   ChatMessage,
   ConsentRecord,
   Conversation,
@@ -21,6 +22,7 @@ import type {
   PlanSummary,
   Profile,
   ProfilePatchBody,
+  RegistrationVerification,
   Reminder,
   ReportDetail,
   ReportSummary,
@@ -34,11 +36,21 @@ import type {
 } from './types'
 
 export const authApi = {
-  register: (username: string, password: string, role: AccountRole = 'user', adminCode?: string) =>
+  captcha: () => api<CaptchaChallenge>('/auth/captcha'),
+  register: (
+    username: string,
+    password: string,
+    role: AccountRole = 'user',
+    adminCode?: string,
+    verification: RegistrationVerification = { confirmPassword: '', captchaId: '', captchaAnswer: '' },
+  ) =>
     api<TokenPayload>('/auth/register', {
       body: {
         username,
         password,
+        confirm_password: verification.confirmPassword,
+        captcha_id: verification.captchaId,
+        captcha_answer: verification.captchaAnswer,
         role,
         ...(adminCode !== undefined ? { admin_code: adminCode } : {}),
       },
@@ -49,6 +61,12 @@ export const authApi = {
     }),
   logout: (refreshToken: string) => api<null>('/auth/logout', { body: { refresh_token: refreshToken } }),
   me: () => api<UserInfo>('/users/me'),
+  uploadAvatar: (file: Blob) => {
+    const form = new FormData()
+    form.append('upload', file, 'avatar.jpg')
+    return api<UserInfo>('/users/me/avatar', { method: 'PUT', formData: form })
+  },
+  avatar: (url: string) => api<Blob>(url, { base: '', responseType: 'blob' }),
 }
 
 export const adminApi = {
@@ -95,9 +113,9 @@ export const profileApi = {
   files: () => api<FileItem[]>('/profiles/me/documents'),
   emergencyEvents: () => api<EmergencyEvent[]>('/profiles/me/emergency-events'),
   extracted: (id: string) => api<ExtractedDocument>(`/profiles/me/documents/${id}/extracted`),
-  applyExtracted: (id: string, metricCodes: string[]) =>
-    api<{ applied: number; skipped: number }>(`/profiles/me/documents/${id}/apply`, {
-      body: { metric_codes: metricCodes },
+  applyExtracted: (id: string, metricCodes: string[], profileKeys: string[]) =>
+    api<{ applied: number; skipped: number; profile_applied: number }>(`/profiles/me/documents/${id}/apply`, {
+      body: { metric_codes: metricCodes, profile_keys: profileKeys },
     }),
 }
 
@@ -164,8 +182,8 @@ export const reportApi = {
   list: () => api<ReportSummary[]>('/reports'),
   detail: (id: string) => api<ReportDetail>(`/reports/${id}`),
   createTracking: (planId: string) => api<ReportDetail>(`/plans/${planId}/report`, { body: {} }),
-  exportUrl: (id: string) => `${window.location.origin}/api/v1/reports/${id}/export`,
-  printUrl: (id: string) => `${window.location.origin}/api/v1/reports/${id}/print`,
+  exportUrl: (id: string) => apiUrl(`/reports/${id}/export`),
+  printUrl: (id: string) => apiUrl(`/reports/${id}/print`),
 }
 
 export const reminderApi = {

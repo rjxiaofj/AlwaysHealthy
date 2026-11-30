@@ -3,7 +3,7 @@ import { computed, ref } from 'vue'
 
 import { authApi } from '@/api'
 import { tokens } from '@/api/client'
-import type { AccountRole, UserInfo } from '@/api/types'
+import type { AccountRole, RegistrationVerification, UserInfo } from '@/api/types'
 
 export const useAuthStore = defineStore('auth', () => {
   const user = ref<UserInfo | null>(null)
@@ -28,10 +28,11 @@ export const useAuthStore = defineStore('auth', () => {
     password: string,
     role: AccountRole = 'user',
     adminCode?: string,
+    verification?: RegistrationVerification,
   ): Promise<UserInfo> {
     pending.value = true
     try {
-      const payload = await authApi.register(username, password, role, adminCode)
+      const payload = await authApi.register(username, password, role, adminCode, verification)
       tokens.save(payload)
       user.value = await authApi.me()
       return user.value

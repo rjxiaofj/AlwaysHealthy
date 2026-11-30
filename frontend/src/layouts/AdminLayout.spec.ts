@@ -51,7 +51,8 @@ describe('管理后台外壳', () => {
     const { wrapper } = await mountLayout()
     const labels = wrapper.findAll('aside nav a').map((link) => link.text())
 
-    expect(labels).toEqual(['总览', '数据看板', '账号', '审计', '安全事件', '模型与 Agent'])
+    expect(labels).toEqual(['管理员总览', '账号', '审计', '安全事件', '模型与 Agent'])
+    expect(wrapper.get('[data-testid="app-logo"]').attributes('src')).toBe('/logo.svg')
 
     const text = wrapper.text()
     for (const userEntry of ['健康首页', '智能助手', '健康评估', '健康管理', '指标趋势', '个人中心', '待办提醒']) {
@@ -62,12 +63,12 @@ describe('管理后台外壳', () => {
   it('点菜单改路由，当前项高亮', async () => {
     const { wrapper, router } = await mountLayout()
 
-    const analyticsLink = wrapper.findAll('aside nav a').find((link) => link.text() === '数据看板')!
-    await analyticsLink.trigger('click')
+    const accountLink = wrapper.findAll('aside nav a').find((link) => link.text() === '账号')!
+    await accountLink.trigger('click')
     await flushPromises()
 
-    expect(router.currentRoute.value.path).toBe('/admin/analytics')
-    expect(analyticsLink.classes()).toContain('is-active')
+    expect(router.currentRoute.value.path).toBe('/admin/accounts')
+    expect(accountLink.classes()).toContain('is-active')
   })
 
   it('顶栏标题跟着当前路由', async () => {

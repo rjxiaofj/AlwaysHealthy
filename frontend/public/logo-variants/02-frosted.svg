@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="t d">
+  <title id="t">版本二：磨砂留白</title><desc id="d">浅灰磨砂背景与细线 AH 字母</desc>
+  <defs>
+    <linearGradient id="glass" x1="20" y1="12" x2="104" y2="116" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF"/><stop offset="1" stop-color="#E8ECEF"/>
+    </linearGradient>
+    <linearGradient id="ink" x1="30" y1="34" x2="98" y2="92" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#167D73"/><stop offset="1" stop-color="#30B0C7"/>
+    </linearGradient>
+  </defs>
+  <rect x="9" y="9" width="110" height="110" rx="34" fill="url(#glass)" stroke="#D5DBDF"/>
+  <rect x="14" y="14" width="100" height="100" rx="29" fill="none" stroke="#fff" stroke-width="2"/>
+  <path d="M29 88 46 39l17 49M36 70h20M72 39v49M94 39v49M73 63h20" fill="none" stroke="url(#ink)" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="97" cy="30" r="4" fill="#30B0C7"/>
+</svg>

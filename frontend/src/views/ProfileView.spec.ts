@@ -15,6 +15,8 @@ const mocks = vi.hoisted(() => ({
   emergencyEvents: vi.fn(),
   reports: vi.fn(),
   consents: vi.fn(),
+  extracted: vi.fn(),
+  applyExtracted: vi.fn(),
 }))
 
 vi.mock('@/api', () => ({
@@ -24,12 +26,13 @@ vi.mock('@/api', () => ({
     emergencyEvents: mocks.emergencyEvents,
     addHistory: vi.fn(),
     upload: vi.fn(),
-    extracted: vi.fn(),
-    applyExtracted: vi.fn(),
+    extracted: mocks.extracted,
+    applyExtracted: mocks.applyExtracted,
     patch: vi.fn(),
   },
   reportApi: { list: mocks.reports },
   consentApi: { list: mocks.consents, set: vi.fn() },
+  authApi: { avatar: vi.fn(), uploadAvatar: vi.fn(), me: vi.fn() },
 }))
 
 function mountProfile() {
@@ -63,6 +66,8 @@ beforeEach(() => {
   mocks.emergencyEvents.mockReset().mockResolvedValue([])
   mocks.reports.mockReset().mockResolvedValue([])
   mocks.consents.mockReset().mockResolvedValue([])
+  mocks.extracted.mockReset()
+  mocks.applyExtracted.mockReset()
 })
 
 describe('档案页首屏', () => {
@@ -99,5 +104,49 @@ describe('档案页首屏', () => {
 
     expect(useToastStore(pinia).items).toHaveLength(0)
     expect(wrapper.text()).toContain('个人中心')
+  })
+
+  it('华为入口只提示尚未接入，不伪造绑定状态', async () => {
+    const { wrapper, pinia } = mountProfile()
+    await flushPromises()
+    const button = wrapper.findAll('button').find((item) => item.text() === '绑定华为手表')
+    await button!.trigger('click')
+
+    expect(wrapper.text()).toContain('尚未接入')
+    expect(useToastStore(pinia).items.map((item) => item.text)).toContain(
+      '华为运动健康尚未接入，当前不会绑定设备或读取华为数据',
+    )
+  })
+
+  it('识别结果可分别勾选指标与档案字段，确认后一起写入', async () => {
+    mocks.files.mockResolvedValue([
+      { id: 'f1', original_filename: 'report.pdf', mime_type: 'application/pdf', file_size: 1024, parse_status: 'parsed', created_at: '' },
+    ])
+    mocks.extracted.mockResolvedValue({
+      id: 'f1',
+      parse_status: 'parsed',
+      parse_message: '识别出 1 项指标、1 项档案字段',
+      fields: [{ metric_code: 'systolic_bp', label: '收缩压', unit: 'mmHg', value: 148, raw: '收缩压 148' }],
+      profile_fields: [{ field_key: 'height_cm', label: '身高', unit: 'cm', value: '176', raw: '身高 176' }],
+    })
+    mocks.applyExtracted.mockResolvedValue({ applied: 1, skipped: 0, profile_applied: 1 })
+
+    const { wrapper } = mountProfile()
+    await flushPromises()
+
+    const openBtn = wrapper.findAll('button').find((item) => item.text() === '识别结果')
+    await openBtn!.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('指标记录')
+    expect(wrapper.text()).toContain('档案字段')
+    expect(wrapper.text()).toContain('身高')
+
+    const applyBtn = wrapper.findAll('button').find((item) => item.text() === '写入 2 项')
+    expect(applyBtn).toBeTruthy()
+    await applyBtn!.trigger('click')
+    await flushPromises()
+
+    expect(mocks.applyExtracted).toHaveBeenCalledWith('f1', ['systolic_bp'], ['height_cm'])
   })
 })

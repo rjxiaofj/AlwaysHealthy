@@ -18,6 +18,8 @@ os.environ["JWT_SECRET"] = "test-secret-key-that-is-long-enough-for-hs256"
 # DeepSeek：一轮从三十秒变成九分钟、每次烧掉几毛额度，断言还随模型输出飘。CI 上 .env
 # 不入库所以密钥本来就是空的，这里显式清掉，两边跑的是同一条「模型不可用」的确定路径
 os.environ["LLM_API_KEY"] = ""
+os.environ["ADMIN_REGISTRATION_CODE"] = ""
+os.environ["CORS_ORIGINS"] = "http://localhost:5174,http://127.0.0.1:5174"
 
 # init_models 只建缺失的表，不会给已有表补列。每次测试从空库起，避免模型改了还跑旧结构
 if _DB_FILE.exists():
@@ -49,6 +51,8 @@ async def session():
 @pytest_asyncio.fixture
 async def auth(client):
     username = f"u{uuid.uuid4().hex[:10]}"
-    response = await client.post("/api/v1/auth/register", json={"username": username, "password": "demo12345"})
+    from tests.helpers import register_user
+
+    response = await register_user(client, username)
     data = response.json()["data"]
     return {"Authorization": f"Bearer {data['access_token']}", "username": username}

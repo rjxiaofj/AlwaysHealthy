@@ -10,6 +10,8 @@ class Settings(BaseSettings):
     app_name: str = "AlwaysHealthy"
     env: str = "dev"
     api_prefix: str = "/api/v1"
+    # 同源部署不需要 CORS；前端独立部署（frontend 容器 8085）时在这里列明它的源，不能用 * 代替白名单
+    cors_origins: str = "http://localhost:8085,http://127.0.0.1:8085"
 
     database_url: str = "postgresql+asyncpg://alwayshealthy:alwayshealthy@localhost:5432/alwayshealthy"
     db_echo: bool = False
@@ -30,6 +32,14 @@ class Settings(BaseSettings):
     llm_api_key: str = ""
     llm_model: str = "deepseek-chat"
     llm_timeout_seconds: float = 45.0
+
+    # 多模态云模型：图片、扫描件的文字识别走这里。DeepSeek 文本模型读不了图，
+    # 所以这条通道独立配置。留空则图片类文件只保存不识别，不假装读过。
+    # base_url 需是 OpenAI 兼容的多模态接口（如通义 qwen-vl、GLM-4V 的兼容端点）
+    vision_base_url: str = ""
+    vision_api_key: str = ""
+    vision_model: str = "qwen-vl-max"
+    vision_timeout_seconds: float = 90.0
     # 一次工作流的总预算。前端另有 180 秒兜底，这条必须更短：先由后端自己收口，
     # 才能把 run 标成 failed；反过来是前端先断连、后端还在算，状态停在 running
     workflow_timeout_seconds: float = 150.0
@@ -58,6 +68,10 @@ class Settings(BaseSettings):
         if self.env == "prod" and self.jwt_secret == DEV_JWT_SECRET:
             raise ValueError("env=prod 时必须显式设置 JWT_SECRET")
         return self
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [origin.strip().rstrip("/") for origin in self.cors_origins.split(",") if origin.strip()]
 
     @property
     def upload_max_bytes(self) -> int:

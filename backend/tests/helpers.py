@@ -5,6 +5,7 @@ SSE 解析和三步确认散落在多个文件里各写一份。
 """
 
 import json
+import re
 from datetime import date
 
 from app.core.timeutil import business_today
@@ -49,14 +50,30 @@ async def patch_profile(client, headers, **fields):
     return response.json()["data"]
 
 
+async def register_user(client, username, password="demo12345", **extra):
+    challenge = await client.get("/api/v1/auth/captcha")
+    assert challenge.status_code == 200
+    data = challenge.json()["data"]
+    match = re.search(r"(\d+) ([+-]) (\d+) = \?", data["svg"])
+    assert match, "验证码 SVG 没有可识别的算术题"
+    left, operator, right = match.groups()
+    answer = int(left) + int(right) if operator == "+" else int(left) - int(right)
+    payload = {
+        "username": username,
+        "password": password,
+        "confirm_password": password,
+        "captcha_id": data["captcha_id"],
+        "captcha_answer": str(answer),
+    }
+    payload.update(extra)
+    return await client.post("/api/v1/auth/register", json=payload)
+
+
 async def register_another(client):
     """建一个与当前用户无关的账号，用于验证数据范围。"""
     import uuid
 
-    response = await client.post(
-        "/api/v1/auth/register",
-        json={"username": f"u{uuid.uuid4().hex[:10]}", "password": "demo12345"},
-    )
+    response = await register_user(client, f"u{uuid.uuid4().hex[:10]}")
     return {"Authorization": f"Bearer {response.json()['data']['access_token']}"}
 
 

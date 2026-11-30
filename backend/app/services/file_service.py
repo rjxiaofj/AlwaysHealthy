@@ -1,6 +1,6 @@
 import hashlib
 import secrets
-from datetime import datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from uuid import UUID
 
@@ -10,19 +10,82 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.exceptions import FileRejected, InvalidHealthData, NotFound
-from app.db.models import FileAsset, HealthMetricRecord
+from app.db.models import FileAsset, HealthMetricRecord, User
 from app.repositories import chat as chat_repo
-from app.services import document_parser
-from app.tools.metrics import METRIC_DEFS
+from app.schemas.health import ProfilePatch
+from app.services import document_parser, profile_service
+from app.tools.metrics import METRIC_DEFS, PROFILE_FIELD_DEFS
 
 SOURCE_DOCUMENT = "document"
 
+# 扩展名 → (标准 MIME, 文件头签名)。签名用于挡住改扩展名的伪造文件。
+# docx/xlsx 都是 zip 容器，统一按 PK 头校验；webp 的签名在 RIFF 之后，单独判。
 ALLOWED = {
     "pdf": ("application/pdf", b"%PDF"),
+    "docx": ("application/vnd.openxmlformats-officedocument.wordprocessingml.document", b"PK\x03\x04"),
+    "xlsx": ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", b"PK\x03\x04"),
     "jpg": ("image/jpeg", b"\xff\xd8\xff"),
     "jpeg": ("image/jpeg", b"\xff\xd8\xff"),
     "png": ("image/png", b"\x89PNG\r\n\x1a\n"),
+    "webp": ("image/webp", b"RIFF"),
 }
+
+
+def _signature_matches(suffix: str, signature: bytes, content: bytes) -> bool:
+    if suffix == "webp":
+        return len(content) >= 12 and content.startswith(b"RIFF") and content[8:12] == b"WEBP"
+    return content.startswith(signature)
+
+
+AVATAR_MAX_BYTES = 2 * 1024 * 1024
+AVATAR_ALLOWED = {
+    "jpg": "image/jpeg",
+    "jpeg": "image/jpeg",
+    "png": "image/png",
+    "webp": "image/webp",
+}
+
+
+def _avatar_signature_matches(suffix: str, content: bytes) -> bool:
+    if suffix in {"jpg", "jpeg"}:
+        return content.startswith(b"\xff\xd8\xff")
+    if suffix == "png":
+        return content.startswith(b"\x89PNG\r\n\x1a\n")
+    return len(content) >= 12 and content.startswith(b"RIFF") and content[8:12] == b"WEBP"
+
+
+async def save_avatar(session: AsyncSession, user: User, upload: UploadFile) -> User:
+    suffix = Path(upload.filename or "").suffix.lower().lstrip(".")
+    if suffix not in AVATAR_ALLOWED:
+        raise FileRejected("头像只允许 JPG、PNG、WEBP 图片")
+    content = await upload.read(AVATAR_MAX_BYTES + 1)
+    if len(content) > AVATAR_MAX_BYTES:
+        raise FileRejected("头像超过 2MB 限制")
+    if not _avatar_signature_matches(suffix, content):
+        raise FileRejected("头像内容与扩展名不匹配")
+
+    directory = Path(get_settings().storage_dir) / "avatars" / str(user.id)
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"avatar.{suffix}"
+    temporary = directory / f".{secrets.token_hex(8)}.tmp"
+    temporary.write_bytes(content)
+    temporary.replace(path)
+
+    user.avatar_path = str(path)
+    user.avatar_mime = AVATAR_ALLOWED[suffix]
+    user.avatar_updated_at = datetime.now(UTC)
+    await session.commit()
+    return user
+
+
+def resolve_avatar(user: User) -> tuple[Path, str]:
+    if not user.avatar_path or not user.avatar_mime:
+        raise NotFound("还没有设置头像")
+    root = (Path(get_settings().storage_dir) / "avatars" / str(user.id)).resolve()
+    path = Path(user.avatar_path).resolve()
+    if root not in path.parents or not path.is_file():
+        raise NotFound("头像文件不存在")
+    return path, user.avatar_mime
 
 
 async def save_upload(session: AsyncSession, user_id: UUID, upload: UploadFile) -> FileAsset:
@@ -30,13 +93,13 @@ async def save_upload(session: AsyncSession, user_id: UUID, upload: UploadFile) 
     suffix = Path(upload.filename or "").suffix.lower().lstrip(".")
     # 扩展名决定预期类型，实际类型以文件头为准，两者不一致直接拒绝
     if suffix not in ALLOWED:
-        raise FileRejected("只允许上传 PDF、JPG、PNG 文件")
+        raise FileRejected("只允许上传 PDF、Word(docx)、Excel(xlsx)、JPG、PNG、WEBP 文件")
     expected_mime, signature = ALLOWED[suffix]
 
     content = await upload.read(settings.upload_max_bytes + 1)
     if len(content) > settings.upload_max_bytes:
         raise FileRejected(f"文件超过 {settings.upload_max_mb}MB 限制")
-    if not content.startswith(signature):
+    if not _signature_matches(suffix, signature, content):
         raise FileRejected("文件内容与扩展名不匹配")
 
     stored_name = f"{secrets.token_hex(16)}.{suffix}"
@@ -60,14 +123,20 @@ async def save_upload(session: AsyncSession, user_id: UUID, upload: UploadFile) 
     )
     session.add(asset)
 
-    # 解析在落库前完成，用户看到的状态就是真实结果，不存在一直卡在 pending 的中间态
-    outcome = document_parser.parse_document(path, expected_mime)
+    # 解析在落库前完成，用户看到的状态就是真实结果，不存在一直卡在 pending 的中间态。
+    # 全格式识别：文本类直读，图片/扫描件走多模态模型，模型结构化不成就回落到正则。
+    outcome = await document_parser.smart_parse(path, suffix, expected_mime)
     asset.parse_status = outcome.status
     asset.parse_message = outcome.message
     asset.parsed_payload = {
         "fields": [
-            {"metric_code": item.metric_code, "value": item.value, "raw": item.raw} for item in outcome.fields
-        ]
+            {"metric_code": item.metric_code, "value": item.value, "raw": item.raw}
+            for item in outcome.metric_fields
+        ],
+        "profile_fields": [
+            {"field_key": item.field_key, "value": item.value, "raw": item.raw}
+            for item in outcome.profile_fields
+        ],
     }
 
     await session.commit()
@@ -124,12 +193,48 @@ async def get_extracted(session: AsyncSession, user_id: UUID, file_id: UUID) -> 
             }
         )
 
+    raw_profile = (asset.parsed_payload or {}).get("profile_fields", [])
+    profile_fields = []
+    for item in raw_profile:
+        definition = PROFILE_FIELD_DEFS.get(item.get("field_key"))
+        if definition is None:
+            continue
+        label, unit, _low, _high = definition
+        profile_fields.append(
+            {
+                "field_key": item["field_key"],
+                "label": label,
+                "unit": unit,
+                "value": item["value"],
+                "raw": item.get("raw", ""),
+            }
+        )
+
     return {
         "id": str(asset.id),
         "parse_status": asset.parse_status,
         "parse_message": asset.parse_message,
         "fields": fields,
+        "profile_fields": profile_fields,
     }
+
+
+def _build_profile_patch(selected: dict[str, str]) -> ProfilePatch:
+    """把用户勾选的档案字段拼成 ProfilePatch。值在抽取阶段已做过范围/格式校验。"""
+    patch: dict[str, object] = {}
+    if "height_cm" in selected:
+        patch["height_cm"] = float(selected["height_cm"])
+    if "weight_kg" in selected:
+        patch["weight_kg"] = float(selected["weight_kg"])
+    if "waist_cm" in selected:
+        patch["waist_cm"] = float(selected["waist_cm"])
+    if "sex" in selected:
+        patch["sex"] = selected["sex"]
+    if "birth_date" in selected:
+        patch["birth_date"] = date.fromisoformat(selected["birth_date"])
+    if "occupation" in selected:
+        patch["occupation"] = selected["occupation"]
+    return ProfilePatch(**patch)
 
 
 async def apply_extracted(
@@ -137,21 +242,33 @@ async def apply_extracted(
     user_id: UUID,
     file_id: UUID,
     metric_codes: list[str],
+    profile_keys: list[str],
 ) -> dict:
     asset = await chat_repo.file_of(session, user_id, file_id)
     if asset is None:
         raise NotFound("文件不存在")
 
-    available = {
+    payload = asset.parsed_payload or {}
+    available_metrics = {
         item["metric_code"]: item["value"]
-        for item in (asset.parsed_payload or {}).get("fields", [])
+        for item in payload.get("fields", [])
         if item.get("metric_code") in METRIC_DEFS
     }
-    # 只认这份资料里真实识别到的编码，挡住借接口写任意指标的路径
-    unknown = [code for code in metric_codes if code not in available]
-    if unknown:
-        raise InvalidHealthData(f"这份资料里没有这些指标：{'、'.join(unknown)}")
+    available_profile = {
+        item["field_key"]: item["value"]
+        for item in payload.get("profile_fields", [])
+        if item.get("field_key") in PROFILE_FIELD_DEFS
+    }
 
+    # 只认这份资料里真实识别到的编码，挡住借接口写任意指标/字段的路径
+    unknown_metrics = [code for code in metric_codes if code not in available_metrics]
+    if unknown_metrics:
+        raise InvalidHealthData(f"这份资料里没有这些指标：{'、'.join(unknown_metrics)}")
+    unknown_profile = [key for key in profile_keys if key not in available_profile]
+    if unknown_profile:
+        raise InvalidHealthData(f"这份资料里没有这些档案字段：{'、'.join(unknown_profile)}")
+
+    # 指标按测量时间写指标表，重复提交幂等
     measured_at = asset.created_at
     existing = set(
         await session.scalars(
@@ -171,7 +288,7 @@ async def apply_extracted(
             HealthMetricRecord(
                 user_id=user_id,
                 metric_code=code,
-                value=available[code],
+                value=available_metrics[code],
                 unit=METRIC_DEFS[code].unit,
                 measured_at=measured_at,
                 measurement_context={"file_id": str(asset.id)},
@@ -183,4 +300,16 @@ async def apply_extracted(
 
     if written:
         await session.commit()
-    return {"applied": written, "skipped": len(metric_codes) - written}
+
+    # 档案字段覆盖写当前档案，由 profile_service 统一递增版本号
+    profile_written = 0
+    if profile_keys:
+        patch = _build_profile_patch({key: available_profile[key] for key in profile_keys})
+        await profile_service.patch_profile(session, user_id, patch)
+        profile_written = len(profile_keys)
+
+    return {
+        "applied": written,
+        "skipped": len(metric_codes) - written,
+        "profile_applied": profile_written,
+    }

@@ -5,6 +5,7 @@ import sys
 import httpx
 
 from app.main import app
+from tests.helpers import register_user
 
 
 async def read_sse(response):
@@ -22,7 +23,7 @@ async def main():
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             username = "demo_user_1"
-            r = await client.post("/api/v1/auth/register", json={"username": username, "password": "demo12345"})
+            r = await register_user(client, username)
             if r.status_code != 200:
                 r = await client.post("/api/v1/auth/login", json={"username": username, "password": "demo12345"})
             print("auth", r.status_code, r.json()["code"])

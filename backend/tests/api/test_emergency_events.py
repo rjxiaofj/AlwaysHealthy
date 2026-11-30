@@ -3,6 +3,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import select
 
 from app.db.models import EmergencyEvent, User
+from tests.helpers import register_user
 
 
 async def test_emergency_events_are_listed_newest_first(client, auth, session) -> None:
@@ -41,7 +42,7 @@ async def test_emergency_events_isolated_between_users(client, auth, session) ->
     session.add(EmergencyEvent(user_id=user_id, trigger_reason="胸痛", matched_rules=[], urgency="紧急"))
     await session.commit()
 
-    other = await client.post("/api/v1/auth/register", json={"username": "emergother", "password": "demo12345"})
+    other = await register_user(client, "emergother")
     other_headers = {"Authorization": f"Bearer {other.json()['data']['access_token']}"}
 
     response = await client.get("/api/v1/profiles/me/emergency-events", headers=other_headers)

@@ -1,13 +1,19 @@
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, File, Request, UploadFile
+from fastapi.responses import FileResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import current_user, db_session, request_id
 from app.core.response import ok
 from app.db.models import User
-from app.schemas.health import LoginIn, RefreshIn, RegisterIn, UserOut
-from app.services import auth_service
+from app.schemas.health import LoginIn, RefreshIn, RegisterIn
+from app.services import auth_service, captcha_service, file_service
 
 router = APIRouter(tags=["auth"])
+
+
+@router.get("/auth/captcha")
+async def captcha(request: Request):
+    return ok(request, captcha_service.issue())
 
 
 @router.post("/auth/register")
@@ -36,4 +42,21 @@ async def logout(request: Request, payload: RefreshIn, session: AsyncSession = D
 
 @router.get("/users/me")
 async def me(request: Request, user: User = Depends(current_user)):
-    return ok(request, UserOut.model_validate(user).model_dump(mode="json"))
+    return ok(request, auth_service.user_out(user).model_dump(mode="json"))
+
+
+@router.put("/users/me/avatar")
+async def upload_avatar(
+    request: Request,
+    upload: UploadFile = File(...),
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(db_session),
+):
+    updated = await file_service.save_avatar(session, user, upload)
+    return ok(request, auth_service.user_out(updated).model_dump(mode="json"), "头像已更新")
+
+
+@router.get("/users/me/avatar")
+async def avatar(user: User = Depends(current_user)):
+    path, mime = file_service.resolve_avatar(user)
+    return FileResponse(path, media_type=mime, headers={"Cache-Control": "private, no-cache"})

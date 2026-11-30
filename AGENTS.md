@@ -26,7 +26,7 @@
 已确认不采用的方案，不要在执行时重新引入：
 
 - 不拆微服务，不引入 Kubernetes。
-- 不用 Nginx，前端构建产物由 FastAPI 托管。
+- 前后端分离部署：前端是独立静态容器（`frontend/Dockerfile`，node serve 托管 dist，监听 8085），后端只提供接口（监听 8086），跨端口靠 `CORS_ORIGINS` 放行前端源。前端地址由构建参数 `VITE_API_ORIGIN` 写进产物。仍然不用 Nginx；不使用 FastAPI 托管前端产物。
 - 不用 WebSocket，实时内容走 SSE，前端 fetch + ReadableStream。
 - 不引入 APScheduler。提醒按用户访问时生成，备份交给宿主机计划任务。
 - 不部署独立 Embedding 服务，BGE-M3 在 Backend 进程内加载且只加载一次。
@@ -70,7 +70,7 @@
 - 任务级提醒开关 `plan_tasks.reminder_enabled` 只在 `reminder_service.sync` 里判断，管的是当天任务待完成提醒。计划级提醒不受它影响。新建设置默认开启，复制版本时沿用原任务的值。
 - 设备读数只有 `quality_status=verified` 才允许进入评估快照，其余只进指标表，过滤点在 `app/repositories/health.py::latest_metrics`。质量状态只写 `health_metric_records.quality_status` 列，不要再写进 `measurement_context`，两份真相迟早对不上。
 - `file_assets.admission_status` 记入库前准入校验结果，只做扩展名、大小与文件头校验，不做病毒扫描，不要写让人误以为杀过毒的值。
-- 体检资料的识别结果只进 `file_assets.parsed_payload`，用户确认后才写 `health_metric_records`。不做 OCR，解析不出来的保持 `unsupported`，不得用模型猜字段。
+- 体检资料的识别结果只进 `file_assets.parsed_payload`（含指标字段与档案字段两段），用户逐项确认后才写 `health_metric_records` 或更新 `health_profiles`。文本类附件（PDF/Word/Excel）直读文字层；图片与扫描件经多模态云模型转文字，再用 LLM 做结构化抽取。模型只抽取文中明确出现的字段，不得推测补造；抽取结果按 `METRIC_DEFS` / `PROFILE_FIELD_DEFS` 做范围与格式校验，不合格的直接丢弃；模型不可用时回落到正则或标记 `unsupported`，不假装识别。档案字段写 `health_profiles` 走 `profile_service.patch_profile` 统一递增版本。
 - `security_audit_logs` 与 `consent_records` 只追加不覆盖。审计不得记录密码、令牌原文、完整档案。`result` 列只有 16 个字符，只能写短状态词，自由文本写日志。
 - `security_incidents` 只从登录连续失败采集，实现在 `security_service.note_login_failure`。同一账号窗口内只留一条未处置事件，读取只给管理员；处置只给管理员且只允许 `open -> resolved` 单向收敛，不改描述、级别与发生时间，不删记录。
 - `knowledge_sources` 由 `knowledge_service.sync_sources` 在启动时从 `knowledge/*.md` 的文件头生成，按 `source_id` 幂等，文件 sha256 变了才更新。要改资料出处就改文件头，不要直接改这张表。

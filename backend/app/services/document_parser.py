@@ -1,11 +1,12 @@
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from pypdf import PdfReader
 
 from app.core.logging import get_logger
-from app.tools.metrics import METRIC_DEFS
+from app.integrations.vision_client import get_vision
+from app.tools.metrics import METRIC_DEFS, PROFILE_FIELD_DEFS
 
 log = get_logger(__name__)
 
@@ -60,6 +61,26 @@ class ParseOutcome:
     status: str
     fields: list[ExtractedField]
     message: str
+
+
+@dataclass
+class ExtractedProfileField:
+    field_key: str
+    value: str
+    raw: str
+
+
+@dataclass
+class SmartParseOutcome:
+    status: str
+    metric_fields: list[ExtractedField] = field(default_factory=list)
+    profile_fields: list[ExtractedProfileField] = field(default_factory=list)
+    message: str = ""
+
+
+# 文本类（可直读文字层）与图片类（需要多模态识别）分组，准入时按组分别拿签名校验
+TEXT_SUFFIXES = {"pdf", "docx", "xlsx"}
+IMAGE_SUFFIXES = {"jpg", "jpeg", "png", "webp"}
 
 
 def _to_float(text: str) -> float | None:
@@ -141,7 +162,190 @@ def extract_pdf_text(path: Path) -> tuple[str, int]:
     return "\n".join(chunks), len(reader.pages)
 
 
+def _extract_docx_text(path: Path) -> str:
+    import docx
+
+    document = docx.Document(str(path))
+    parts = [paragraph.text for paragraph in document.paragraphs]
+    for table in document.tables:
+        for row in table.rows:
+            parts.append("\t".join(cell.text for cell in row.cells))
+    return "\n".join(parts)
+
+
+def _extract_xlsx_text(path: Path) -> str:
+    import openpyxl
+
+    workbook = openpyxl.load_workbook(str(path), read_only=True, data_only=True)
+    parts: list[str] = []
+    try:
+        for sheet in workbook.worksheets:
+            parts.append(f"# {sheet.title}")
+            for row in sheet.iter_rows(values_only=True):
+                cells = [str(value) for value in row if value is not None and str(value).strip()]
+                if cells:
+                    parts.append("\t".join(cells))
+    finally:
+        workbook.close()
+    return "\n".join(parts)
+
+
+def read_text_content(path: Path, suffix: str) -> str:
+    """文本类附件抽取纯文字。docx/xlsx/pdf 分别处理，异常交给调用方判定 failed。"""
+    if suffix == "pdf":
+        text, _ = extract_pdf_text(path)
+        return text
+    if suffix == "docx":
+        return _extract_docx_text(path)
+    if suffix == "xlsx":
+        return _extract_xlsx_text(path)
+    return ""
+
+
+def _render_pdf_first_page(path: Path) -> bytes | None:
+    """把 PDF 首页渲染成 PNG，给多模态模型看。没有 PyMuPDF 或渲染失败返回 None。"""
+    try:
+        import fitz  # PyMuPDF
+
+        document = fitz.open(str(path))
+        try:
+            if document.page_count == 0:
+                return None
+            pixmap = document.load_page(0).get_pixmap(dpi=150)
+            return pixmap.tobytes("png")
+        finally:
+            document.close()
+    except Exception as exc:  # noqa: BLE001  渲染失败不能影响上传，交给上层降级
+        log.warning("pdf render failed path=%s err=%s", path.name, exc)
+        return None
+
+
+# ---------------------------------------------------------------- 模型结构化
+
+STRUCTURE_SYSTEM = (
+    "你是体检报告信息抽取助手。只从用户提供的文字里抽取明确的健康指标与基础档案字段，"
+    "不要推测、不要补造。只返回 JSON，不要解释。"
+)
+
+STRUCTURE_INSTRUCTION = (
+    "从下面文字里抽取健康数据，返回 JSON 对象，格式：\n"
+    '{"metrics":[{"code":"指标编码","value":数值,"raw":"原文片段"}],'
+    '"profile":[{"key":"字段键","value":"字段值","raw":"原文片段"}]}\n'
+    "指标编码只能从这些里选：" + "、".join(METRIC_DEFS.keys()) + "\n"
+    "档案字段键只能从这些里选：" + "、".join(PROFILE_FIELD_DEFS.keys()) + "\n"
+    "规则：数值型必须给数字。单位统一到：血压 mmHg、心率 bpm、体重 kg、腰围 cm、"
+    "血糖血脂 mmol/L、糖化血红蛋白 %、睡眠 h。原文用 mg/dL 的血糖血脂请换算成 mmol/L。"
+    "sex 取值只能是 male 或 female，birth_date 只能是 YYYY-MM-DD。"
+    "没把握的字段不要输出。文字如下：\n"
+)
+
+
+def _parse_model_json(text: str) -> dict:
+    import json
+
+    cleaned = text.strip()
+    # 模型偶尔会包 markdown 代码块
+    cleaned = re.sub(r"^```(?:json)?", "", cleaned).strip()
+    cleaned = re.sub(r"```$", "", cleaned).strip()
+    try:
+        data = json.loads(cleaned)
+        return data if isinstance(data, dict) else {}
+    except json.JSONDecodeError:
+        return {}
+
+
+def _sanitize_metric(item: dict) -> ExtractedField | None:
+    code = str(item.get("code", "")).strip()
+    definition = METRIC_DEFS.get(code)
+    if definition is None:
+        return None
+    value = item.get("value")
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not (definition.low <= number <= definition.high):
+        return None
+    return ExtractedField(metric_code=code, value=round(number, 2), raw=str(item.get("raw", "")).strip()[:120])
+
+
+def _sanitize_profile(item: dict) -> ExtractedProfileField | None:
+    key = str(item.get("key", "")).strip()
+    if key not in PROFILE_FIELD_DEFS:
+        return None
+    raw_value = item.get("value")
+    if raw_value is None:
+        return None
+    text = str(raw_value).strip()
+    if not text:
+        return None
+
+    label, _unit, low, high = PROFILE_FIELD_DEFS[key]
+    if key == "sex":
+        lowered = text.lower()
+        if lowered not in {"male", "female"}:
+            return None
+        text = lowered
+    elif key == "birth_date":
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+            return None
+    elif low is not None and high is not None:
+        try:
+            number = float(text)
+        except ValueError:
+            return None
+        if not (low <= number <= high):
+            return None
+        text = str(number)
+    return ExtractedProfileField(field_key=key, value=text, raw=str(item.get("raw", "")).strip()[:120])
+
+
+def structure_text_sync(text: str) -> tuple[list[ExtractedField], list[ExtractedProfileField]]:
+    """保留的同步包装，仅给测试或脚本用。生产链路走 async 的 structure_text。"""
+    import asyncio
+
+    return asyncio.run(structure_text(text))
+
+
+async def structure_text(text: str) -> tuple[list[ExtractedField], list[ExtractedProfileField]]:
+    """把文字交给 LLM 抽成结构化字段。模型不可用或没抽到返回空，调用方回落到正则。"""
+    from app.integrations.llm_client import get_llm
+
+    llm = get_llm()
+    if not llm.ready:
+        return [], []
+    snippet = text[:8000]
+    payload = await llm.try_complete(STRUCTURE_SYSTEM, STRUCTURE_INSTRUCTION + snippet, temperature=0)
+    if not payload:
+        return [], []
+    data = _parse_model_json(payload)
+
+    metrics: list[ExtractedField] = []
+    seen: set[str] = set()
+    raw_metrics = data.get("metrics") if isinstance(data.get("metrics"), list) else []
+    for item in raw_metrics:
+        sanitized = _sanitize_metric(item) if isinstance(item, dict) else None
+        if sanitized and sanitized.metric_code not in seen:
+            metrics.append(sanitized)
+            seen.add(sanitized.metric_code)
+
+    profiles: list[ExtractedProfileField] = []
+    seen_profile: set[str] = set()
+    raw_profile = data.get("profile") if isinstance(data.get("profile"), list) else []
+    for item in raw_profile:
+        sanitized = _sanitize_profile(item) if isinstance(item, dict) else None
+        if sanitized and sanitized.field_key not in seen_profile:
+            profiles.append(sanitized)
+            seen_profile.add(sanitized.field_key)
+
+    return metrics, profiles
+
+
+# ---------------------------------------------------------------- 统一入口
+
+
 def parse_document(path: Path, mime_type: str) -> ParseOutcome:
+    """老的同步入口，保留给单元测试与 PDF 正则路径。新流程走 smart_parse。"""
     if mime_type != "application/pdf":
         # 没有 OCR 能力，图片只保存不解析，不假装读过
         return ParseOutcome("unsupported", [], "图片资料暂不支持文字识别，仅保存原件")
@@ -160,3 +364,72 @@ def parse_document(path: Path, mime_type: str) -> ParseOutcome:
         return ParseOutcome("parsed", [], f"读取 {page_count} 页，未发现可识别的指标")
 
     return ParseOutcome("parsed", fields, f"读取 {page_count} 页，识别出 {len(fields)} 项指标")
+
+
+async def smart_parse(path: Path, suffix: str, mime_type: str) -> SmartParseOutcome:
+    """全格式识别主入口：文本类直读文字层，图片/扫描件走多模态模型，再用 LLM 结构化。
+
+    任何一步模型不可用都不报错，回落到正则或「只保存」，把状态如实写进结果。
+    """
+    text = ""
+    vision_text = ""
+    vision_unavailable = False
+    pdf_without_text = False
+
+    if suffix in TEXT_SUFFIXES:
+        try:
+            text = read_text_content(path, suffix)
+        except Exception as exc:
+            log.warning("text extract failed path=%s suffix=%s err=%s", path.name, suffix, exc)
+            return SmartParseOutcome("failed", message="文件无法解析，可能已损坏或加密")
+
+        if suffix == "pdf" and not text.strip():
+            # 没有文字层，按扫描件处理，渲染首页交给多模态模型
+            pdf_without_text = True
+            image_bytes = _render_pdf_first_page(path)
+            if image_bytes:
+                vision_text, vision_unavailable = await _read_via_vision(image_bytes, "image/png")
+    elif suffix in IMAGE_SUFFIXES:
+        try:
+            image_bytes = path.read_bytes()
+        except OSError as exc:
+            log.warning("image read failed path=%s err=%s", path.name, exc)
+            return SmartParseOutcome("failed", message="文件无法读取")
+        vision_text, vision_unavailable = await _read_via_vision(image_bytes, mime_type)
+
+    combined = "\n".join(part for part in (text, vision_text) if part and part.strip()).strip()
+    if not combined:
+        if pdf_without_text:
+            suffix_msg = "，且未配置多模态模型" if vision_unavailable else ""
+            return SmartParseOutcome("unsupported", message=f"没有可读取的文字层，可能是扫描件{suffix_msg}，仅保存原件")
+        if vision_unavailable:
+            return SmartParseOutcome("unsupported", message="图片识别需要多模态模型，当前未配置，仅保存原件")
+        return SmartParseOutcome("unsupported", message="没有可读取的文字，可能是空白或纯图片扫描件")
+
+    # 先用模型结构化，抽不到再回落到正则（正则只覆盖常见检验单写法）
+    metrics, profiles = await structure_text(combined)
+    if not metrics:
+        metrics = parse_text(combined)
+
+    if not metrics and not profiles:
+        return SmartParseOutcome("parsed", message="已读取内容，未发现可识别的指标或档案字段")
+
+    message = f"识别出 {len(metrics)} 项指标"
+    if profiles:
+        message += f"、{len(profiles)} 项档案字段"
+    return SmartParseOutcome("parsed", metric_fields=metrics, profile_fields=profiles, message=message)
+
+
+async def _read_via_vision(image_bytes: bytes, mime_type: str) -> tuple[str, bool]:
+    """多模态识别。返回 (识别文字, 是否因未配置而降级)。"""
+    vision = get_vision()
+    if not vision.ready:
+        return "", True
+    prompt = (
+        "请逐行转写这张图片里的所有文字，保留数值和单位，只输出文字内容，不要总结、不要解释。"
+        "这是体检报告或健康相关资料。"
+    )
+    result = await vision.try_read_image(image_bytes, mime_type, prompt)
+    if result is None:
+        return "", False
+    return result, False

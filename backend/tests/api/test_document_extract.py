@@ -5,6 +5,7 @@ from pypdf import PdfWriter
 from sqlalchemy import select
 
 from app.db.models import FileAsset, HealthMetricRecord, User
+from tests.helpers import register_user
 
 
 def blank_pdf() -> bytes:
@@ -43,7 +44,7 @@ async def test_extracted_of_blank_pdf_is_empty(client, auth) -> None:
 async def test_extracted_requires_ownership(client, auth) -> None:
     data = await upload(client, auth)
 
-    other = await client.post("/api/v1/auth/register", json={"username": f"x{uuid.uuid4().hex[:8]}", "password": "demo12345"})
+    other = await register_user(client, f"x{uuid.uuid4().hex[:8]}")
     other_headers = {"Authorization": f"Bearer {other.json()['data']['access_token']}"}
 
     response = await client.get(f"/api/v1/profiles/me/documents/{data['id']}/extracted", headers=other_headers)
@@ -83,13 +84,13 @@ async def test_apply_writes_metrics_and_is_idempotent(client, auth, session) -> 
     }
     await session.commit()
 
-    body = {"metric_codes": ["systolic_bp", "diastolic_bp"]}
+    body = {"metric_codes": ["systolic_bp", "diastolic_bp"], "profile_keys": []}
     first = await client.post(f"/api/v1/profiles/me/documents/{file_id}/apply", json=body, headers=auth)
     assert first.status_code == 200
-    assert first.json()["data"] == {"applied": 2, "skipped": 0}
+    assert first.json()["data"] == {"applied": 2, "skipped": 0, "profile_applied": 0}
 
     second = await client.post(f"/api/v1/profiles/me/documents/{file_id}/apply", json=body, headers=auth)
-    assert second.json()["data"] == {"applied": 0, "skipped": 2}
+    assert second.json()["data"] == {"applied": 0, "skipped": 2, "profile_applied": 0}
 
     rows = await session.scalars(
         select(HealthMetricRecord).where(HealthMetricRecord.source_type == "document")
@@ -116,3 +117,73 @@ async def test_upload_with_fake_signature_is_rejected(client, auth, session) -> 
     user_id = await session.scalar(select(User.id).where(User.username == auth["username"]))
     rows = await session.scalars(select(FileAsset).where(FileAsset.user_id == user_id))
     assert list(rows) == []
+
+
+def _make_docx_bytes(lines: list[str]) -> bytes:
+    import docx
+
+    document = docx.Document()
+    for line in lines:
+        document.add_paragraph(line)
+    buffer = io.BytesIO()
+    document.save(buffer)
+    return buffer.getvalue()
+
+
+async def test_upload_docx_is_accepted_and_parsed(client, auth) -> None:
+    files = {
+        "file": (
+            "report.docx",
+            _make_docx_bytes(["本次血压 146/92 mmHg", "空腹血糖 6.4 mmol/L"]),
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        )
+    }
+    response = await client.post("/api/v1/profiles/me/documents", files=files, headers=auth)
+    assert response.status_code == 200, response.text
+    data = response.json()["data"]
+    assert data["parse_status"] == "parsed"
+
+
+async def test_apply_profile_fields_writes_profile(client, auth, session) -> None:
+    data = await upload(client, auth)
+    file_id = uuid.UUID(data["id"])
+    asset = await session.get(FileAsset, file_id)
+    asset.parsed_payload = {
+        "fields": [],
+        "profile_fields": [
+            {"field_key": "height_cm", "value": "172", "raw": "身高 172cm"},
+            {"field_key": "weight_kg", "value": "68", "raw": "体重 68kg"},
+        ],
+    }
+    await session.commit()
+
+    body = {"metric_codes": [], "profile_keys": ["height_cm", "weight_kg"]}
+    first = await client.post(f"/api/v1/profiles/me/documents/{file_id}/apply", json=body, headers=auth)
+    assert first.status_code == 200, first.text
+    assert first.json()["data"]["profile_applied"] == 2
+
+    profile = await client.get("/api/v1/profiles/me", headers=auth)
+    profile_data = profile.json()["data"]
+    assert profile_data["height_cm"] == 172.0
+    assert profile_data["weight_kg"] == 68.0
+
+
+async def test_apply_rejects_profile_key_not_in_payload(client, auth) -> None:
+    data = await upload(client, auth)
+    response = await client.post(
+        f"/api/v1/profiles/me/documents/{data['id']}/apply",
+        json={"metric_codes": [], "profile_keys": ["occupation"]},
+        headers=auth,
+    )
+    assert response.status_code == 422
+    assert response.json()["code"] == "INVALID_HEALTH_DATA"
+
+
+async def test_apply_requires_at_least_one_selection(client, auth) -> None:
+    data = await upload(client, auth)
+    response = await client.post(
+        f"/api/v1/profiles/me/documents/{data['id']}/apply",
+        json={"metric_codes": [], "profile_keys": []},
+        headers=auth,
+    )
+    assert response.status_code == 422

@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from sqlalchemy import select
 
 from app.db.models import SecurityAuditLog, User
+from tests.helpers import register_user
 
 DEMO_CODE = "test-admin-code"
 
@@ -19,8 +20,7 @@ def _name():
 
 
 async def _register(client, username, **extra):
-    payload = {"username": username, "password": "demo12345", **extra}
-    return await client.post("/api/v1/auth/register", json=payload)
+    return await register_user(client, username, **extra)
 
 
 async def _login(client, username, **extra):

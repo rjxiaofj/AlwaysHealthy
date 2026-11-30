@@ -1,6 +1,7 @@
 import type { ApiEnvelope, TokenPayload } from './types'
 
-const BASE = '/api/v1'
+const API_ORIGIN = (import.meta.env.VITE_API_ORIGIN || '').replace(/\/+$/, '')
+const BASE = `${API_ORIGIN}/api/v1`
 const ACCESS_KEY = 'ah_access'
 const REFRESH_KEY = 'ah_refresh'
 
@@ -104,10 +105,16 @@ interface RequestOptions {
   retry?: boolean
   /** 覆盖默认的 /api/v1 前缀。/health/* 挂在根路径，不走版本前缀 */
   base?: string
+  /** 头像等带鉴权的文件读取返回 Blob；错误响应仍按统一 JSON 包解析 */
+  responseType?: 'json' | 'blob'
+}
+
+export function apiUrl(path: string, base = BASE): string {
+  return new URL(`${base || API_ORIGIN}${path}`, window.location.origin).toString()
 }
 
 export async function api<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const url = new URL(`${options.base ?? BASE}${path}`, window.location.origin)
+  const url = new URL(apiUrl(path, options.base ?? BASE))
   if (options.params) {
     Object.entries(options.params).forEach(([key, value]) => {
       if (value !== null && value !== undefined && value !== '') url.searchParams.set(key, String(value))
@@ -140,14 +147,18 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
     if (headers.Authorization) notifySessionExpired()
   }
 
-  const payload = (await response.json().catch(() => null)) as ApiEnvelope<T> | null
-  if (!response.ok || !payload || payload.code !== 'SUCCESS') {
+  const isBlob = options.responseType === 'blob' && response.ok
+  const payload = isBlob
+    ? await response.blob()
+    : ((await response.json().catch(() => null)) as ApiEnvelope<T> | null)
+  const errorPayload = isBlob ? null : (payload as ApiEnvelope<T> | null)
+  if (!response.ok || !payload || (!isBlob && errorPayload?.code !== 'SUCCESS')) {
     throw new ApiError(
-      payload?.code || 'INTERNAL_ERROR',
-      payload?.message || `请求失败 ${response.status}`,
+      errorPayload?.code || 'INTERNAL_ERROR',
+      errorPayload?.message || `请求失败 ${response.status}`,
       response.status,
-      payload?.data,
+      errorPayload?.data,
     )
   }
-  return payload.data
+  return (isBlob ? payload : errorPayload!.data) as T
 }

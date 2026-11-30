@@ -2,16 +2,24 @@ from datetime import date, datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class RegisterIn(BaseModel):
     username: str = Field(min_length=3, max_length=32, pattern=r"^[A-Za-z0-9_]+$")
     password: str = Field(min_length=8, max_length=64)
+    confirm_password: str = Field(min_length=8, max_length=64)
+    captcha_id: str = Field(min_length=8, max_length=128)
+    captcha_answer: str = Field(min_length=1, max_length=8)
     email: str | None = None
     # 管理员只能凭 ADMIN_REGISTRATION_CODE 自助开通，默认是普通用户
     role: Literal["user", "admin"] = "user"
     admin_code: str | None = None
+
+
+class CaptchaOut(BaseModel):
+    captcha_id: str
+    svg: str
 
 
 class LoginIn(BaseModel):
@@ -44,6 +52,8 @@ class UserOut(BaseModel):
     status: str
     created_at: datetime
     last_login_at: datetime | None
+    avatar_url: str | None = None
+    avatar_updated_at: datetime | None
 
 
 class ProfilePatch(BaseModel):
@@ -133,9 +143,11 @@ class AssessmentOut(BaseModel):
 
 
 class ApplyExtractedIn(BaseModel):
-    metric_codes: list[str] = Field(min_length=1, max_length=20)
+    # 指标与档案字段分开勾选，两者至少选一项即可写入；都为空时没有可写的内容
+    metric_codes: list[str] = Field(default_factory=list, max_length=20)
+    profile_keys: list[str] = Field(default_factory=list, max_length=20)
 
-    @field_validator("metric_codes")
+    @field_validator("metric_codes", "profile_keys")
     @classmethod
     def _dedupe(cls, value: list[str]) -> list[str]:
         # 重复编码只会让跳过计数变大，这里直接收掉
@@ -144,3 +156,9 @@ class ApplyExtractedIn(BaseModel):
             if code not in seen:
                 seen.append(code)
         return seen
+
+    @model_validator(mode="after")
+    def _require_any(self) -> "ApplyExtractedIn":
+        if not self.metric_codes and not self.profile_keys:
+            raise ValueError("至少要选择一项指标或档案字段")
+        return self

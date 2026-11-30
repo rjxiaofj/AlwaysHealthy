@@ -1,12 +1,10 @@
 import uuid
 from contextlib import asynccontextmanager
-from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import JSONResponse
 
 from app.api.v1.router import api_router, health_router
 from app.core.config import get_settings
@@ -64,7 +62,7 @@ app = FastAPI(title=settings.app_name, lifespan=lifespan, docs_url="/api/docs", 
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=settings.cors_origin_list,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -115,36 +113,5 @@ async def handle_unexpected(request: Request, exc: Exception):
 app.include_router(api_router, prefix=settings.api_prefix)
 app.include_router(health_router)
 
-dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
-if dist.exists():
-    if (dist / "assets").exists():
-        # Vite 给产物加了内容哈希，文件名变了 hash 就变，可以放心让浏览器长缓存。
-        # 用子类给 assets 加 immutable 长缓存头；index.html 由下方 spa_fallback 加 no-cache，
-        # 两边配合才能做到「改代码 → index 取最新 hash → 旧 hash 资源不再被引用」
-        class _HashedStaticFiles(StaticFiles):
-            async def __call__(self, scope, receive, send):
-                async def wrapped_send(message):
-                    if message["type"] == "http.response.start":
-                        message.setdefault("headers", []).append(
-                            (b"cache-control", b"public, max-age=31536000, immutable")
-                        )
-                    await send(message)
-
-                await super().__call__(scope, receive, wrapped_send)
-
-        app.mount("/assets", _HashedStaticFiles(directory=dist / "assets"), name="assets")
-
-    @app.get("/{full_path:path}", include_in_schema=False)
-    async def spa_fallback(full_path: str):
-        if full_path.startswith(("api/", "health/")):
-            return JSONResponse(status_code=404, content={"code": "RESOURCE_NOT_FOUND", "message": "接口不存在"})
-        candidate = (dist / full_path).resolve()
-        if full_path and candidate.is_file() and dist.resolve() in candidate.parents:
-            return FileResponse(candidate)
-        # index.html 不能缓存：它引用了带 hash 的 js/css，缓存住旧 index 就会一直跳到旧资源，
-        # 部署更新后用户不手动强刷就看不到新界面。assets 走上面 StaticFiles + 内容哈希，
-        # 这里只对入口 html 加 no-cache，让浏览器每次取最新的 hash
-        return FileResponse(
-            dist / "index.html",
-            headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
-        )
+# 前端已拆成独立静态容器（frontend/Dockerfile，监听 8085），
+# 后端只提供接口，不再托管 dist。跨端口靠 CORS_ORIGINS 放行前端源。

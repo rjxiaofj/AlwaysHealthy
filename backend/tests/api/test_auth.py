@@ -5,6 +5,8 @@
 
 import uuid
 
+from tests.helpers import register_user
+
 
 async def test_me_requires_token(client):
     response = await client.get("/api/v1/users/me")
@@ -14,7 +16,7 @@ async def test_me_requires_token(client):
 
 async def test_login_refresh_and_logout(client):
     username = f"u{uuid.uuid4().hex[:10]}"
-    register = await client.post("/api/v1/auth/register", json={"username": username, "password": "demo12345"})
+    register = await register_user(client, username)
     assert register.status_code == 200
     refresh_token = register.json()["data"]["refresh_token"]
 
@@ -37,7 +39,7 @@ async def test_login_refresh_and_logout(client):
 
 async def test_wrong_password_rejected(client):
     username = f"u{uuid.uuid4().hex[:10]}"
-    await client.post("/api/v1/auth/register", json={"username": username, "password": "demo12345"})
+    await register_user(client, username)
     response = await client.post("/api/v1/auth/login", json={"username": username, "password": "wrongpass1"})
     assert response.status_code == 401
     assert response.json()["code"] == "AUTH_INVALID_CREDENTIALS"
@@ -45,8 +47,8 @@ async def test_wrong_password_rejected(client):
 
 async def test_duplicate_username_rejected(client):
     username = f"u{uuid.uuid4().hex[:10]}"
-    await client.post("/api/v1/auth/register", json={"username": username, "password": "demo12345"})
-    response = await client.post("/api/v1/auth/register", json={"username": username, "password": "demo12345"})
+    await register_user(client, username)
+    response = await register_user(client, username)
     assert response.status_code == 409
 
 

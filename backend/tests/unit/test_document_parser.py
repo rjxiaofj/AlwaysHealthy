@@ -85,3 +85,58 @@ def test_broken_pdf_reports_failed(tmp_path: Path) -> None:
     outcome = document_parser.parse_document(path, "application/pdf")
     assert outcome.status == "failed"
     assert outcome.fields == []
+
+
+# ---------------------------------------------------------------- 全格式识别
+
+
+def _make_docx(path: Path, lines: list[str]) -> None:
+    import docx
+
+    document = docx.Document()
+    for line in lines:
+        document.add_paragraph(line)
+    document.save(str(path))
+
+
+def _make_xlsx(path: Path, rows: list[list[str]]) -> None:
+    import openpyxl
+
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    for row in rows:
+        sheet.append(row)
+    workbook.save(str(path))
+
+
+def test_docx_text_extracted(tmp_path: Path) -> None:
+    path = tmp_path / "report.docx"
+    _make_docx(path, ["体检报告", "血压 138/88 mmHg"])
+    text = document_parser.read_text_content(path, "docx")
+    assert "血压 138/88" in text
+
+
+def test_xlsx_text_extracted(tmp_path: Path) -> None:
+    path = tmp_path / "labs.xlsx"
+    _make_xlsx(path, [["项目", "结果"], ["空腹血糖", "6.1 mmol/L"]])
+    text = document_parser.read_text_content(path, "xlsx")
+    assert "空腹血糖" in text
+
+
+async def test_smart_parse_docx_falls_back_to_regex(tmp_path: Path) -> None:
+    # 测试环境不配模型，structure_text 返回空，应回落到正则，仍能抽出指标
+    path = tmp_path / "report.docx"
+    _make_docx(path, ["本次血压 146/92 mmHg", "空腹血糖 6.4 mmol/L"])
+    outcome = await document_parser.smart_parse(path, "docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+    codes = {item.metric_code for item in outcome.metric_fields}
+    assert outcome.status == "parsed"
+    assert "systolic_bp" in codes
+    assert "fasting_glucose" in codes
+
+
+async def test_smart_parse_image_without_vision_is_unsupported(tmp_path: Path) -> None:
+    path = tmp_path / "a.png"
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + b"fake")
+    outcome = await document_parser.smart_parse(path, "png", "image/png")
+    assert outcome.status == "unsupported"
+    assert "多模态" in outcome.message

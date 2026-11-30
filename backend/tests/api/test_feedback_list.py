@@ -1,5 +1,7 @@
 from datetime import datetime, timedelta
 
+from tests.helpers import register_user
+
 
 async def submit(client, headers, **payload):
     return await client.post("/api/v1/tracking/feedback", json=payload, headers=headers)
@@ -49,7 +51,7 @@ async def test_feedback_list_respects_days_window(client, auth, session) -> None
 async def test_feedback_list_isolated_between_users(client, auth) -> None:
     await submit(client, auth, physical_feeling="只属于我")
 
-    other = await client.post("/api/v1/auth/register", json={"username": "feedother", "password": "demo12345"})
+    other = await register_user(client, "feedother")
     other_headers = {"Authorization": f"Bearer {other.json()['data']['access_token']}"}
 
     response = await client.get("/api/v1/tracking/feedback", headers=other_headers)

@@ -1,6 +1,6 @@
 from datetime import date, timedelta
 
-from tests.helpers import activate_plan, today_task_id
+from tests.helpers import activate_plan, register_user, today_task_id
 
 from app.core.timeutil import business_today
 
@@ -87,7 +87,7 @@ async def test_reschedule_other_user_task_not_found(client, auth) -> None:
     plan = await activate_plan(client, auth)
     task_id = today_task_id(plan)
 
-    other = await client.post("/api/v1/auth/register", json={"username": "taskmover", "password": "demo12345"})
+    other = await register_user(client, "taskmover")
     other_headers = {"Authorization": f"Bearer {other.json()['data']['access_token']}"}
 
     response = await patch_date(client, other_headers, task_id, business_today() + timedelta(days=1))

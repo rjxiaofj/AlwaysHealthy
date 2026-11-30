@@ -31,3 +31,7 @@ frontend/.vite/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# 个人与工具产物，不进仓库
+.workbuddy/
+.opencode/

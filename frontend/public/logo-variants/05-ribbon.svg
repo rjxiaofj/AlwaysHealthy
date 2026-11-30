@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="t d">
+  <title id="t">版本五：折叠光带</title><desc id="d">以折叠光带构成 AH 字母的几何标志</desc>
+  <defs>
+    <linearGradient id="blue" x1="27" y1="34" x2="64" y2="94" gradientUnits="userSpaceOnUse"><stop stop-color="#64D2FF"/><stop offset="1" stop-color="#0A84FF"/></linearGradient>
+    <linearGradient id="teal" x1="70" y1="35" x2="100" y2="94" gradientUnits="userSpaceOnUse"><stop stop-color="#63E6BE"/><stop offset="1" stop-color="#30B0C7"/></linearGradient>
+  </defs>
+  <rect x="9" y="9" width="110" height="110" rx="32" fill="#F5F5F7"/>
+  <path d="M27 91 45 35l18 56H50l-5-16-6 16Z" fill="url(#blue)"/>
+  <path d="m45 35 7 21-7 19-6 16Z" fill="#0077ED" opacity=".72"/>
+  <path d="M32 66h25l4 11H36Z" fill="#80E1FF"/>
+  <path d="M70 35h11v22h14V35h11v56H95V68H81v23H70Z" fill="url(#teal)"/>
+  <path d="M81 57h14v11H81Z" fill="#D2FFF0" opacity=".72"/>
+</svg>

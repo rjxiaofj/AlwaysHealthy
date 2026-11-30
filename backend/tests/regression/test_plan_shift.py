@@ -3,7 +3,7 @@ from uuid import UUID
 
 from app.core.timeutil import business_today
 from app.db.models import HealthPlan
-from tests.helpers import activate_plan, today_task_id
+from tests.helpers import activate_plan, register_user, today_task_id
 
 
 async def shift(client, headers, plan_id, start_date, reason=None):
@@ -91,7 +91,7 @@ async def test_shift_rejects_version_with_checkins(client, auth) -> None:
 async def test_shift_other_user_plan_not_found(client, auth) -> None:
     plan = await activate_plan(client, auth)
 
-    other = await client.post("/api/v1/auth/register", json={"username": "shifttaker", "password": "demo12345"})
+    other = await register_user(client, "shifttaker")
     other_headers = {"Authorization": f"Bearer {other.json()['data']['access_token']}"}
 
     response = await shift(client, other_headers, plan["id"], business_today() + timedelta(days=3))

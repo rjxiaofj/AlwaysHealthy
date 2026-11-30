@@ -5,7 +5,7 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.core.exceptions import BadCredentials, Forbidden, Unauthorized, UserExists
+from app.core.exceptions import BadCredentials, Forbidden, InvalidHealthData, Unauthorized, UserExists
 from app.core.security import (
     create_access_token,
     create_refresh_token,
@@ -17,8 +17,8 @@ from app.core.timeutil import as_utc
 from app.db.models import RefreshToken, User
 from app.repositories import chat as chat_repo
 from app.repositories import health as repo
-from app.schemas.health import LoginIn, RegisterIn, TokenOut
-from app.services import security_service
+from app.schemas.health import LoginIn, RegisterIn, TokenOut, UserOut
+from app.services import captcha_service, security_service
 
 
 async def _issue(session: AsyncSession, user: User) -> TokenOut:
@@ -36,7 +36,18 @@ async def _issue(session: AsyncSession, user: User) -> TokenOut:
     )
 
 
+def user_out(user: User) -> UserOut:
+    data = UserOut.model_validate(user)
+    return data.model_copy(
+        update={"avatar_url": "/api/v1/users/me/avatar" if user.avatar_path else None}
+    )
+
+
 async def register(session: AsyncSession, payload: RegisterIn) -> TokenOut:
+    if not secrets.compare_digest(payload.password, payload.confirm_password):
+        raise InvalidHealthData("两次输入的密码不一致")
+    if not captcha_service.consume(payload.captcha_id, payload.captcha_answer):
+        raise InvalidHealthData("验证码不正确或已过期，请刷新后重试")
     if await repo.get_user_by_username(session, payload.username):
         raise UserExists("用户名已被占用")
     if payload.role == "admin":

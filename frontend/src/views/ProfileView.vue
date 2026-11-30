@@ -2,8 +2,9 @@
 import { computed, onMounted, ref } from 'vue'
 
 import { consentApi, profileApi, reportApi } from '@/api'
-import { tokens } from '@/api/client'
+import { apiUrl, tokens } from '@/api/client'
 import type { ConsentRecord, EmergencyEvent, ExtractedDocument, FileItem, Profile, ReportSummary } from '@/api/types'
+import AvatarUploader from '@/components/AvatarUploader.vue'
 import { useToastStore } from '@/stores/toast'
 import { downloadBlob } from '@/utils/download'
 import { ageSource, buildProfilePatch, formFromProfile } from '@/views/profileLogic'
@@ -20,6 +21,7 @@ const downloading = ref('')
 const extracted = ref<ExtractedDocument | null>(null)
 const extracting = ref('')
 const selectedCodes = ref<string[]>([])
+const selectedProfileKeys = ref<string[]>([])
 const applying = ref(false)
 const ageInfo = computed(() => (profile.value ? ageSource(profile.value) : { text: '', hint: '' }))
 
@@ -129,6 +131,7 @@ async function openExtracted(item: FileItem) {
   if (extracted.value?.id === item.id) {
     extracted.value = null
     selectedCodes.value = []
+    selectedProfileKeys.value = []
     return
   }
   extracting.value = item.id
@@ -136,6 +139,7 @@ async function openExtracted(item: FileItem) {
     const detail = await profileApi.extracted(item.id)
     extracted.value = detail
     selectedCodes.value = detail.fields.map((field) => field.metric_code)
+    selectedProfileKeys.value = detail.profile_fields.map((field) => field.field_key)
   } catch (error) {
     toast.error(error instanceof Error ? error.message : '读取识别结果失败')
   } finally {
@@ -149,14 +153,25 @@ function toggleCode(code: string) {
   else selectedCodes.value.push(code)
 }
 
+function toggleProfileKey(key: string) {
+  const index = selectedProfileKeys.value.indexOf(key)
+  if (index >= 0) selectedProfileKeys.value.splice(index, 1)
+  else selectedProfileKeys.value.push(key)
+}
+
 async function applyExtracted() {
-  if (!extracted.value || selectedCodes.value.length === 0) return
+  if (!extracted.value) return
+  if (selectedCodes.value.length === 0 && selectedProfileKeys.value.length === 0) return
   applying.value = true
   try {
-    const result = await profileApi.applyExtracted(extracted.value.id, selectedCodes.value)
-    toast.success(result.applied > 0 ? `已写入 ${result.applied} 项指标` : '这些指标已经写入过，未重复记录')
+    const result = await profileApi.applyExtracted(extracted.value.id, selectedCodes.value, selectedProfileKeys.value)
+    const parts: string[] = []
+    if (result.applied > 0) parts.push(`写入 ${result.applied} 项指标`)
+    if (result.profile_applied > 0) parts.push(`更新 ${result.profile_applied} 项档案字段`)
+    toast.success(parts.length ? `已${parts.join('、')}` : '这些内容已经写入过，未重复记录')
     extracted.value = null
     selectedCodes.value = []
+    selectedProfileKeys.value = []
     await load()
   } catch (error) {
     toast.error(error instanceof Error ? error.message : '写入失败')
@@ -184,7 +199,7 @@ async function downloadFile(item: FileItem) {
   downloading.value = item.id
   try {
     // 下载接口要鉴权，不能直接用 a 标签跳转
-    const response = await fetch(`/api/v1/files/${item.id}/download`, {
+    const response = await fetch(apiUrl(`/files/${item.id}/download`), {
       headers: { Authorization: `Bearer ${tokens.access}` },
     })
     if (!response.ok) throw new Error('下载失败')
@@ -212,6 +227,10 @@ function consentStatus(type: string) {
   return latest ? latest.consent_status : 'none'
 }
 
+function showHuaweiStatus() {
+  toast.push('华为运动健康尚未接入，当前不会绑定设备或读取华为数据')
+}
+
 onMounted(load)
 </script>
 
@@ -232,7 +251,30 @@ onMounted(load)
       </div>
     </section>
 
-    <div class="grid gap-4 xl:grid-cols-2">
+    <div class="grid items-stretch gap-4 xl:grid-cols-2">
+      <section class="glass card-pad flex flex-col">
+        <h2 class="mb-3 text-[14px] font-semibold">我的头像</h2>
+        <div class="flex-1">
+          <AvatarUploader />
+        </div>
+      </section>
+
+      <section class="glass card-pad flex flex-col">
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 class="text-[14px] font-semibold">华为手表</h2>
+            <p class="mt-1 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">华为运动健康数据接入</p>
+          </div>
+          <span class="chip level-unknown">尚未接入</span>
+        </div>
+        <p class="mt-4 text-[12px] leading-relaxed" :style="{ color: 'var(--color-text-secondary)' }">
+          这里预留绑定入口。当前不会连接华为账号、读取手表数据或生成设备指标。
+        </p>
+        <button class="btn btn-ghost mt-4 self-start" type="button" @click="showHuaweiStatus">绑定华为手表</button>
+      </section>
+    </div>
+
+    <div class="grid items-start gap-4 xl:grid-cols-2">
       <section class="glass card-pad">
         <h2 class="mb-3 text-[14px] font-semibold">基础信息</h2>
         <div class="grid gap-3 sm:grid-cols-2">
@@ -303,7 +345,7 @@ onMounted(load)
           </div>
         </div>
 
-        <button class="btn btn-primary mt-4" :disabled="busy" @click="save">{{ busy ? '保存中' : '保存档案' }}</button>
+        <button class="btn btn-primary mt-4 self-start" :disabled="busy" @click="save">{{ busy ? '保存中' : '保存档案' }}</button>
       </section>
 
       <div class="flex flex-col gap-4">
@@ -345,64 +387,57 @@ onMounted(load)
           </ul>
           <p v-if="!reports.length" class="mt-2 text-[12px]" :style="{ color: 'var(--color-text-tertiary)' }">暂无报告</p>
         </section>
+      </div>
+    </div>
 
-        <section v-if="emergencies.length" class="glass card-pad">
-          <div class="flex items-center justify-between">
-            <h2 class="text-[14px] font-semibold">紧急提示记录</h2>
-            <span class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">共 {{ emergencies.length }} 次</span>
-          </div>
-          <ul class="mt-2 flex flex-col gap-2">
-            <li
-              v-for="item in emergencies"
-              :key="item.id"
+    <div class="grid items-start gap-4 xl:grid-cols-2">
+      <section class="glass card-pad">
+        <h2 class="mb-2 text-[14px] font-semibold">体检资料</h2>
+        <input
+          class="field"
+          type="file"
+          accept=".pdf,.docx,.xlsx,.jpg,.jpeg,.png,.webp"
+          :disabled="uploading"
+          @change="upload"
+        />
+        <p class="mt-2 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+          支持 PDF、Word(docx)、Excel(xlsx)、JPG、PNG、WEBP，单个不超过 10MB。文本类直接读取文字，图片与扫描件走多模态识别。
+          识别结果需要你逐项勾选确认后，才会写入指标记录或更新档案。
+        </p>
+        <ul class="mt-2 flex flex-col gap-2">
+          <li v-for="item in files" :key="item.id" class="flex flex-col gap-1">
+            <div class="flex items-center justify-between gap-2 text-[12px]">
+              <span class="truncate">{{ item.original_filename }}</span>
+              <span class="flex shrink-0 items-center gap-2">
+                <span :style="{ color: 'var(--color-text-tertiary)' }">{{ sizeText(item.file_size) }} · {{ parseText(item.parse_status) }}</span>
+                <button
+                  v-if="item.parse_status === 'parsed'"
+                  class="btn btn-ghost !px-2 !py-1 text-[11px]"
+                  :disabled="extracting === item.id"
+                  @click="openExtracted(item)"
+                >
+                  {{ extracted?.id === item.id ? '收起' : extracting === item.id ? '读取中' : '识别结果' }}
+                </button>
+                <button class="btn btn-ghost !px-2 !py-1 text-[11px]" :disabled="downloading === item.id" @click="downloadFile(item)">
+                  {{ downloading === item.id ? '下载中' : '下载' }}
+                </button>
+              </span>
+            </div>
+            <div
+              v-if="extracted?.id === item.id"
               class="rounded-[14px] border px-3 py-2"
               :style="{ borderColor: 'var(--color-border)' }"
             >
-              <p class="text-[12px]">{{ item.trigger_reason || '触发了紧急提示' }}</p>
-              <p class="mt-1 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-                {{ new Date(item.triggered_at).toLocaleString('zh-CN') }} · {{ item.urgency }} · 当时已提示优先就医
-              </p>
-            </li>
-          </ul>
-          <p class="mt-2 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-            这里只记录对话中触发过的紧急提示，不代表诊断结论，也不改变当时的处置建议
-          </p>
-        </section>
-
-        <section class="glass card-pad">
-          <h2 class="mb-2 text-[14px] font-semibold">体检资料</h2>
-          <input class="field" type="file" accept=".pdf,.jpg,.jpeg,.png" :disabled="uploading" @change="upload" />
-          <p class="mt-2 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-            支持 PDF、JPG、PNG，单个不超过 10MB。PDF 会尝试读取文字层并列出识别到的指标，图片与扫描件只保存原件。识别结果需要你逐项确认后才会写入指标记录。
-          </p>
-          <ul class="mt-2 flex flex-col gap-2">
-            <li v-for="item in files" :key="item.id" class="flex flex-col gap-1">
-              <div class="flex items-center justify-between gap-2 text-[12px]">
-                <span class="truncate">{{ item.original_filename }}</span>
-                <span class="flex shrink-0 items-center gap-2">
-                  <span :style="{ color: 'var(--color-text-tertiary)' }">{{ sizeText(item.file_size) }} · {{ parseText(item.parse_status) }}</span>
-                  <button
-                    v-if="item.parse_status === 'parsed'"
-                    class="btn btn-ghost !px-2 !py-1 text-[11px]"
-                    :disabled="extracting === item.id"
-                    @click="openExtracted(item)"
-                  >
-                    {{ extracted?.id === item.id ? '收起' : extracting === item.id ? '读取中' : '识别结果' }}
-                  </button>
-                  <button class="btn btn-ghost !px-2 !py-1 text-[11px]" :disabled="downloading === item.id" @click="downloadFile(item)">
-                    {{ downloading === item.id ? '下载中' : '下载' }}
-                  </button>
-                </span>
-              </div>
-              <div
-                v-if="extracted?.id === item.id"
-                class="rounded-[14px] border px-3 py-2"
-                :style="{ borderColor: 'var(--color-border)' }"
+              <p
+                v-if="!extracted.fields.length && !extracted.profile_fields?.length"
+                class="text-[11px]"
+                :style="{ color: 'var(--color-text-tertiary)' }"
               >
-                <p v-if="!extracted.fields.length" class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-                  {{ extracted.parse_message }}
-                </p>
-                <template v-else>
+                {{ extracted.parse_message }}
+              </p>
+              <template v-else>
+                <div v-if="extracted.fields.length" class="mb-2">
+                  <p class="mb-1 text-[11px] font-medium" :style="{ color: 'var(--color-text-secondary)' }">指标记录</p>
                   <ul class="flex flex-col gap-1">
                     <li v-for="field in extracted.fields" :key="field.metric_code" class="flex items-center gap-2 text-[12px]">
                       <input
@@ -419,53 +454,96 @@ onMounted(load)
                       <span class="shrink-0 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">{{ field.raw }}</span>
                     </li>
                   </ul>
-                  <div class="mt-2 flex items-center justify-between gap-2">
-                    <span class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">{{ extracted.parse_message }}</span>
-                    <button
-                      class="btn btn-primary shrink-0 !px-3 !py-1 text-[11px]"
-                      :disabled="applying || selectedCodes.length === 0"
-                      @click="applyExtracted"
-                    >
-                      {{ applying ? '写入中' : `写入 ${selectedCodes.length} 项` }}
-                    </button>
-                  </div>
-                </template>
-              </div>
-            </li>
-          </ul>
-        </section>
-        <section class="glass card-pad">
-          <h2 class="mb-2 text-[14px] font-semibold">隐私与授权</h2>
-          <ul class="flex flex-col gap-2">
-            <li
-              v-for="item in consentOptions"
-              :key="item.type"
-              class="flex items-start justify-between gap-3 rounded-[14px] border px-3 py-2"
-              :style="{ borderColor: 'var(--color-border)' }"
+                </div>
+                <div v-if="extracted.profile_fields?.length" class="mb-2">
+                  <p class="mb-1 text-[11px] font-medium" :style="{ color: 'var(--color-text-secondary)' }">档案字段</p>
+                  <ul class="flex flex-col gap-1">
+                    <li v-for="field in extracted.profile_fields" :key="field.field_key" class="flex items-center gap-2 text-[12px]">
+                      <input
+                        :id="`pickp-${item.id}-${field.field_key}`"
+                        type="checkbox"
+                        :checked="selectedProfileKeys.includes(field.field_key)"
+                        @change="toggleProfileKey(field.field_key)"
+                      />
+                      <label :for="`pickp-${item.id}-${field.field_key}`" class="flex flex-1 cursor-pointer items-center gap-1">
+                        <span>{{ field.label }}</span>
+                        <span class="font-medium">{{ field.value }}</span>
+                        <span :style="{ color: 'var(--color-text-tertiary)' }">{{ field.unit }}</span>
+                      </label>
+                      <span class="shrink-0 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">{{ field.raw }}</span>
+                    </li>
+                  </ul>
+                </div>
+                <div class="mt-2 flex items-center justify-between gap-2">
+                  <span class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">{{ extracted.parse_message }}</span>
+                  <button
+                    class="btn btn-primary shrink-0 !px-3 !py-1 text-[11px]"
+                    :disabled="applying || selectedCodes.length + selectedProfileKeys.length === 0"
+                    @click="applyExtracted"
+                  >
+                    {{ applying ? '写入中' : `写入 ${selectedCodes.length + selectedProfileKeys.length} 项` }}
+                  </button>
+                </div>
+              </template>
+            </div>
+          </li>
+        </ul>
+      </section>
+
+      <section class="glass card-pad">
+        <h2 class="mb-2 text-[14px] font-semibold">隐私与授权</h2>
+        <ul class="flex flex-col gap-2">
+          <li
+            v-for="item in consentOptions"
+            :key="item.type"
+            class="flex items-start justify-between gap-3 rounded-[14px] border px-3 py-2"
+            :style="{ borderColor: 'var(--color-border)' }"
+          >
+            <div class="min-w-0">
+              <p class="text-[12px] font-medium">
+                {{ item.label }}
+                <span class="chip ml-1" :class="consentStatus(item.type) === 'granted' ? 'level-low' : 'level-unknown'">
+                  {{ consentStatus(item.type) === 'granted' ? '已授权' : consentStatus(item.type) === 'revoked' ? '已撤回' : '未授权' }}
+                </span>
+              </p>
+              <p class="mt-1 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">{{ item.desc }}</p>
+            </div>
+            <button
+              class="btn btn-ghost shrink-0 !px-2 !py-1 text-[11px]"
+              @click="setConsent(item.type, consentStatus(item.type) !== 'granted')"
             >
-              <div class="min-w-0">
-                <p class="text-[12px] font-medium">
-                  {{ item.label }}
-                  <span class="chip ml-1" :class="consentStatus(item.type) === 'granted' ? 'level-low' : 'level-unknown'">
-                    {{ consentStatus(item.type) === 'granted' ? '已授权' : consentStatus(item.type) === 'revoked' ? '已撤回' : '未授权' }}
-                  </span>
-                </p>
-                <p class="mt-1 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">{{ item.desc }}</p>
-              </div>
-              <button
-                class="btn btn-ghost shrink-0 !px-2 !py-1 text-[11px]"
-                @click="setConsent(item.type, consentStatus(item.type) !== 'granted')"
-              >
-                {{ consentStatus(item.type) === 'granted' ? '撤回' : '授权' }}
-              </button>
-            </li>
-          </ul>
-          <p class="mt-2 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-            授权与撤回都会留记录，撤回不影响历史报告的查阅
-          </p>
-        </section>
-      </div>
+              {{ consentStatus(item.type) === 'granted' ? '撤回' : '授权' }}
+            </button>
+          </li>
+        </ul>
+        <p class="mt-2 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+          授权与撤回都会留记录，撤回不影响历史报告的查阅
+        </p>
+      </section>
     </div>
+
+    <section v-if="emergencies.length" class="glass card-pad">
+      <div class="flex items-center justify-between">
+        <h2 class="text-[14px] font-semibold">紧急提示记录</h2>
+        <span class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">共 {{ emergencies.length }} 次</span>
+      </div>
+      <ul class="mt-2 flex flex-col gap-2">
+        <li
+          v-for="item in emergencies"
+          :key="item.id"
+          class="rounded-[14px] border px-3 py-2"
+          :style="{ borderColor: 'var(--color-border)' }"
+        >
+          <p class="text-[12px]">{{ item.trigger_reason || '触发了紧急提示' }}</p>
+          <p class="mt-1 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+            {{ new Date(item.triggered_at).toLocaleString('zh-CN') }} · {{ item.urgency }} · 当时已提示优先就医
+          </p>
+        </li>
+      </ul>
+      <p class="mt-2 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+        这里只记录对话中触发过的紧急提示，不代表诊断结论，也不改变当时的处置建议
+      </p>
+    </section>
 
     <section class="glass card-pad text-[11px] leading-relaxed" :style="{ color: 'var(--color-text-tertiary)' }">
       <p>数据用途：仅用于本平台的健康评估与管理，评估结果不构成诊断、处方或治疗建议。</p>

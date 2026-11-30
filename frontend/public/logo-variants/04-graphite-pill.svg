@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="t d">
+  <title id="t">版本四：石墨胶囊</title><desc id="d">石墨黑胶囊中的极简白色 AH 字母</desc>
+  <defs>
+    <linearGradient id="dark" x1="20" y1="32" x2="104" y2="96" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#3A3A3C"/><stop offset="1" stop-color="#111112"/>
+    </linearGradient>
+  </defs>
+  <rect x="5" y="29" width="118" height="70" rx="35" fill="url(#dark)"/>
+  <rect x="7" y="31" width="114" height="66" rx="33" fill="none" stroke="#fff" stroke-opacity=".12"/>
+  <path d="M23 79 37 45l14 34M28 67h18M57 45v34M76 45v34M58 62h17" fill="none" stroke="#F5F5F7" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="101" cy="64" r="7" fill="#63E6BE"/>
+</svg>

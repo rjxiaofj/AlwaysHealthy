@@ -20,6 +20,19 @@ export interface UserInfo {
   status: string
   created_at: string
   last_login_at: string | null
+  avatar_url: string | null
+  avatar_updated_at: string | null
+}
+
+export interface CaptchaChallenge {
+  captcha_id: string
+  svg: string
+}
+
+export type RegistrationVerification = {
+  confirmPassword: string
+  captchaId: string
+  captchaAnswer: string
 }
 
 export interface TokenPayload {
@@ -418,11 +431,20 @@ export interface ExtractedField {
   raw: string
 }
 
+export interface ExtractedProfileField {
+  field_key: string
+  label: string
+  unit: string
+  value: string
+  raw: string
+}
+
 export interface ExtractedDocument {
   id: string
   parse_status: string
   parse_message: string
   fields: ExtractedField[]
+  profile_fields: ExtractedProfileField[]
 }
 
 export interface FeedbackRecord {

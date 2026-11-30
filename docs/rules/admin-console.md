@@ -30,12 +30,13 @@
 
 | 菜单 | 路由 | 内容 |
 | --- | --- | --- |
-| 总览 | `/admin/overview` | 用户总数、管理员数、待处置事件、今日登录失败、今日新增账号、服务状态 |
-| 数据看板 | `/admin/analytics` | 近 7 天新增账号与登录失败折线、账号角色/状态分布、审计动作 Top、事件分级、工作流状态 |
+| 管理员总览 | `/admin/overview` | 用户总数、管理员数、待处置事件、今日登录失败、今日新增账号、服务状态，以及近 7 天新增账号与登录失败折线、账号角色/状态分布、审计动作 Top、事件分级、工作流状态 |
 | 账号 | `/admin/accounts` | 列表（搜索/筛选/分页）、角色变更、停用/启用、硬删除 |
 | 审计 | `/admin/audit` | `security_audit_logs` 分页查询，按 action / actor / result 过滤 |
 | 安全事件 | `/admin/incidents` | 列表（按 status/severity 筛选）、`open -> resolved` 处置 |
 | 模型与 Agent | `/admin/runtime` | 模型参数在线管理、Agent 清单加载状态、工作流运行统计、知识库状态 |
+
+旧 `/admin/analytics` 仅作为历史链接重定向到 `/admin/overview`，不再对应独立菜单或面板。
 
 外壳保留「返回前台」「切换主题」「退出登录」三个出口，这三个不算用户端菜单。
 
