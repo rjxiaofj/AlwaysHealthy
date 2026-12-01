@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 
 import AppIcon from '@/components/AppIcon.vue'
 import AppLogo from '@/components/AppLogo.vue'
+import UserAvatar from '@/components/UserAvatar.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useThemeStore } from '@/stores/theme'
 import { CROSS_PORTAL_LINKS } from '@/utils/portal'
@@ -29,7 +30,6 @@ const menu = [
 ]
 
 const current = computed(() => route.path)
-const pageTitle = computed(() => menu.find((item) => item.to === current.value)?.label ?? '管理后台')
 
 async function logout() {
   await auth.logout()
@@ -44,7 +44,7 @@ onMounted(() => {
 <template>
   <div class="flex min-h-screen w-full gap-5 p-4 lg:p-6">
     <aside
-      class="glass hidden w-[228px] shrink-0 flex-col p-4 lg:flex lg:sticky lg:top-6 lg:h-[calc(100vh-3rem)] lg:self-start"
+      class="glass card-pad-sm hidden w-[236px] shrink-0 flex-col lg:flex lg:sticky lg:top-6 lg:h-[calc(100vh-3rem)] lg:self-start"
     >
       <div class="flex items-center gap-2 px-2 pb-2 pt-2">
         <AppLogo :size="32" />
@@ -53,13 +53,6 @@ onMounted(() => {
           <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">管理后台</p>
         </div>
       </div>
-
-      <p
-        class="mb-3 mt-1 rounded-xl px-2 py-1.5 text-[11px]"
-        :style="{ background: 'var(--color-bg-secondary)', color: 'var(--color-text-secondary)' }"
-      >
-        {{ auth.user?.username || '管理员' }}
-      </p>
 
       <nav class="flex flex-1 flex-col gap-1">
         <RouterLink
@@ -75,23 +68,31 @@ onMounted(() => {
       </nav>
 
       <div
-        class="mt-4 flex items-center justify-between border-t px-1 pt-3"
+        class="mt-4 border-t px-1 pt-3"
         :style="{ borderColor: 'var(--color-border)' }"
       >
-        <button
-          class="btn btn-ghost !px-3"
-          type="button"
-          :aria-label="theme.mode === 'light' ? '切换深色' : '切换浅色'"
-          @click="theme.toggle()"
-        >
-          <AppIcon :name="theme.mode === 'light' ? 'moon' : 'sun'" />
-        </button>
-        <RouterLink v-if="crossPortalLinks" to="/" class="btn btn-ghost !px-3" aria-label="返回前台">
-          <AppIcon name="home" />
-        </RouterLink>
-        <button class="btn btn-ghost !px-3" type="button" aria-label="退出登录" @click="logout">
-          <AppIcon name="logout" />
-        </button>
+        <div class="flex items-center gap-2">
+          <div class="shrink-0" aria-label="当前管理员"><UserAvatar :size="30" /></div>
+          <span class="min-w-0 flex-1 truncate text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
+            {{ auth.user?.username || '管理员' }}
+          </span>
+        </div>
+        <div class="mt-2 flex items-center justify-between">
+          <button
+            class="btn btn-ghost !px-3"
+            type="button"
+            :aria-label="theme.mode === 'light' ? '切换深色' : '切换浅色'"
+            @click="theme.toggle()"
+          >
+            <AppIcon :name="theme.mode === 'light' ? 'moon' : 'sun'" />
+          </button>
+          <RouterLink v-if="crossPortalLinks" to="/" class="btn btn-ghost !px-3" aria-label="返回前台">
+            <AppIcon name="home" />
+          </RouterLink>
+          <button class="btn btn-ghost !px-3" type="button" aria-label="退出登录" @click="logout">
+            <AppIcon name="logout" />
+          </button>
+        </div>
       </div>
     </aside>
 
@@ -102,7 +103,7 @@ onMounted(() => {
             <AppIcon name="menu" />
           </button>
           <div>
-            <p class="text-[13px] font-medium">管理后台 · {{ pageTitle }}</p>
+            <p class="text-[13px] font-medium">管理后台</p>
           </div>
         </div>
         <RouterLink v-if="crossPortalLinks" to="/" class="chip">前台首页</RouterLink>
@@ -116,7 +117,7 @@ onMounted(() => {
     <transition name="fade">
       <div v-if="drawer" class="fixed inset-0 z-40 lg:hidden">
         <div class="absolute inset-0 bg-black/20" @click="drawer = false" />
-        <div class="glass-strong absolute bottom-3 left-3 top-3 w-[240px] p-4">
+        <div class="glass-strong card-pad-sm absolute bottom-3 left-3 top-3 flex w-[250px] flex-col">
           <div class="flex items-center justify-between pb-4">
             <span class="text-[13px] font-semibold">管理菜单</span>
             <button class="btn btn-ghost !px-2" type="button" aria-label="关闭菜单" @click="drawer = false">

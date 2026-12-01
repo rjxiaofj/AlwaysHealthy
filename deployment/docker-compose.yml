@@ -54,6 +54,9 @@ services:
     build:
       context: ..
       dockerfile: backend/Dockerfile
+      args:
+        # 国内网络默认走清华 PyPI 镜像；换网络用 PIP_INDEX_URL=https://pypi.org/simple 覆盖
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}
     restart: unless-stopped
     environment:
       ENV: prod
@@ -74,8 +77,19 @@ services:
       # 前端两块入口：8085 用户端、8086 管理员端，都要放行
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8085,http://127.0.0.1:8085,http://localhost:8086,http://127.0.0.1:8086}
       EMERGENCY_PHONE: ${EMERGENCY_PHONE:-120}
+      # 华为 Health Kit。留空则个人信息页显示「未配置」，不发起授权也不生成演示数据。
+      # 回调地址必须与华为开发者联盟里登记的一致，默认回后端再跳回用户端
+      HUAWEI_CLIENT_ID: ${HUAWEI_CLIENT_ID:-}
+      HUAWEI_CLIENT_SECRET: ${HUAWEI_CLIENT_SECRET:-}
+      HUAWEI_REDIRECT_URI: ${HUAWEI_REDIRECT_URI:-http://127.0.0.1:8087/api/v1/wearables/huawei/callback}
+      HUAWEI_FRONTEND_REDIRECT: ${HUAWEI_FRONTEND_REDIRECT:-http://127.0.0.1:8085/profile}
+      HUAWEI_SCOPE: ${HUAWEI_SCOPE:-https://www.huawei.com/healthkit/step.read}
+      HUAWEI_API_BASE: ${HUAWEI_API_BASE:-https://health-api.cloud.huawei.com}
+      HUAWEI_WAF_COOKIE: ${HUAWEI_WAF_COOKIE:-}
+      HUAWEI_SYNC_DAYS: ${HUAWEI_SYNC_DAYS:-7}
     volumes:
-      - ../knowledge:/srv/knowledge:ro
+      # 后台知识库要能新建/修改/删除资料，必须可写；只读会让编辑报「资料不存在」
+      - ../knowledge:/srv/knowledge
       # 上传件与导出报告落在宿主机，容器重建不丢
       - ${STORAGE_DIR:-../storage}:/srv/storage
       - modelcache:/srv/model_cache

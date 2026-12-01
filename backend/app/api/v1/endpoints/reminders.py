@@ -22,6 +22,16 @@ async def list_reminders(
     return ok(request, await reminder_service.list_reminders(session, user.id))
 
 
+@router.post("/reminders/read-all")
+async def read_all_reminders(
+    request: Request,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(db_session),
+):
+    updated = await reminder_service.mark_all_read(session, user.id)
+    return ok(request, {"updated": updated}, "已全部标为已读")
+
+
 @router.post("/reminders/{reminder_id}/read")
 async def read_reminder(
     reminder_id: UUID,

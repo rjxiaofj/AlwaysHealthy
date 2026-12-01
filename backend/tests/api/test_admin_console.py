@@ -292,7 +292,6 @@ async def test_analytics_returns_seven_day_series(client, monkeypatch) -> None:
         "users_by_role",
         "users_by_status",
         "new_users_trend",
-        "login_fail_trend",
         "audit_top_actions",
         "incidents_by_severity",
         "workflow",
@@ -324,15 +323,15 @@ async def test_analytics_counts_today_registration(client, monkeypatch) -> None:
 
 
 async def test_analytics_counts_login_failures(client, monkeypatch) -> None:
-    """登录失败从审计表来，走一次错误密码就该出现在今天的格子里。"""
+    """登录失败仍进总计数与安全事件，但不再画成 7 日折线。"""
     tokens, admin_name = await _admin(client, monkeypatch)
     await client.post("/api/v1/auth/login", json={"username": admin_name, "password": "wrong-pass"})
 
     response = await client.get("/api/v1/admin/analytics", headers=_headers(tokens))
     data = response.json()["data"]
 
-    assert data["login_fail_trend"][-1]["count"] >= 1
     assert data["totals"]["login_fails"] >= 1
+    assert "login_fail_trend" not in data
 
 
 async def test_analytics_audit_top_is_sorted(client, monkeypatch) -> None:

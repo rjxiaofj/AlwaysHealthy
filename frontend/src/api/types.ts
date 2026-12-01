@@ -97,7 +97,6 @@ export interface AdminAnalytics {
   users_by_role: AnalyticsBucket[]
   users_by_status: AnalyticsBucket[]
   new_users_trend: AnalyticsDay[]
-  login_fail_trend: AnalyticsDay[]
   audit_top_actions: { action: string; count: number }[]
   incidents_by_severity: AnalyticsBucket[]
   workflow: AnalyticsBucket[]
@@ -337,6 +336,29 @@ export interface RunInfo {
   meta: Record<string, unknown>
 }
 
+/** GET /conversations/{id} 里的 run，只给会话恢复需要的最小字段 */
+export interface ConversationRun {
+  id: string
+  status: string
+  started_at: string
+  meta: Record<string, unknown>
+}
+
+/** 最近一条 waiting_user 运行。meta 里带 approval_type / message / summary */
+export interface PendingRun {
+  run_id: string
+  status: string
+  meta: Record<string, unknown>
+}
+
+export interface ConversationDetail {
+  id: string
+  title: string
+  status: string
+  runs: ConversationRun[]
+  pending: PendingRun | null
+}
+
 export interface ReportSummary {
   id: string
   report_type: string
@@ -406,6 +428,18 @@ export interface Reminder {
 export interface MetricPoint {
   measured_at: string
   value: number
+}
+
+/** GET /tracking/metrics 的一条测量明细 */
+export interface MetricRow {
+  id: string
+  metric_code: string
+  label: string
+  value: number
+  unit: string
+  measured_at: string
+  source_type: string
+  context: Record<string, unknown>
 }
 
 export interface Trend {
@@ -490,6 +524,26 @@ export interface ConsentRecord {
   consent_status: string
   consented_at: string
   revoked_at: string | null
+}
+
+export interface WearableStatus {
+  provider: string
+  configured: boolean
+  bound: boolean
+  status: string
+  scope: string | null
+  access_expires_at: string | null
+  last_sync_at: string | null
+  last_error: string | null
+  sync_metric: string
+}
+
+export interface WearableSyncResult {
+  provider: string
+  written: number
+  updated: number
+  days: number
+  last_sync_at: string
 }
 
 export interface ConfirmationPayload {

@@ -14,6 +14,7 @@ from app.api.v1.endpoints import (
     reports,
     security,
     tracking,
+    wearables,
 )
 
 api_router = APIRouter()
@@ -27,6 +28,7 @@ api_router.include_router(tracking.router)
 api_router.include_router(reports.router)
 api_router.include_router(reminders.router)
 api_router.include_router(knowledge.router)
+api_router.include_router(wearables.router)
 api_router.include_router(security.router)
 api_router.include_router(admin.router)
 

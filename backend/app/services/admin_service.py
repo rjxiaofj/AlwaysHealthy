@@ -11,6 +11,7 @@ from app.core.timeutil import BUSINESS_TZ, as_utc
 from app.db.models import User
 from app.repositories import admin as admin_repo
 from app.repositories import chat as chat_repo
+from app.repositories import knowledge as knowledge_repo
 from app.repositories import security as security_repo
 from app.schemas.admin import AdminUserOut
 
@@ -278,7 +279,6 @@ async def analytics(session: AsyncSession) -> dict:
             for key, value in sorted(raw["by_status"].items())
         ],
         "new_users_trend": new_users,
-        "login_fail_trend": login_fails,
         "audit_top_actions": raw["top_actions"],
         "incidents_by_severity": [
             {"key": key, "label": _LEVEL_LABELS.get(key, key), "value": value}
@@ -335,11 +335,20 @@ def get_runtime() -> dict:
 
 def set_runtime(*, actor: User, session: AsyncSession, payload, request_id: str) -> dict:
     changes: list[str] = []
-    for field in ("llm_model", "llm_api_key", "embedding_backend"):
-        value = getattr(payload, field)
-        if value is not None:
-            runtime_config.set_and_persist(field, value)
-            changes.append(field)
+    pending = {
+        field: getattr(payload, field)
+        for field in ("llm_model", "llm_api_key", "embedding_backend")
+        if getattr(payload, field) is not None
+    }
+    # 先整体校验再写：一次提交里改了模型又切 bge，bge 不可用不能留下前半截配置
+    for field, value in pending.items():
+        try:
+            runtime_config.validate_value(field, value)
+        except ValueError as exc:
+            raise Conflict(str(exc)) from exc
+    for field, value in pending.items():
+        runtime_config.set_and_persist(field, value)
+        changes.append(field)
     if changes:
         # 模型参数是敏感配置，审计只记「改了哪些字段」，绝不记 key 明文
         chat_repo.audit(
@@ -371,7 +380,13 @@ async def workflow_stats(session: AsyncSession) -> dict:
     return {s: statuses.count(s) for s in ("running", "waiting_user", "cancelled", "failed", "completed")}
 
 
-def knowledge_status(retriever) -> dict:
+async def knowledge_status(session: AsyncSession, retriever) -> dict:
+    rows = await knowledge_repo.all_sources(session)
+    # 规则要求「知识源数量、同步状态、chunk 数」三项都在。同步状态取最近一次入库时间，
+    # 因为台账就是启动同步写出来的，它比进程内布尔更能说明资料是什么时候被扫进来的。
+    synced_at = max((row.import_date for row in rows), default=None)
     return {
         "chunks": getattr(retriever, "size", 0),
+        "sources": len(rows),
+        "synced_at": synced_at,
     }

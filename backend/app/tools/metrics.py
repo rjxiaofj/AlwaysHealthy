@@ -22,6 +22,8 @@ METRIC_DEFS: dict[str, MetricDef] = {
     "hdl_c": MetricDef("高密度脂蛋白胆固醇", "mmol/L", 0.2, 5, "以化验单为准"),
     "triglycerides": MetricDef("甘油三酯", "mmol/L", 0.1, 30, "空腹八小时以上"),
     "sleep_hours": MetricDef("睡眠时长", "h", 0, 24, "按实际入睡到起床计算"),
+    # 华为 Health Kit 基础步数写入这里；只进趋势，不进评估快照
+    "steps": MetricDef("步数", "步", 0, 100000, "按华为运动健康每日汇总读取"),
 }
 
 # 进入评估快照的指标，未列出的仅供趋势查看

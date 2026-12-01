@@ -47,6 +47,17 @@ async def add_history(
     return ok(request, {"id": str(record.id)})
 
 
+@router.delete("/profiles/me/histories/{history_id}")
+async def delete_history(
+    history_id: UUID,
+    request: Request,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(db_session),
+):
+    await profile_service.delete_history(session, user.id, history_id)
+    return ok(request, None, "既往史记录已删除")
+
+
 @router.post("/profiles/me/documents")
 async def upload_document(
     request: Request,
@@ -75,6 +86,48 @@ async def list_documents(
     session: AsyncSession = Depends(db_session),
 ):
     return ok(request, await file_service.list_files(session, user.id))
+
+
+@router.delete("/profiles/me/documents/{file_id}")
+async def delete_document(
+    file_id: UUID,
+    request: Request,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(db_session),
+):
+    await file_service.delete_file(session, user.id, file_id)
+    chat_repo.audit(
+        session,
+        actor_user_id=user.id,
+        action="document_delete",
+        resource_type="file_asset",
+        resource_id=str(file_id),
+        result="success",
+        request_id=request_id(request),
+    )
+    await session.commit()
+    return ok(request, None, "资料已删除")
+
+
+@router.post("/profiles/me/documents/{file_id}/reparse")
+async def reparse_document(
+    file_id: UUID,
+    request: Request,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(db_session),
+):
+    asset = await file_service.reparse_file(session, user.id, file_id)
+    chat_repo.audit(
+        session,
+        actor_user_id=user.id,
+        action="document_reparse",
+        resource_type="file_asset",
+        resource_id=str(file_id),
+        result="success",
+        request_id=request_id(request),
+    )
+    await session.commit()
+    return ok(request, {"id": str(asset.id), "parse_status": asset.parse_status})
 
 
 @router.get("/profiles/me/documents/{file_id}/extracted")

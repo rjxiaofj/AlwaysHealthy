@@ -1,6 +1,7 @@
 from datetime import UTC, datetime
 from uuid import UUID
 
+from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -124,3 +125,14 @@ async def list_reminders(session: AsyncSession, user_id: UUID) -> list[dict]:
         }
         for row in rows
     ]
+
+
+async def mark_all_read(session: AsyncSession, user_id: UUID) -> int:
+    """把当前用户所有未读一次收敛。UPDATE 自带 user_id 条件，重复调用只是影响 0 行。"""
+    result = await session.execute(
+        update(Notification)
+        .where(Notification.user_id == user_id, Notification.read_at.is_(None))
+        .values(read_at=datetime.now(UTC))
+    )
+    await session.commit()
+    return result.rowcount or 0

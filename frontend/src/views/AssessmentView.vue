@@ -10,6 +10,9 @@ import { useToastStore } from '@/stores/toast'
 const toast = useToastStore()
 const current = ref<Assessment | null>(null)
 const history = ref<AssessmentSummary[]>([])
+const historyTotal = ref(0)
+const historyPage = ref(1)
+const historyLoading = ref(false)
 const loading = ref(true)
 const running = ref(false)
 
@@ -33,6 +36,8 @@ async function load() {
     const [latest, list] = await Promise.all([assessmentApi.latest(), assessmentApi.list(1, 10)])
     current.value = latest
     history.value = list.items
+    historyTotal.value = list.total
+    historyPage.value = 1
   } catch (error) {
     // 没有 catch 时首屏读失败会掉进「还没有可用的评估」空状态，
     // 用户以为自己没做过评估，其实是这次没读出来
@@ -42,11 +47,34 @@ async function load() {
   }
 }
 
+async function loadMoreHistory() {
+  historyLoading.value = true
+  try {
+    const next = await assessmentApi.list(historyPage.value + 1, 10)
+    history.value = [...history.value, ...next.items]
+    historyTotal.value = next.total
+    historyPage.value = next.page
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : '读取更多评估失败')
+  } finally {
+    historyLoading.value = false
+  }
+}
+
+async function backToLatest() {
+  try {
+    current.value = await assessmentApi.latest()
+    toast.success('已回到最近一次评估')
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : '读取最近评估失败')
+  }
+}
+
 async function runAssessment() {
   running.value = true
   try {
     current.value = await assessmentApi.create()
-    toast.success('评估已生成')
+    toast.success('评估已生成，报告已同步生成')
     await load()
   } catch (error) {
     toast.error(error instanceof Error ? error.message : '评估失败')
@@ -70,12 +98,13 @@ onMounted(load)
 <template>
   <div class="flex flex-col gap-4">
     <section class="glass card-pad">
-      <div class="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 class="text-[20px] font-semibold">健康评估</h1>
-          <p class="mt-1 text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">{{ levelHint }}</p>
+      <div class="page-head">
+        <div class="min-w-0">
+          <h1 class="page-title">健康评估</h1>
+          <p class="page-subtitle">{{ levelHint }}</p>
         </div>
         <div class="flex items-center gap-2">
+          <RouterLink to="/reports" class="btn btn-ghost">报告中心</RouterLink>
           <span v-if="current" class="chip">规则版本 {{ current.rule_engine_version }}</span>
           <button class="btn btn-primary" :disabled="running" @click="runAssessment">
             {{ running ? '评估中' : '用当前档案评估' }}
@@ -110,8 +139,8 @@ onMounted(load)
 
       <section class="grid gap-4 lg:grid-cols-2">
         <article v-for="item in current.dimensions" :key="item.dimension" class="glass card-pad">
-          <div class="flex items-center justify-between">
-            <h2 class="text-[14px] font-semibold">{{ dimensionNames[item.dimension] || item.dimension }}</h2>
+          <div class="card-head">
+            <h2 class="card-title">{{ dimensionNames[item.dimension] || item.dimension }}</h2>
             <RiskBadge :level="item.level" />
           </div>
 
@@ -156,9 +185,9 @@ onMounted(load)
       </section>
 
       <section v-if="current.recommendations.length" class="glass card-pad">
-        <h2 class="mb-3 text-[14px] font-semibold">个性化建议</h2>
+        <h2 class="card-title">个性化建议</h2>
         <div class="grid gap-3 md:grid-cols-2">
-          <div v-for="item in current.recommendations" :key="item.id" class="rounded-[18px] border p-4" :style="{ borderColor: 'var(--color-border)' }">
+          <div v-for="item in current.recommendations" :key="item.id" class="tile">
             <div class="flex items-center justify-between">
               <span class="text-[13px] font-medium">{{ item.title }}</span>
               <span class="chip">{{ item.category }}</span>
@@ -174,22 +203,40 @@ onMounted(load)
       </section>
 
       <section class="glass card-pad">
-        <h2 class="mb-3 text-[14px] font-semibold">历史评估</h2>
+        <div class="card-head">
+          <h2 class="card-title">历史评估</h2>
+          <div class="flex items-center gap-2">
+            <span class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">{{ history.length }} / {{ historyTotal }}</span>
+            <button v-if="current && history[0] && current.id !== history[0].id" class="btn btn-ghost !px-3 !py-1 text-[11px]" @click="backToLatest">
+              回到最新
+            </button>
+          </div>
+        </div>
         <ul class="flex flex-col gap-2">
           <li
             v-for="item in history"
             :key="item.id"
-            class="flex cursor-pointer items-center justify-between rounded-[14px] border px-3 py-2"
-            :style="{ borderColor: 'var(--color-border)' }"
+            class="tile flex cursor-pointer items-center justify-between gap-2"
             @click="openHistory(item.id)"
           >
-            <span class="text-[12px]">{{ new Date(item.created_at).toLocaleString('zh-CN') }}</span>
-            <span class="flex items-center gap-2">
+            <span class="flex min-w-0 items-center gap-2">
+              <span class="text-[12px]">{{ new Date(item.created_at).toLocaleString('zh-CN') }}</span>
+              <span v-if="current?.id === item.id" class="chip shrink-0">当前查看</span>
+            </span>
+            <span class="flex shrink-0 items-center gap-2">
               <RiskBadge :level="item.overall_level" />
               <span class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">档案 v{{ item.profile_version }}</span>
             </span>
           </li>
         </ul>
+        <button
+          v-if="history.length < historyTotal"
+          class="btn btn-ghost mt-3 self-start !px-3 !py-1 text-[11px]"
+          :disabled="historyLoading"
+          @click="loadMoreHistory"
+        >
+          {{ historyLoading ? '读取中' : `加载更多（还有 ${historyTotal - history.length} 条）` }}
+        </button>
       </section>
     </template>
 

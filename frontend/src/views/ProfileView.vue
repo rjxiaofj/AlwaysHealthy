@@ -1,29 +1,65 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 
-import { consentApi, profileApi, reportApi } from '@/api'
+import { consentApi, profileApi, reportApi, wearableApi } from '@/api'
 import { apiUrl, tokens } from '@/api/client'
-import type { ConsentRecord, EmergencyEvent, ExtractedDocument, FileItem, Profile, ReportSummary } from '@/api/types'
+import type {
+  ConsentRecord,
+  EmergencyEvent,
+  ExtractedDocument,
+  FileItem,
+  Profile,
+  ReportSummary,
+  WearableStatus,
+} from '@/api/types'
 import AvatarUploader from '@/components/AvatarUploader.vue'
 import { useToastStore } from '@/stores/toast'
 import { downloadBlob } from '@/utils/download'
 import { ageSource, buildProfilePatch, formFromProfile } from '@/views/profileLogic'
 
 const toast = useToastStore()
+const route = useRoute()
+const router = useRouter()
 const profile = ref<Profile | null>(null)
 const reports = ref<ReportSummary[]>([])
 const files = ref<FileItem[]>([])
 const consents = ref<ConsentRecord[]>([])
 const emergencies = ref<EmergencyEvent[]>([])
+const wearable = ref<WearableStatus | null>(null)
+const wearableBusy = ref('')
 const busy = ref(false)
 const uploading = ref(false)
 const downloading = ref('')
+const deletingFile = ref('')
+const reparsingFile = ref('')
+const deletingHistory = ref('')
 const extracted = ref<ExtractedDocument | null>(null)
 const extracting = ref('')
 const selectedCodes = ref<string[]>([])
 const selectedProfileKeys = ref<string[]>([])
 const applying = ref(false)
 const ageInfo = computed(() => (profile.value ? ageSource(profile.value) : { text: '', hint: '' }))
+
+const wearableLabels: Record<string, string> = {
+  connected: '已绑定',
+  unbound: '未绑定',
+  reauth_required: '需重新授权',
+  error: '同步异常',
+}
+
+const wearableLabel = computed(() => {
+  if (!wearable.value) return '读取失败'
+  if (!wearable.value.configured) return '未配置'
+  return wearableLabels[wearable.value.status] || wearable.value.status
+})
+
+const wearableTone = computed(() => {
+  if (!wearable.value?.configured) return 'chip-muted'
+  if (wearable.value.bound) return 'chip-active'
+  if (wearable.value.status === 'reauth_required' || wearable.value.status === 'error') return 'chip-muted'
+  return 'chip-muted'
+})
 
 const consentOptions = [
   { type: 'health_data', label: '健康数据处理', desc: '保存并使用健康档案与指标记录生成评估' },
@@ -57,19 +93,22 @@ const conditions = [
 
 async function load() {
   try {
-    const [data, reportList, fileList, consentList, emergencyList] = await Promise.all([
+    const [data, reportList, fileList, consentList, emergencyList, wearableStatus] = await Promise.all([
       profileApi.get(),
       reportApi.list(),
       profileApi.files(),
       consentApi.list(),
       // 急救事件是附加信息，读不到不该把整个档案页拖成空白
       profileApi.emergencyEvents().catch(() => []),
+      // 华为状态读失败只影响这张卡，不挡其它内容
+      wearableApi.status().catch(() => null),
     ])
     profile.value = data
     reports.value = reportList
     files.value = fileList
     consents.value = consentList
     emergencies.value = emergencyList
+    wearable.value = wearableStatus
     form.value = formFromProfile(data)
   } catch (error) {
     // 不接住的话首屏只剩几个空状态，看着像「我什么都没填」，其实是没读出来
@@ -212,6 +251,56 @@ async function downloadFile(item: FileItem) {
   }
 }
 
+async function removeFile(item: FileItem) {
+  if (!window.confirm(`删除「${item.original_filename}」？已写入指标表的数值不会一起删除。`)) return
+  deletingFile.value = item.id
+  try {
+    await profileApi.deleteFile(item.id)
+    toast.success('资料已删除')
+    files.value = await profileApi.files()
+    if (extracted.value?.id === item.id) extracted.value = null
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : '删除失败')
+  } finally {
+    deletingFile.value = ''
+  }
+}
+
+async function reparseFile(item: FileItem) {
+  if (!window.confirm('重新识别会覆盖这份资料的识别结果，已写入的指标不会改变。继续？')) return
+  reparsingFile.value = item.id
+  try {
+    const result = await profileApi.reparseFile(item.id)
+    const hint =
+      result.parse_status === 'parsed'
+        ? '重新识别完成'
+        : result.parse_status === 'unsupported'
+          ? '重新识别后仍没有可读取的文字'
+          : '重新识别失败'
+    toast.success(hint)
+    files.value = await profileApi.files()
+    if (extracted.value?.id === item.id) extracted.value = null
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : '重新识别失败')
+  } finally {
+    reparsingFile.value = ''
+  }
+}
+
+async function removeHistory(item: { id: string; condition_code: string }) {
+  if (!window.confirm('删除这条既往史记录？')) return
+  deletingHistory.value = item.id
+  try {
+    await profileApi.deleteHistory(item.id)
+    toast.success('记录已删除')
+    await load()
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : '删除失败')
+  } finally {
+    deletingHistory.value = ''
+  }
+}
+
 async function setConsent(type: string, granted: boolean) {
   try {
     await consentApi.set(type, granted)
@@ -227,20 +316,91 @@ function consentStatus(type: string) {
   return latest ? latest.consent_status : 'none'
 }
 
-function showHuaweiStatus() {
-  toast.push('华为运动健康尚未接入，当前不会绑定设备或读取华为数据')
+function consentStatusText(status: string) {
+  if (status === 'granted') return '已授权'
+  if (status === 'revoked') return '已撤回'
+  return status
 }
 
-onMounted(load)
+function wearableTime(value: string | null) {
+  return value ? new Date(value).toLocaleString('zh-CN') : '尚未同步'
+}
+
+async function connectWearable() {
+  if (!wearable.value?.configured) {
+    toast.error('当前部署未配置华为凭据，请先在部署环境填写 HUAWEI_CLIENT_ID 与 HUAWEI_CLIENT_SECRET')
+    return
+  }
+  wearableBusy.value = 'authorize'
+  try {
+    const data = await wearableApi.authorize()
+    // 授权在华为自己的页面完成，回跳由后端回调接收
+    window.location.assign(data.url)
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : '发起授权失败')
+  } finally {
+    wearableBusy.value = ''
+  }
+}
+
+async function refreshWearable() {
+  wearable.value = await wearableApi.status().catch(() => null)
+}
+
+async function syncWearable() {
+  wearableBusy.value = 'sync'
+  try {
+    const result = await wearableApi.sync()
+    toast.success(`步数同步完成：新增 ${result.written} 天，更新 ${result.updated} 天`)
+    await refreshWearable()
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : '同步失败')
+    await refreshWearable()
+  } finally {
+    wearableBusy.value = ''
+  }
+}
+
+async function unbindWearable() {
+  if (!window.confirm('解除绑定后不再读取华为步数，已同步的记录保留。继续？')) return
+  wearableBusy.value = 'unbind'
+  try {
+    await wearableApi.unbind()
+    toast.success('已解除华为手表绑定')
+    await refreshWearable()
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : '解绑失败')
+  } finally {
+    wearableBusy.value = ''
+  }
+}
+
+async function applyWearableCallback() {
+  const result = route.query.wearable
+  if (typeof result !== 'string') return
+  if (result === 'connected') {
+    toast.success('华为手表已绑定，可以同步步数了')
+  } else if (result === 'error') {
+    const message = typeof route.query.message === 'string' ? route.query.message : '华为绑定失败'
+    toast.error(message)
+  }
+  // 回调参数只用来提示一次，留在地址栏会让刷新重复弹
+  await router.replace({ path: '/profile' })
+}
+
+onMounted(async () => {
+  await load()
+  await applyWearableCallback()
+})
 </script>
 
 <template>
   <div class="flex flex-col gap-4">
     <section class="glass card-pad">
-      <div class="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 class="text-[20px] font-semibold">个人中心</h1>
-          <p class="mt-1 text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
+      <div class="page-head">
+        <div class="min-w-0">
+          <h1 class="page-title">个人中心</h1>
+          <p class="page-subtitle">
             档案版本 v{{ profile?.profile_version ?? '-' }}，任何字段修改都会递增版本，历史评估保留当时的快照
           </p>
         </div>
@@ -252,31 +412,79 @@ onMounted(load)
     </section>
 
     <div class="grid items-stretch gap-4 xl:grid-cols-2">
-      <section class="glass card-pad flex flex-col">
-        <h2 class="mb-3 text-[14px] font-semibold">我的头像</h2>
+      <section class="glass card-pad">
+        <div class="card-head">
+          <h2 class="card-title">我的头像</h2>
+        </div>
         <div class="flex-1">
           <AvatarUploader />
         </div>
       </section>
 
       <section class="glass card-pad flex flex-col">
-        <div class="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h2 class="text-[14px] font-semibold">华为手表</h2>
-            <p class="mt-1 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">华为运动健康数据接入</p>
-          </div>
-          <span class="chip level-unknown">尚未接入</span>
+        <div class="card-head">
+          <h2 class="card-title">华为手表</h2>
+          <span class="chip" :class="wearableTone">{{ wearableLabel }}</span>
         </div>
-        <p class="mt-4 text-[12px] leading-relaxed" :style="{ color: 'var(--color-text-secondary)' }">
-          这里预留绑定入口。当前不会连接华为账号、读取手表数据或生成设备指标。
+        <template v-if="wearable">
+          <p class="text-[12px] leading-relaxed" :style="{ color: 'var(--color-text-secondary)' }">
+            通过华为 Health Kit 读取你授权的基础步数。心率、睡眠属于高阶数据，需要企业资质，当前不读取也不展示。
+          </p>
+          <p v-if="!wearable.configured" class="mt-2 text-[11px] leading-relaxed" :style="{ color: 'var(--color-text-tertiary)' }">
+            当前部署未配置华为凭据。在 deployment/.env 填写 HUAWEI_CLIENT_ID、HUAWEI_CLIENT_SECRET 和回调地址后重建后端，这里才会出现绑定入口。
+          </p>
+          <p v-else-if="wearable.bound" class="mt-2 text-[11px] leading-relaxed" :style="{ color: 'var(--color-text-tertiary)' }">
+            最近同步 {{ wearableTime(wearable.last_sync_at) }} · 授权到期
+            {{ wearableTime(wearable.access_expires_at) }}
+          </p>
+          <p v-else class="mt-2 text-[11px] leading-relaxed" :style="{ color: 'var(--color-text-tertiary)' }">
+            尚未绑定。点绑定后会跳到华为账号授权页，授权完成回到这里同步步数。
+          </p>
+          <p v-if="wearable.last_error" class="mt-2 text-[11px]" :style="{ color: 'var(--color-danger)' }">
+            {{ wearable.last_error }}
+          </p>
+          <p class="mt-2 text-[11px] leading-relaxed" :style="{ color: 'var(--color-text-tertiary)' }">
+            设备读数先记为待核验，只进趋势图，不进入评估快照。
+          </p>
+          <div class="mt-auto flex flex-wrap gap-2 pt-3">
+            <button
+              v-if="wearable.configured && !wearable.bound"
+              class="btn btn-primary"
+              type="button"
+              :disabled="wearableBusy === 'authorize'"
+              @click="connectWearable"
+            >
+              {{ wearableBusy === 'authorize' ? '正在跳转' : '绑定华为手表' }}
+            </button>
+            <button
+              v-if="wearable.bound && wearable.configured"
+              class="btn btn-primary"
+              type="button"
+              :disabled="wearableBusy === 'sync'"
+              @click="syncWearable"
+            >
+              {{ wearableBusy === 'sync' ? '同步中' : '同步步数' }}
+            </button>
+            <button
+              v-if="wearable.bound"
+              class="btn btn-ghost"
+              type="button"
+              :disabled="wearableBusy === 'unbind'"
+              @click="unbindWearable"
+            >
+              {{ wearableBusy === 'unbind' ? '解绑中' : '解除绑定' }}
+            </button>
+          </div>
+        </template>
+        <p v-else class="text-[12px]" :style="{ color: 'var(--color-text-tertiary)' }">
+          读取华为绑定状态失败，可刷新页面重试。
         </p>
-        <button class="btn btn-ghost mt-4 self-start" type="button" @click="showHuaweiStatus">绑定华为手表</button>
       </section>
     </div>
 
-    <div class="grid items-start gap-4 xl:grid-cols-2">
-      <section class="glass card-pad">
-        <h2 class="mb-3 text-[14px] font-semibold">基础信息</h2>
+    <div class="grid gap-4 xl:grid-cols-2">
+      <section class="glass card-pad xl:row-span-2">
+        <h2 class="card-title">基础信息</h2>
         <div class="grid gap-3 sm:grid-cols-2">
           <div>
             <label class="label" for="birth">出生日期</label>
@@ -311,7 +519,7 @@ onMounted(load)
           </div>
         </div>
 
-        <h2 class="mb-3 mt-5 text-[14px] font-semibold">生活方式</h2>
+        <h2 class="card-title mt-5">生活方式</h2>
         <div class="grid gap-3 sm:grid-cols-2">
           <div>
             <label class="label" for="sleep">平均睡眠时长 h</label>
@@ -348,9 +556,8 @@ onMounted(load)
         <button class="btn btn-primary mt-4 self-start" :disabled="busy" @click="save">{{ busy ? '保存中' : '保存档案' }}</button>
       </section>
 
-      <div class="flex flex-col gap-4">
-        <section class="glass card-pad">
-          <h2 class="mb-3 text-[14px] font-semibold">既往史与家族史</h2>
+      <section class="glass card-pad">
+        <h2 class="card-title">既往史与家族史</h2>
           <div class="grid gap-2 sm:grid-cols-[110px_1fr]">
             <select v-model="history.history_type" class="field">
               <option value="personal">本人</option>
@@ -364,35 +571,46 @@ onMounted(load)
           <button class="btn btn-ghost mt-2" @click="addHistory">添加记录</button>
 
           <ul class="mt-3 flex flex-col gap-1">
-            <li v-for="item in profile?.medical_histories || []" :key="item.id" class="text-[12px]">
-              {{ item.history_type === 'family' ? '家族' : '本人' }} ·
-              {{ conditions.find((c) => c.code === item.condition_code)?.label || item.condition_code }}
-              <span v-if="item.description" :style="{ color: 'var(--color-text-tertiary)' }"> · {{ item.description }}</span>
+            <li v-for="item in profile?.medical_histories || []" :key="item.id" class="flex items-center justify-between gap-2 text-[12px]">
+              <span>
+                {{ item.history_type === 'family' ? '家族' : '本人' }} ·
+                {{ conditions.find((c) => c.code === item.condition_code)?.label || item.condition_code }}
+                <span v-if="item.description" :style="{ color: 'var(--color-text-tertiary)' }"> · {{ item.description }}</span>
+              </span>
+              <button
+                class="btn btn-ghost !px-2 !py-1 text-[11px]"
+                :disabled="deletingHistory === item.id"
+                @click="removeHistory(item)"
+              >
+                {{ deletingHistory === item.id ? '删除中' : '删除' }}
+              </button>
             </li>
           </ul>
         </section>
 
         <section class="glass card-pad">
-          <div class="flex items-center justify-between">
-            <h2 class="text-[14px] font-semibold">历史报告</h2>
+          <div class="card-head">
+            <h2 class="card-title">历史报告</h2>
             <span class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">共 {{ reports.length }} 份</span>
           </div>
           <ul class="mt-2 flex flex-col gap-1">
             <li v-for="item in reports" :key="item.id">
-              <RouterLink :to="`/reports/${item.id}`" class="flex items-center justify-between text-[12px]">
-                <span>{{ item.title }}</span>
-                <span :style="{ color: 'var(--color-text-tertiary)' }">{{ new Date(item.created_at).toLocaleDateString('zh-CN') }}</span>
+              <RouterLink :to="`/reports/${item.id}`" class="flex items-center justify-between gap-2 text-[12px]">
+                <span class="flex min-w-0 items-center gap-2">
+                  <span class="chip shrink-0">{{ item.report_type === 'tracking' ? '周期报告' : '评估报告' }}</span>
+                  <span class="truncate">{{ item.title }}</span>
+                </span>
+                <span class="shrink-0" :style="{ color: 'var(--color-text-tertiary)' }">{{ new Date(item.created_at).toLocaleDateString('zh-CN') }}</span>
               </RouterLink>
             </li>
           </ul>
           <p v-if="!reports.length" class="mt-2 text-[12px]" :style="{ color: 'var(--color-text-tertiary)' }">暂无报告</p>
         </section>
-      </div>
     </div>
 
-    <div class="grid items-start gap-4 xl:grid-cols-2">
-      <section class="glass card-pad">
-        <h2 class="mb-2 text-[14px] font-semibold">体检资料</h2>
+    <div class="grid items-stretch gap-4 xl:grid-cols-2">
+      <section class="glass card-pad flex flex-col">
+        <h2 class="card-title">体检资料</h2>
         <input
           class="field"
           type="file"
@@ -418,15 +636,28 @@ onMounted(load)
                 >
                   {{ extracted?.id === item.id ? '收起' : extracting === item.id ? '读取中' : '识别结果' }}
                 </button>
+                <button
+                  class="btn btn-ghost !px-2 !py-1 text-[11px]"
+                  :disabled="reparsingFile === item.id"
+                  @click="reparseFile(item)"
+                >
+                  {{ reparsingFile === item.id ? '识别中' : '重新识别' }}
+                </button>
                 <button class="btn btn-ghost !px-2 !py-1 text-[11px]" :disabled="downloading === item.id" @click="downloadFile(item)">
                   {{ downloading === item.id ? '下载中' : '下载' }}
+                </button>
+                <button
+                  class="btn btn-ghost !px-2 !py-1 text-[11px]"
+                  :disabled="deletingFile === item.id"
+                  @click="removeFile(item)"
+                >
+                  {{ deletingFile === item.id ? '删除中' : '删除' }}
                 </button>
               </span>
             </div>
             <div
               v-if="extracted?.id === item.id"
-              class="rounded-[14px] border px-3 py-2"
-              :style="{ borderColor: 'var(--color-border)' }"
+              class="tile"
             >
               <p
                 v-if="!extracted.fields.length && !extracted.profile_fields?.length"
@@ -490,19 +721,18 @@ onMounted(load)
         </ul>
       </section>
 
-      <section class="glass card-pad">
-        <h2 class="mb-2 text-[14px] font-semibold">隐私与授权</h2>
+      <section class="glass card-pad flex flex-col">
+        <h2 class="card-title">隐私与授权</h2>
         <ul class="flex flex-col gap-2">
           <li
             v-for="item in consentOptions"
             :key="item.type"
-            class="flex items-start justify-between gap-3 rounded-[14px] border px-3 py-2"
-            :style="{ borderColor: 'var(--color-border)' }"
+            class="tile flex items-start justify-between gap-3"
           >
             <div class="min-w-0">
               <p class="text-[12px] font-medium">
                 {{ item.label }}
-                <span class="chip ml-1" :class="consentStatus(item.type) === 'granted' ? 'level-low' : 'level-unknown'">
+                <span class="chip ml-1" :class="consentStatus(item.type) === 'granted' ? 'chip-active' : 'chip-muted'">
                   {{ consentStatus(item.type) === 'granted' ? '已授权' : consentStatus(item.type) === 'revoked' ? '已撤回' : '未授权' }}
                 </span>
               </p>
@@ -519,24 +749,40 @@ onMounted(load)
         <p class="mt-2 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
           授权与撤回都会留记录，撤回不影响历史报告的查阅
         </p>
+        <details v-if="consents.length" class="mt-2">
+          <summary class="cursor-pointer text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
+            授权记录 {{ consents.length }} 条
+          </summary>
+          <ul class="mt-2 flex flex-col gap-1">
+            <li v-for="item in consents" :key="item.id" class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+              {{ item.label || item.consent_type }} · {{ consentStatusText(item.consent_status) }} ·
+              {{ new Date(item.consented_at).toLocaleString('zh-CN') }}
+              <span v-if="item.revoked_at"> · 撤回于 {{ new Date(item.revoked_at).toLocaleString('zh-CN') }}</span>
+              · 政策 {{ item.policy_version }}
+            </li>
+          </ul>
+        </details>
       </section>
     </div>
 
     <section v-if="emergencies.length" class="glass card-pad">
-      <div class="flex items-center justify-between">
-        <h2 class="text-[14px] font-semibold">紧急提示记录</h2>
+      <div class="card-head">
+        <h2 class="card-title">紧急提示记录</h2>
         <span class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">共 {{ emergencies.length }} 次</span>
       </div>
       <ul class="mt-2 flex flex-col gap-2">
         <li
           v-for="item in emergencies"
           :key="item.id"
-          class="rounded-[14px] border px-3 py-2"
-          :style="{ borderColor: 'var(--color-border)' }"
+          class="tile"
         >
           <p class="text-[12px]">{{ item.trigger_reason || '触发了紧急提示' }}</p>
+          <p v-if="item.matched_rules.length" class="mt-1 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+            命中规则：{{ item.matched_rules.map((rule) => rule.label || rule.rule_id || '未命名规则').join('、') }}
+          </p>
           <p class="mt-1 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-            {{ new Date(item.triggered_at).toLocaleString('zh-CN') }} · {{ item.urgency }} · 当时已提示优先就医
+            {{ new Date(item.triggered_at).toLocaleString('zh-CN') }} · {{ item.urgency }} ·
+            {{ item.response_status === 'delivered' ? '当时已提示优先就医' : `响应状态 ${item.response_status}` }}
           </p>
         </li>
       </ul>
@@ -545,9 +791,5 @@ onMounted(load)
       </p>
     </section>
 
-    <section class="glass card-pad text-[11px] leading-relaxed" :style="{ color: 'var(--color-text-tertiary)' }">
-      <p>数据用途：仅用于本平台的健康评估与管理，评估结果不构成诊断、处方或治疗建议。</p>
-      <p>外部模型只接收当前任务所需的健康描述，不发送账号、令牌与完整报告原件。模型不可用时改用本地规则文案，评估结论不依赖模型是否可用。</p>
-    </section>
   </div>
 </template>

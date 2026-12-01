@@ -32,6 +32,7 @@ const DOCUMENT_TYPES = [
 
 const items = ref<KnowledgeSource[]>([])
 const chunks = ref(0)
+const total = ref(0)
 const keyword = ref('')
 const statusFilter = ref('')
 const selected = ref<KnowledgeSource | null>(null)
@@ -41,6 +42,8 @@ const saving = ref(false)
 const busyId = ref('')
 const failed = ref(false)
 const creating = ref(false)
+const importing = ref(false)
+const fileInput = ref<HTMLInputElement | null>(null)
 
 const blankForm = () => ({
   source_id: '',
@@ -61,6 +64,10 @@ const form = ref(blankForm())
 
 const activeCount = computed(() => items.value.filter((item) => item.effective_status === 'active').length)
 const archivedCount = computed(() => items.value.filter((item) => item.effective_status === 'archived').length)
+const originalUrl = computed(() => {
+  const value = form.value.original_url.trim()
+  return /^https?:\/\//.test(value) ? value : ''
+})
 
 function msg(reason: unknown): string {
   return reason instanceof Error ? reason.message : '操作失败'
@@ -80,6 +87,7 @@ async function load() {
     })
     items.value = data.items
     chunks.value = data.chunks
+    total.value = data.total
   } catch (error) {
     failed.value = true
     toast.error(msg(error))
@@ -123,6 +131,28 @@ function startCreate() {
   detail.value = null
   creating.value = true
   form.value = blankForm()
+}
+
+function pickImport() {
+  fileInput.value?.click()
+}
+
+async function importMarkdown(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  if (!file) return
+  importing.value = true
+  try {
+    const created = await adminApi.importKnowledge(file)
+    toast.success(`已导入 ${created.source_id}`)
+    await load()
+    await openItem(created)
+  } catch (error) {
+    toast.error(msg(error))
+  } finally {
+    importing.value = false
+    input.value = ''
+  }
 }
 
 function cancelEdit() {
@@ -254,7 +284,7 @@ onMounted(load)
 
 <template>
   <div class="grid min-w-0 gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)]">
-    <section class="glass flex min-w-0 flex-col p-4">
+    <section class="glass card-pad-sm flex min-w-0 flex-col">
       <div class="flex flex-wrap items-center gap-2">
         <input v-model="keyword" class="field w-[150px]" placeholder="编号或标题" @keyup.enter="load" />
         <select v-model="statusFilter" class="field w-[104px]" @change="load">
@@ -263,11 +293,21 @@ onMounted(load)
           <option value="archived">已停用</option>
         </select>
         <button class="btn btn-ghost" type="button" :disabled="loading" @click="load">刷新</button>
+        <button class="btn btn-ghost" type="button" :disabled="importing" @click="pickImport">
+          {{ importing ? '导入中' : '导入 Markdown' }}
+        </button>
+        <input
+          ref="fileInput"
+          class="hidden"
+          type="file"
+          accept=".md,.markdown"
+          @change="importMarkdown"
+        />
         <button class="btn btn-primary ml-auto" type="button" @click="startCreate">新建资料</button>
       </div>
 
       <div class="mt-3 flex flex-wrap items-center gap-2 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-        <span>共 {{ items.length }} 份</span>
+        <span>共 {{ total }} 份</span>
         <span>启用 {{ activeCount }}</span>
         <span>停用 {{ archivedCount }}</span>
         <span>索引切片 {{ chunks }}</span>
@@ -289,16 +329,13 @@ onMounted(load)
           v-for="item in items"
           :key="item.source_id"
           type="button"
-          class="flex w-full flex-col gap-1 rounded-[14px] px-3 py-2 text-left transition-colors"
-          :style="{
-            background: selected?.source_id === item.source_id ? 'rgba(23,25,29,0.06)' : 'transparent',
-            border: `1px solid ${selected?.source_id === item.source_id ? 'var(--color-border)' : 'transparent'}`,
-          }"
+          class="list-item flex w-full flex-col gap-1 rounded-[14px] border px-3 py-2 text-left transition-colors"
+          :class="{ 'is-selected': selected?.source_id === item.source_id }"
           @click="openItem(item)"
         >
           <div class="flex flex-wrap items-center gap-2">
             <span class="text-[13px] font-medium">{{ item.title }}</span>
-            <span class="chip" :class="item.effective_status === 'active' ? 'level-low' : 'level-unknown'">
+            <span class="chip" :class="item.effective_status === 'active' ? 'chip-active' : 'chip-muted'">
               {{ item.effective_status === 'active' ? '启用' : '停用' }}
             </span>
           </div>
@@ -307,12 +344,14 @@ onMounted(load)
             <span>{{ item.issuing_org }}</span>
             <span>{{ item.version || '未标版本' }}</span>
             <span>{{ dimensionLabels(item.dimensions) }}</span>
+            <span v-if="item.publish_date">发布 {{ item.publish_date }}</span>
+            <span>入库 {{ new Date(item.import_date).toLocaleDateString('zh-CN') }}</span>
           </div>
         </button>
       </div>
     </section>
 
-    <section class="glass min-w-0 p-4">
+    <section class="glass card-pad-sm min-w-0">
       <div v-if="!creating && !selected" class="flex h-full flex-col items-center justify-center gap-2 py-16 text-center">
         <p class="text-[13px]" :style="{ color: 'var(--color-text-secondary)' }">从左侧选一份资料来修改</p>
         <p class="max-w-[320px] text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
@@ -366,8 +405,30 @@ onMounted(load)
           <div>
             <label class="label" for="kb-url">原文链接</label>
             <input id="kb-url" v-model="form.original_url" class="field" placeholder="可留空" />
+            <a
+              v-if="originalUrl"
+              :href="originalUrl"
+              target="_blank"
+              rel="noreferrer"
+              class="mt-1 inline-block text-[11px]"
+              :style="{ color: 'var(--color-info)' }"
+            >打开原文</a>
           </div>
         </div>
+
+        <details v-if="detail?.sections?.length" class="rounded-[14px] border px-3 py-2" :style="{ borderColor: 'var(--color-border)' }">
+          <summary class="cursor-pointer text-[12px] font-medium">
+            章节 {{ detail.sections.length }} 节，可检索 {{ detail.indexable_chunks }} 节
+          </summary>
+          <ul class="mt-2 flex flex-col gap-1">
+            <li v-for="section in detail.sections" :key="section.chapter" class="flex items-center justify-between gap-2 text-[11px]">
+              <span class="truncate">{{ section.chapter || '（没有二级标题的正文）' }}</span>
+              <span class="chip shrink-0" :class="section.indexable ? 'chip-active' : 'chip-muted'">
+                {{ section.indexable ? '入索引' : '跳过' }}
+              </span>
+            </li>
+          </ul>
+        </details>
 
         <div>
           <label class="label">适用维度</label>
@@ -376,8 +437,9 @@ onMounted(load)
               v-for="item in DIMENSIONS"
               :key="item.key"
               type="button"
-              class="chip"
-              :class="form.dimensions.includes(item.key) ? 'level-low' : ''"
+              class="chip chip-btn"
+              :class="{ 'is-selected': form.dimensions.includes(item.key) }"
+              :aria-pressed="form.dimensions.includes(item.key)"
               @click="toggleDimension(item.key)"
             >
               {{ item.label }}

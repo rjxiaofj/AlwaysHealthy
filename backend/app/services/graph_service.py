@@ -268,7 +268,7 @@ class GraphService:
             # 沿用 state 里的旧值会把 data_collector 那句「已记录：年龄 39…」再存一条，
             # 聊天里就出现两条一模一样的消息。没有新 reply 时用这次 interrupt 自带的阶段提示
             text = fresh_reply or payload.get("message") or ""
-            await self._mark_waiting(ctx, values, text)
+            await self._mark_waiting(ctx, values, text, payload)
             return
 
         if reply:
@@ -425,7 +425,13 @@ class GraphService:
         )
         return plan.id, plan.current_version_id
 
-    async def _mark_waiting(self, ctx: RunContext, values: dict[str, Any], reply: str) -> None:
+    async def _mark_waiting(
+        self,
+        ctx: RunContext,
+        values: dict[str, Any],
+        reply: str,
+        payload: dict[str, Any] | None = None,
+    ) -> None:
         async with SessionLocal() as session:
             run = await session.get(WorkflowRun, ctx.run_id)
             # cancelled 是终态：新一轮已经开跑、或客户端已经断连，这条流迟到的收尾
@@ -434,9 +440,14 @@ class GraphService:
                 return
             if run:
                 run.status = "waiting_user"
+                # 把确认卡片本身也存进 meta：刷新页面后前端只能靠它恢复「确认/修改/放弃」，
+                # 只存 stage 与几个 id 时，卡片消失后用户没有任何入口继续这条链路
                 run.meta = {
                     **(run.meta or {}),
                     "stage": values.get("current_stage", ""),
+                    "approval_type": payload.get("approval_type") if payload else None,
+                    "message": payload.get("message", "") if payload else "",
+                    "summary": payload.get("summary", {}) if payload else {},
                     "assessment_id": str(ctx.assessment_id) if ctx.assessment_id else None,
                     "plan_id": str(ctx.plan_id) if ctx.plan_id else None,
                     "plan_version_id": str(ctx.plan_version_id) if ctx.plan_version_id else None,

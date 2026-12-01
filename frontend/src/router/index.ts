@@ -21,6 +21,7 @@ const userRoutes: RouteRecordRaw[] = [
       { path: 'assessment', name: 'assessment', component: () => import('@/views/AssessmentView.vue') },
       { path: 'plans', name: 'plans', component: () => import('@/views/PlansView.vue') },
       { path: 'trends', name: 'trends', component: () => import('@/views/TrendsView.vue') },
+      { path: 'reports', name: 'reports', component: () => import('@/views/ReportsView.vue') },
       { path: 'profile', name: 'profile', component: () => import('@/views/ProfileView.vue') },
       { path: 'reminders', name: 'reminders', component: () => import('@/views/RemindersView.vue') },
       { path: 'reports/:id', name: 'report', component: () => import('@/views/ReportDetailView.vue') },

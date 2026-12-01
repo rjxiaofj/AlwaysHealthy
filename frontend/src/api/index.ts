@@ -14,11 +14,13 @@ import type {
   ChatMessage,
   ConsentRecord,
   Conversation,
+  ConversationDetail,
   EmergencyEvent,
   ExtractedDocument,
   FeedbackRecord,
   FileItem,
   KnowledgeSource,
+  MetricRow,
   PageData,
   Plan,
   PlanSummary,
@@ -35,6 +37,8 @@ import type {
   TrackingSummary,
   Trend,
   UserInfo,
+  WearableStatus,
+  WearableSyncResult,
 } from './types'
 
 export const authApi = {
@@ -99,13 +103,18 @@ export const adminApi = {
     api<RuntimeConfig>('/admin/runtime', { method: 'PATCH', body: payload }),
   agents: () => api<AgentStatus[]>('/admin/agents'),
   workflowStats: () => api<Record<string, number>>('/admin/workflow-stats'),
-  knowledge: () => api<{ chunks: number }>('/admin/knowledge'),
+  knowledge: () => api<{ chunks: number; sources: number; synced_at: string | null }>('/admin/knowledge'),
   knowledgeSources: (filters?: { keyword?: string; effective_status?: string }) =>
     api<AdminKnowledgeList>('/admin/knowledge/sources', { params: filters }),
   knowledgeDetail: (sourceId: string) =>
     api<AdminKnowledgeDetail>(`/admin/knowledge/sources/${encodeURIComponent(sourceId)}`),
   createKnowledge: (payload: KnowledgeSourcePayload) =>
     api<KnowledgeSource>(`/admin/knowledge/sources`, { body: payload }),
+  importKnowledge: (file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    return api<KnowledgeSource>('/admin/knowledge/import', { formData: form })
+  },
   updateKnowledge: (sourceId: string, payload: Partial<KnowledgeSourcePayload>) =>
     api<KnowledgeSource>(`/admin/knowledge/sources/${encodeURIComponent(sourceId)}`, {
       method: 'PATCH',
@@ -137,12 +146,18 @@ export const profileApi = {
   patch: (payload: ProfilePatchBody) => api<Profile>('/profiles/me', { method: 'PATCH', body: payload }),
   addHistory: (payload: { history_type: string; condition_code: string; description?: string }) =>
     api<{ id: string }>('/profiles/me/histories', { body: payload }),
+  deleteHistory: (id: string) =>
+    api<null>(`/profiles/me/histories/${id}`, { method: 'DELETE' }),
   upload: (file: File) => {
     const form = new FormData()
     form.append('file', file)
     return api<{ id: string; parse_status: string }>('/profiles/me/documents', { formData: form })
   },
   files: () => api<FileItem[]>('/profiles/me/documents'),
+  deleteFile: (id: string) =>
+    api<null>(`/profiles/me/documents/${id}`, { method: 'DELETE' }),
+  reparseFile: (id: string) =>
+    api<{ id: string; parse_status: string }>(`/profiles/me/documents/${id}/reparse`, { body: {} }),
   emergencyEvents: () => api<EmergencyEvent[]>('/profiles/me/emergency-events'),
   extracted: (id: string) => api<ExtractedDocument>(`/profiles/me/documents/${id}/extracted`),
   applyExtracted: (id: string, metricCodes: string[], profileKeys: string[]) =>
@@ -154,6 +169,7 @@ export const profileApi = {
 export const chatApi = {
   create: (title?: string) => api<{ id: string; thread_id: string }>('/conversations', { body: { title } }),
   list: () => api<Conversation[]>('/conversations'),
+  detail: (id: string) => api<ConversationDetail>(`/conversations/${id}`),
   messages: (id: string) => api<ChatMessage[]>(`/conversations/${id}/messages`),
 }
 
@@ -202,6 +218,11 @@ export const trackingApi = {
     api<{ id: string }>('/tracking/metrics', {
       body: { metric_code: metricCode, value, measured_at: measuredAt, context },
     }),
+  metrics: (page = 1, pageSize = 20, codes: string[] = [], days = 90) =>
+    api<PageData<MetricRow>>('/tracking/metrics', {
+      params: { page, page_size: pageSize, days, ...(codes.length ? { codes: codes.join(',') } : {}) },
+    }),
+  removeMetric: (id: string) => api<null>(`/tracking/metrics/${id}`, { method: 'DELETE' }),
   feedback: (payload: Record<string, unknown>) => api<{ id: string }>('/tracking/feedback', { body: payload }),
   feedbackList: (days = 30) => api<FeedbackRecord[]>('/tracking/feedback', { params: { days } }),
   summary: (planId?: string) => api<TrackingSummary>('/tracking/summary', { params: { plan_id: planId } }),
@@ -221,6 +242,7 @@ export const reportApi = {
 export const reminderApi = {
   list: () => api<Reminder[]>('/reminders'),
   read: (id: string) => api<null>(`/reminders/${id}/read`, { body: {} }),
+  readAll: () => api<{ updated: number }>('/reminders/read-all', { body: {} }),
 }
 
 export const knowledgeApi = {
@@ -233,4 +255,11 @@ export const consentApi = {
     api<{ id: string; consent_status: string }>('/consents', {
       body: { consent_type: consentType, policy_version: 'v1', granted },
     }),
+}
+
+export const wearableApi = {
+  status: () => api<WearableStatus>('/wearables/huawei'),
+  authorize: () => api<{ url: string }>('/wearables/huawei/authorize'),
+  sync: () => api<WearableSyncResult>('/wearables/huawei/sync', { body: {} }),
+  unbind: () => api<null>('/wearables/huawei', { method: 'DELETE' }),
 }

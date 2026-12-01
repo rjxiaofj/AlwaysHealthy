@@ -1,7 +1,8 @@
 {
   "_comment": "gzip 后的 kB 上限。改这里等于改标准，提交信息里要写清为什么。实测基线见 npm run size -- --report",
+  "_reason_2026_12_01": "新增报告中心、指标明细、资料与病史管理，实测 totalJs 111.7；105 调到 115，其余预算不动",
   "firstLoad": 58,
-  "totalJs": 105,
+  "totalJs": 115,
   "totalCss": 8,
   "singleChunk": 60
 }

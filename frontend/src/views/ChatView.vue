@@ -3,8 +3,11 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 
 import { chatApi } from '@/api'
 import { streamMessage, streamResume } from '@/api/stream'
-import type { ChatMessage, ConfirmationPayload, Conversation } from '@/api/types'
+import type { ChatMessage, ConfirmationPayload, Conversation, PendingRun } from '@/api/types'
+import AppIcon from '@/components/AppIcon.vue'
+import AppLogo from '@/components/AppLogo.vue'
 import EmptyState from '@/components/EmptyState.vue'
+import UserAvatar from '@/components/UserAvatar.vue'
 import { useToastStore } from '@/stores/toast'
 import { isAbortError } from '@/utils/abort'
 import { shouldSubmitOnEnter } from '@/utils/keyboard'
@@ -21,6 +24,8 @@ const confirmation = ref<ConfirmationPayload | null>(null)
 const feedback = ref('')
 const feedbackOpen = ref(false)
 const scroller = ref<HTMLDivElement | null>(null)
+const conversationDrawer = ref(false)
+const conversationsCollapsed = ref(false)
 
 const activeTitle = computed(() => conversations.value.find((item) => item.id === activeId.value)?.title || '新的健康对话')
 const canSend = computed(() => input.value.trim().length > 0 && !sending.value)
@@ -50,8 +55,35 @@ async function loadConversations() {
 async function openConversation(id: string) {
   activeId.value = id
   confirmation.value = null
+  conversationDrawer.value = false
   messages.value = await chatApi.messages(id)
+  // 刷新页面后 SSE 里的确认卡片已经丢了。后端把 interrupt 的 approval_type/message/summary
+  // 落在 waiting_user 运行的 meta 里，这里读回来重新画卡片，用户不用把整段描述再发一遍
+  try {
+    const detail = await chatApi.detail(id)
+    confirmation.value = confirmationFromPending(detail.pending)
+  } catch {
+    // 恢复失败不挡着看历史消息，用户仍可继续发新消息
+  }
   await scrollToBottom()
+}
+
+function confirmationFromPending(pending: PendingRun | null): ConfirmationPayload | null {
+  const meta = pending?.meta || {}
+  const approvalType = meta.approval_type
+  if (pending?.status !== 'waiting_user' || (approvalType !== 'profile' && approvalType !== 'plan')) {
+    return null
+  }
+  const summary = meta.summary
+  return {
+    run_id: pending.run_id,
+    approval_type: approvalType,
+    message: typeof meta.message === 'string' ? meta.message : '',
+    summary: summary && typeof summary === 'object' ? (summary as Record<string, unknown>) : {},
+    assessment_id: typeof meta.assessment_id === 'string' ? meta.assessment_id : null,
+    plan_id: typeof meta.plan_id === 'string' ? meta.plan_id : null,
+    plan_version_id: typeof meta.plan_version_id === 'string' ? meta.plan_version_id : null,
+  }
 }
 
 async function newConversation() {
@@ -59,6 +91,7 @@ async function newConversation() {
   activeId.value = created.id
   messages.value = []
   confirmation.value = null
+  conversationDrawer.value = false
   await loadConversations()
 }
 
@@ -85,6 +118,14 @@ async function refreshMessages() {
   if (!activeId.value) return
   messages.value = await chatApi.messages(activeId.value)
   await loadConversations()
+  if (!confirmation.value) {
+    try {
+      const detail = await chatApi.detail(activeId.value)
+      confirmation.value = confirmationFromPending(detail.pending)
+    } catch {
+      // 读不到 pending 就保持无卡片，不影响消息本身
+    }
+  }
   await scrollToBottom()
 }
 
@@ -115,7 +156,11 @@ async function send() {
     await streamMessage(activeId.value, content, handleEvent, startStream())
   } catch (error) {
     // 主动取消（离开页面、又发了一条）不弹提示，那是用户自己的动作
-    if (!isAbortError(error)) toast.error(error instanceof Error ? error.message : '发送失败')
+    if (!isAbortError(error)) {
+      // 先把这段描述放回输入框再提示：一次网络失败不该让用户重打整段健康信息
+      if (!input.value.trim()) input.value = content
+      toast.error(error instanceof Error ? error.message : '发送失败')
+    }
   } finally {
     sending.value = false
     progress.value = ''
@@ -204,18 +249,24 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="grid h-[calc(100vh-136px)] gap-4 md:grid-cols-[230px_1fr]">
-    <aside class="glass hidden flex-col p-3 md:flex">
+  <div
+    class="grid h-full min-h-0 gap-4"
+    :class="conversationsCollapsed ? 'md:grid-cols-[0px_1fr]' : 'md:grid-cols-[230px_1fr]'"
+  >
+    <aside v-show="!conversationsCollapsed" class="glass card-pad-sm hidden flex-col md:flex">
+      <div class="mb-3 flex items-center justify-between">
+        <span class="text-[12px]" :style="{ color: 'var(--color-text-tertiary)' }">会话列表</span>
+        <button class="btn btn-ghost !px-2" type="button" aria-label="收起会话列表" @click="conversationsCollapsed = true">
+          <AppIcon name="close" :size="15" />
+        </button>
+      </div>
       <button class="btn btn-primary mb-3 w-full" @click="newConversation">新建对话</button>
       <div class="scroll-thin flex-1 overflow-y-auto">
         <button
           v-for="item in conversations"
           :key="item.id"
-          class="mb-1 w-full rounded-[14px] px-3 py-2 text-left text-[12px]"
-          :style="{
-            background: item.id === activeId ? 'rgba(23,25,29,0.06)' : 'transparent',
-            color: item.id === activeId ? 'var(--color-text-primary)' : 'var(--color-text-secondary)',
-          }"
+          class="conversation-item mb-1 w-full rounded-[14px] px-3 py-2 text-left text-[12px]"
+          :class="{ 'is-selected': item.id === activeId }"
           @click="openConversation(item.id)"
         >
           <p class="truncate font-medium">{{ item.title }}</p>
@@ -227,14 +278,27 @@ onBeforeUnmount(() => {
     </aside>
 
     <section class="glass-strong flex min-h-0 flex-col">
-      <header class="flex items-center justify-between border-b px-5 py-3" :style="{ borderColor: 'var(--color-border)' }">
-        <div>
-          <p class="text-[13px] font-medium">{{ activeTitle }}</p>
-          <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-            紧急症状会被优先识别，普通建议不会覆盖紧急提示
-          </p>
+      <header class="flex items-center justify-between gap-3 border-b px-5 py-3" :style="{ borderColor: 'var(--color-border)' }">
+        <div class="flex min-w-0 items-center gap-2">
+          <button
+            v-if="conversationsCollapsed"
+            class="btn btn-ghost hidden !px-2 md:inline-flex"
+            aria-label="展开会话列表"
+            @click="conversationsCollapsed = false"
+          >
+            <AppIcon name="list" />
+          </button>
+          <button class="btn btn-ghost !px-2 md:hidden" aria-label="打开会话列表" @click="conversationDrawer = true">
+            <AppIcon name="menu" />
+          </button>
+          <div class="min-w-0">
+            <p class="truncate text-[13px] font-medium">{{ activeTitle }}</p>
+            <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+              紧急症状会被优先识别，普通建议不会覆盖紧急提示
+            </p>
+          </div>
         </div>
-        <span v-if="progress" class="chip level-unknown">{{ progress }}</span>
+        <span v-if="progress" class="chip chip-muted shrink-0">{{ progress }}</span>
       </header>
 
       <div ref="scroller" class="scroll-thin flex-1 space-y-4 overflow-y-auto px-5 py-5">
@@ -244,7 +308,15 @@ onBeforeUnmount(() => {
           description="例如：我今年 39 岁，男，身高 175，体重 88 公斤，血压 150/95，每周运动 1 天"
         />
 
-        <div v-for="item in messages" :key="item.id" class="flex" :class="item.role === 'user' ? 'justify-end' : 'justify-start'">
+        <div
+          v-for="item in messages"
+          :key="item.id"
+          class="flex items-start gap-2"
+          :class="item.role === 'user' ? 'justify-end' : 'justify-start'"
+        >
+          <div v-if="item.role !== 'user'" class="mt-0.5 shrink-0">
+            <AppLogo :size="28" />
+          </div>
           <div
             class="max-w-[76%] whitespace-pre-wrap rounded-[18px] px-4 py-3 text-[13px] leading-relaxed"
             :style="
@@ -261,15 +333,27 @@ onBeforeUnmount(() => {
               依据：{{ sourcesOf(item).join('、') }}
             </div>
           </div>
-        </div>
-
-        <div v-if="streamingText" class="flex justify-start">
-          <div class="max-w-[76%] whitespace-pre-wrap rounded-[18px] px-4 py-3 text-[13px] leading-relaxed" :style="{ background: 'var(--color-surface-glass)', border: '1px solid var(--color-border)' }">
-            {{ streamingText }}
+          <div v-if="item.role === 'user'" class="mt-0.5 shrink-0">
+            <UserAvatar :size="28" />
           </div>
         </div>
 
-        <div v-if="confirmation" class="glass-strong p-4">
+        <div v-if="streamingText || (sending && !streamingText)" class="flex items-start justify-start gap-2">
+          <div class="mt-0.5 shrink-0">
+            <AppLogo :size="28" />
+          </div>
+          <div
+            class="max-w-[76%] whitespace-pre-wrap rounded-[18px] border px-4 py-3 text-[13px] leading-relaxed"
+            :style="{ background: 'var(--color-surface-glass)', borderColor: 'var(--color-border)' }"
+          >
+            <span v-if="streamingText">{{ streamingText }}</span>
+            <span v-else class="typing-dots" role="status" aria-label="智能助手正在思考">
+              <span /><span /><span />
+            </span>
+          </div>
+        </div>
+
+        <div v-if="confirmation" class="glass-strong card-pad-sm">
           <p class="text-[13px] font-medium">{{ confirmation.message }}</p>
           <ul class="mt-2 flex flex-col gap-1 text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
             <li v-for="line in summaryLines()" :key="line">{{ line }}</li>
@@ -310,5 +394,79 @@ onBeforeUnmount(() => {
         </div>
       </footer>
     </section>
+
+    <transition name="fade">
+      <div v-if="conversationDrawer" class="fixed inset-0 z-40 md:hidden">
+        <div class="absolute inset-0 bg-black/20" @click="conversationDrawer = false" />
+        <div class="glass-strong card-pad-sm absolute bottom-3 left-3 top-3 flex w-[250px] flex-col">
+          <div class="mb-3 flex items-center justify-between">
+            <span class="text-[13px] font-semibold">会话列表</span>
+            <button class="btn btn-ghost !px-2" aria-label="关闭会话列表" @click="conversationDrawer = false">
+              <AppIcon name="close" />
+            </button>
+          </div>
+          <button class="btn btn-primary mb-3 w-full" @click="newConversation">新建对话</button>
+          <div class="scroll-thin flex-1 overflow-y-auto">
+            <button
+              v-for="item in conversations"
+              :key="item.id"
+              class="conversation-item mb-1 w-full rounded-[14px] px-3 py-2 text-left text-[12px]"
+              :class="{ 'is-selected': item.id === activeId }"
+              @click="openConversation(item.id)"
+            >
+              <p class="truncate font-medium">{{ item.title }}</p>
+              <p class="truncate text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+                {{ item.last_message || '暂无消息' }}
+              </p>
+            </button>
+          </div>
+        </div>
+      </div>
+    </transition>
   </div>
 </template>
+
+<style scoped>
+.typing-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 18px;
+}
+
+.typing-dots span {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--color-text-tertiary);
+  animation: chat-thinking 1.2s infinite ease-in-out;
+}
+
+.typing-dots span:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.typing-dots span:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+@keyframes chat-thinking {
+  0%,
+  80%,
+  100% {
+    opacity: 0.25;
+    transform: translateY(0);
+  }
+  40% {
+    opacity: 1;
+    transform: translateY(-3px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .typing-dots span {
+    animation: none;
+    opacity: 0.6;
+  }
+}
+</style>

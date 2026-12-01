@@ -10,11 +10,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.exceptions import FileRejected, InvalidHealthData, NotFound
+from app.core.logging import get_logger
 from app.db.models import FileAsset, HealthMetricRecord, User
 from app.repositories import chat as chat_repo
 from app.schemas.health import ProfilePatch
 from app.services import document_parser, profile_service
 from app.tools.metrics import METRIC_DEFS, PROFILE_FIELD_DEFS
+
+log = get_logger(__name__)
 
 SOURCE_DOCUMENT = "document"
 
@@ -170,6 +173,50 @@ async def list_files(session: AsyncSession, user_id: UUID) -> list[dict]:
         }
         for row in rows
     ]
+
+
+async def delete_file(session: AsyncSession, user_id: UUID, file_id: UUID) -> None:
+    """删除本人资料：先删库行，再尽力删盘。盘上文件删失败只留日志，不回滚已删的库行。
+
+    已确认写入指标表的值不随资料删除而回滚：那是用户确认过的健康记录，
+    资料只是它的来源凭证，删凭证不等于删记录。
+    """
+    asset = await chat_repo.file_of(session, user_id, file_id)
+    if asset is None:
+        raise NotFound("文件不存在")
+    stored_path = Path(asset.storage_path).resolve()
+    root = (Path(get_settings().storage_dir) / "uploads").resolve()
+    await session.delete(asset)
+    await session.commit()
+    if root in stored_path.parents and stored_path.is_file():
+        try:
+            stored_path.unlink()
+        except OSError as exc:
+            log.warning("file delete failed path=%s err=%s", stored_path, exc)
+
+
+async def reparse_file(session: AsyncSession, user_id: UUID, file_id: UUID) -> FileAsset:
+    """对已保存的资料重新跑一次识别。解析失败或模型恢复可用后，不必重新上传一份重复文件。"""
+    asset = await chat_repo.file_of(session, user_id, file_id)
+    if asset is None:
+        raise NotFound("文件不存在")
+    path = await resolve_download(session, user_id, file_id)
+    suffix = Path(asset.stored_filename).suffix.lower().lstrip(".")
+    outcome = await document_parser.smart_parse(path, suffix, asset.mime_type)
+    asset.parse_status = outcome.status
+    asset.parse_message = outcome.message
+    asset.parsed_payload = {
+        "fields": [
+            {"metric_code": item.metric_code, "value": item.value, "raw": item.raw}
+            for item in outcome.metric_fields
+        ],
+        "profile_fields": [
+            {"field_key": item.field_key, "value": item.value, "raw": item.raw}
+            for item in outcome.profile_fields
+        ],
+    }
+    await session.commit()
+    return asset
 
 
 async def get_extracted(session: AsyncSession, user_id: UUID, file_id: UUID) -> dict:

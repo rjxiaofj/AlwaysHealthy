@@ -67,7 +67,7 @@
 ### 数据看板
 
 - `GET /admin/analytics` 返回可视化数据，后台必须有图表，不能只有一行行数字。
-- 折线：近 7 天每日新增账号、每日登录失败。横轴固定 7 天且连续，缺的那天补 0，否则折线的 x 轴会跳日。
+- 折线：近 7 天每日新增账号。登录失败仍在总计数与安全事件里，但样本少、受扫描器影响，不画 7 日折线。
 - 条形：账号角色分布、账号状态分布、审计动作 Top N、安全事件分级、工作流运行状态。
 - 时间归日按业务时区（`BUSINESS_TZ`）算，不在 SQL 里按天分组——SQLite 与 Postgres 对带时区时间戳的 `date()` 语义不同，同一份 SQL 会切出不同日界。
 - 图表手写 SVG / div，不引图表库；颜色走 CSS 变量，深浅主题自动跟随。
@@ -87,6 +87,7 @@
 ### 模型与 Agent
 
 - 模型参数可在线修改并热生效：`llm_model`、`llm_api_key`、`embedding_backend`。
+- `embedding_backend` 切到 `bge` 前先检查镜像是否装了 `chromadb` 与 `sentence_transformers`；缺依赖返回 409 中文提示，不落盘、不留下半截配置。启动时读到不可用的 `bge` 配置自动回落 `keyword` 并回写，避免容器反复重启。
 - 配置可回显（含 `llm_api_key` 明文），但每次修改写审计、记操作者与时间，不记 key 明文到日志。
 - 展示 Agent 清单（supervisor、emergency_router、data_collector、risk_assessment、intervention、plan、health_tracking、report 等）的加载状态。
 - 展示 `workflow_runs` 运行统计：running / waiting_user / cancelled / failed 各状态的计数。
@@ -121,6 +122,8 @@
 2026-11-07 补齐：管理后台改为独立外壳 `AdminLayout`（`/admin` 不再挂在 `AppLayout` 下，侧边栏只剩管理菜单）、六个路由化面板、`GET /api/v1/admin/analytics` 与数据看板（7 日折线 + 五组分布条形）。详见 `docs/impact/2026-11-07-admin-shell-and-analytics.md`。
 
 2026-11-30 补齐：知识库可在后台维护（清单/详情/新建/修改/停用/删除/重建索引，写操作热生效不重启），删掉每页顶部的说明头卡改为紧凑工具行，闲聊意图（`small_talk`）独立成 `chat` 节点不再被检索空结果挡回。详见 `docs/impact/2026-11-30-admin-knowledge-and-chat.md`。
+
+2026-12-01 强化：知识库状态补「知识源数量」与「最近同步时间」，资料清单补发布日期与入库时间，详情补「每节是否入索引」与原文链接，审计行补操作人与 request_id。详见 `docs/impact/2026-12-01-closure-and-data.md`。
 
 ## 回归范围
 

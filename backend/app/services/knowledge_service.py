@@ -88,7 +88,31 @@ def _directory() -> Path:
 
 
 def _path_of(source_id: str) -> Path:
+    """新建文件用 source_id 命名；历史资料的元数据编号与文件名可能不同。"""
     return _directory() / f"{source_id}.md"
+
+
+def _find_path(source_id: str) -> Path | None:
+    """按台账编号找实际文件。
+
+    仓库里的 knowledge/*.md 是「文件名是标题、source_id 在文件头」的写法，
+    直接拿 source_id 拼路径会让后台打开任何历史资料都报「资料不存在」。
+    这里先试同名文件，再扫描文件头匹配；14 份资料的量级，扫描成本可以忽略。
+    """
+    direct = _path_of(source_id)
+    if direct.is_file():
+        return direct
+    directory = _directory()
+    if not directory.exists():
+        return None
+    for path in sorted(directory.glob("*.md")):
+        try:
+            meta = read_metadata(path)
+        except ValueError:
+            continue
+        if meta.get("source_id") == source_id:
+            return path
+    return None
 
 
 def _reject_breaks(value: str, field: str) -> str:
@@ -197,8 +221,8 @@ def _split_body(raw_body: str) -> list[dict[str, str]]:
 
 
 def detail_of(source_id: str) -> dict[str, Any]:
-    path = _path_of(source_id)
-    if not path.is_file():
+    path = _find_path(source_id)
+    if path is None:
         raise NotFound("资料不存在")
     meta, body = load_document(path)
     return {
@@ -211,7 +235,9 @@ def detail_of(source_id: str) -> dict[str, Any]:
 
 
 async def _sync_one(session: AsyncSession, source_id: str) -> dict[str, Any]:
-    path = _path_of(source_id)
+    path = _find_path(source_id)
+    if path is None:
+        raise NotFound("资料不存在")
     meta = read_metadata(path)
     payload = {
         "title": meta.get("title") or path.stem,
@@ -232,12 +258,83 @@ async def _sync_one(session: AsyncSession, source_id: str) -> dict[str, Any]:
     return knowledge_repo.as_dict(row) if row else {}
 
 
+MAX_IMPORT_BYTES = 2 * 1024 * 1024
+
+
+def _split_front_matter(text: str) -> tuple[dict[str, Any], str]:
+    """导入的 Markdown 可以带 YAML 文件头，也可以只是正文。"""
+    normalized = text.replace("\r\n", "\n")
+    if not normalized.startswith("---"):
+        return {}, normalized
+    match = re.match(r"^---\s*\n(.*?)\n---[ \t]*\n?(.*)$", normalized, re.S)
+    if not match:
+        raise InvalidHealthData("文件头的 --- 没有闭合，无法读取元数据")
+    try:
+        meta = yaml.safe_load(match.group(1)) or {}
+    except yaml.YAMLError as exc:
+        raise InvalidHealthData("文件头的 YAML 解析失败，请检查格式") from exc
+    if not isinstance(meta, dict):
+        raise InvalidHealthData("文件头必须是键值对")
+    return meta, match.group(2)
+
+
+def _derive_source_id(filename: str, meta: dict[str, Any]) -> str:
+    raw = str(meta.get("source_id") or "").strip()
+    if raw:
+        if not SOURCE_ID.match(raw):
+            raise InvalidHealthData("文件头里的 source_id 不合法，只能字母开头、字母数字下划线、3 到 64 位")
+        return raw
+    stem = Path(filename or "import").stem
+    candidate = re.sub(r"[^A-Za-z0-9_]", "_", stem)
+    if not candidate or not candidate[0].isalpha():
+        candidate = f"KB_{candidate}"
+    candidate = candidate[:64]
+    if not SOURCE_ID.match(candidate):
+        candidate = f"KB_IMPORT_{secrets.token_hex(4).upper()}"
+    return candidate
+
+
+async def import_source(session: AsyncSession, filename: str, content: bytes) -> dict[str, Any]:
+    """导入已经切好的 Markdown：有文件头就按文件头，没有就按文件名生成编号。
+
+    只接受 .md/.markdown，超过 2MB 拒绝；不做 OCR、不改写章节，正文原样进入索引。
+    """
+    suffix = Path(filename or "").suffix.lower()
+    if suffix not in (".md", ".markdown"):
+        raise InvalidHealthData("只支持导入 .md 或 .markdown 文件")
+    if len(content) > MAX_IMPORT_BYTES:
+        raise InvalidHealthData("Markdown 文件不能超过 2MB")
+    try:
+        text = content.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise InvalidHealthData("Markdown 文件必须是 UTF-8 编码") from exc
+
+    meta, body = _split_front_matter(text)
+    source_id = _derive_source_id(filename, meta)
+    if not meta.get("title"):
+        heading = re.search(r"^#\s+(.+)$", body, re.M)
+        meta["title"] = heading.group(1).strip() if heading else Path(filename or source_id).stem
+    normalized = _normalize(meta)
+    body = _validate_body(body)
+
+    path = _path_of(source_id)
+    if _find_path(source_id) is not None or await knowledge_repo.source_of(session, source_id) is not None:
+        raise Conflict(f"资料编号 {source_id} 已经存在，请先删除或改文件头里的 source_id")
+
+    _write_atomic(path, _render(source_id, normalized, body))
+    try:
+        return await _sync_one(session, source_id)
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+
+
 async def create_source(session: AsyncSession, payload: dict[str, Any]) -> dict[str, Any]:
     source_id = str(payload.get("source_id") or "").strip()
     if not SOURCE_ID.match(source_id):
         raise InvalidHealthData("资料编号只能由字母、数字、下划线组成，字母开头，3 到 64 位")
     path = _path_of(source_id)
-    if path.exists() or await knowledge_repo.source_of(session, source_id) is not None:
+    if _find_path(source_id) is not None or await knowledge_repo.source_of(session, source_id) is not None:
         raise Conflict("这个资料编号已经存在")
 
     meta = _normalize(payload)
@@ -256,8 +353,8 @@ async def create_source(session: AsyncSession, payload: dict[str, Any]) -> dict[
 
 
 async def update_source(session: AsyncSession, source_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-    path = _path_of(source_id)
-    if not path.is_file():
+    path = _find_path(source_id)
+    if path is None:
         raise NotFound("资料不存在")
     current_meta, current_body = load_document(path)
 
@@ -289,11 +386,11 @@ async def update_source(session: AsyncSession, source_id: str, payload: dict[str
 
 
 async def delete_source(session: AsyncSession, source_id: str) -> None:
-    path = _path_of(source_id)
+    path = _find_path(source_id)
     removed_row = await knowledge_repo.drop(session, source_id)
-    existed = path.is_file()
+    existed = path is not None and path.is_file()
     if not removed_row and not existed:
         raise NotFound("资料不存在")
     # 先删文件再提交：文件删不掉就把台账留着，避免出现「后台显示还在、检索也没有」的半截状态
-    if existed:
+    if existed and path is not None:
         path.unlink()

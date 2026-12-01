@@ -1,9 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
-// 管理看板的 7 日折线：新增账号与登录失败两条线画在同一张图上，
-// x 轴按日期对齐（同一天两条线的点在同一个 x 上）。点数固定很少，
-// 直接算坐标即可，不需要旧的 buildChart 那套平滑曲线。
+// 管理看板的 7 日折线：目前只画新增账号一条线，登录失败只留计数不做趋势。
+// x 轴按日期对齐，点数固定很少，直接算坐标即可。
 const props = defineProps<{
   series: { name: string; color: string; points: { date: string; count: number }[] }[]
 }>()

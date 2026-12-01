@@ -12,6 +12,19 @@
 
 模型配置：文本抽取用 `LLM_*`（DeepSeek）；图片与扫描件另需 `VISION_BASE_URL` / `VISION_API_KEY` / `VISION_MODEL`（OpenAI 兼容的多模态端点，如通义 qwen-vl）。`VISION_*` 留空则图片类只保存不识别；`LLM_*` 留空则文本类回落到正则抽取且不调外部模型。
 
+## 华为手表绑定
+
+个人中心支持绑定华为手表并同步步数。走华为 Health Kit 云侧 OAuth2 授权码模式，只读取用户授权的**基础步数**（scope `https://www.huawei.com/healthkit/step.read`）。心率、睡眠属于高阶数据，个人开发者账号申请不到，当前不请求、不展示、不伪造；读取通道仍保留在 `WearableDataAdapter` 形状里。
+
+1. 在华为开发者联盟创建应用，开通 Health Service Kit，申请「步数」读权限。回调地址填 `HUAWEI_REDIRECT_URI` 的值，必须与部署配置完全一致。
+2. 在 `deployment/.env` 填 `HUAWEI_CLIENT_ID`、`HUAWEI_CLIENT_SECRET`，按需改 `HUAWEI_REDIRECT_URI` 与 `HUAWEI_FRONTEND_REDIRECT`，然后 `docker compose -f deployment/docker-compose.yml up -d --build`。
+3. 用户端 `8085` 进入个人中心，点「绑定华为手表」，在华为页面同意授权，回跳后点「同步步数」。步数按天汇总写入指标表，状态是 `pending`，只进趋势图，不进入评估快照。
+4. 解绑只删除绑定行与加密令牌，已同步的步数记录保留。access/refresh token 用 `JWT_SECRET` 派生的密钥加密存储，不写日志、不进审计、不回前端；没有凭据时页面显示「未配置」，不会出现可点的绑定按钮。
+
+`HUAWEI_WAF_COOKIE` 只在部分网络环境下需要，通常留空。步数同步窗口默认 7 天，由 `HUAWEI_SYNC_DAYS` 控制。
+
+华为开发者联盟通常要求回调地址是已登记且可访问的地址，本机 `127.0.0.1` 往往不能直接登记。真实联调时把 `HUAWEI_REDIRECT_URI` 与 `HUAWEI_FRONTEND_REDIRECT` 改成同一个可访问域名（或内网穿透地址），并保证从华为授权页能访问到后端 8087 的回调路径。
+
 ## 目录
 
 ```
@@ -58,6 +71,10 @@ npm run dev                        # 开发态热更新，Vite 把 /api 与 /hea
 - `CHECKPOINTER`：`memory` 或 `postgres`，后者需要 `DATABASE_URL` 指向 Postgres
 - `LLM_API_KEY`：DeepSeek 兼容接口密钥，留空时降级到规则回答
 - `VISION_API_KEY` / `VISION_BASE_URL` / `VISION_MODEL`：多模态云模型，图片与扫描件识别用；DeepSeek 文本模型读不了图，这条通道独立配置，留空则图片类只保存不识别
+- `HUAWEI_CLIENT_ID` / `HUAWEI_CLIENT_SECRET`：华为 Health Kit 云侧应用凭据，留空则个人中心显示「未配置」，不发起授权也不生成演示数据
+- `HUAWEI_REDIRECT_URI` / `HUAWEI_FRONTEND_REDIRECT`：华为回跳后端与后端回跳用户端的地址，必须与华为开发者联盟登记的回调一致
+- `HUAWEI_SCOPE`：授权范围，默认只申请基础步数 `https://www.huawei.com/healthkit/step.read`；心率、睡眠需企业资质，当前不申请
+- `HUAWEI_WAF_COOKIE` / `HUAWEI_SYNC_DAYS`：部分网络需要的 WAF Cookie 与步数同步窗口，通常分别留空与 7
 - `EMBEDDING_BACKEND`：`keyword` 走本地 TF-IDF，`bge` 走 BGE-M3 加 Chroma
 - `CORS_ORIGINS`：前端两个门户的源，默认放行 `http://localhost:8085`、`http://127.0.0.1:8085`（用户端）与 `http://localhost:8086`、`http://127.0.0.1:8086`（管理员端）
 - `VITE_API_ORIGIN`：前端容器构建时写进产物的后端源，默认 `http://127.0.0.1:8087`
@@ -109,6 +126,8 @@ python -c "import secrets; print(secrets.token_urlsafe(36))"
 ```
 
 compose 会自动读同目录的 `deployment/.env`，不用额外 `--env-file`。`--build` 触发两个镜像的构建：后端 `python:3.13-slim` 镜像（启动先 `alembic upgrade head` 再起 uvicorn，监听容器内 8080），前端 `node:22-alpine` 镜像（`npm ci` 后分别用 `VITE_PORTAL=user`、`VITE_PORTAL=admin` 构建出 `dist` 与 `dist-admin` 两份产物，各由一个 serve 进程托管在 8085 与 8086）。后端容器映射宿主机 **8087**，前端容器映射宿主机 **8085（用户端）和 8086（管理员端）**。首次构建视网络而定，通常 5–10 分钟；慢网下光 Python 依赖（PyMuPDF 等）就可能拖到几十分钟，重建时已装好的层走缓存会快很多。
+
+后端构建默认走清华 PyPI 镜像（`PIP_INDEX_URL`），避免 `pypi.org` 超时。能直连官方源时在 `deployment/.env` 把它改成 `https://pypi.org/simple` 即可，不影响运行期。
 
 检查与访问：
 

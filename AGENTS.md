@@ -30,7 +30,7 @@
 - 不用 WebSocket，实时内容走 SSE，前端 fetch + ReadableStream。
 - 不引入 APScheduler。提醒按用户访问时生成，备份交给宿主机计划任务。
 - 不部署独立 Embedding 服务，BGE-M3 在 Backend 进程内加载且只加载一次。
-- 不接真实可穿戴厂商接口，只保留 `WearableDataAdapter` 接口形状。
+- 可穿戴只接华为 Health Kit 一条通道，其余厂商仍只保留 `WearableDataAdapter` 接口形状。只读取用户授权的基础步数；心率、睡眠等高阶权限需要企业资质，未获审批前不请求、不展示、不伪造。设备读数一律 `quality_status=pending`，不进入评估快照。华为令牌加密存储，不写日志、不进审计、不回前端；没有 `HUAWEI_CLIENT_ID/SECRET` 时接口返回“未配置”，不生成演示绑定或演示数据。
 
 「不引入 APScheduler」「无后台调度」只约束定时任务，说的是提醒按用户访问时生成、备份交给宿主机；它和「后台管理系统」是两件事，不要拿这条裁掉管理页或管理能力。
 

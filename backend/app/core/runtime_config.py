@@ -9,6 +9,7 @@
 retriever 单例重建（关键词 <-> 向量是两套索引，不能混用）。
 """
 
+import importlib.util
 import json
 import threading
 from pathlib import Path
@@ -26,6 +27,21 @@ _lock = threading.Lock()
 _overrides: dict[str, str] = {}
 
 
+def vector_deps_available() -> bool:
+    """bge 通道要同时有 chromadb 与 sentence_transformers 才能起，镜像默认不装。"""
+    return bool(
+        importlib.util.find_spec("chromadb")
+        and importlib.util.find_spec("sentence_transformers")
+    )
+
+
+def _persist(snapshot: dict[str, str]) -> None:
+    try:
+        _RUNTIME_FILE.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8")
+    except OSError as exc:
+        log.warning("runtime_config.json 写不了，当前进程内仍生效: %s", exc)
+
+
 def _load_from_disk() -> dict[str, str]:
     if not _RUNTIME_FILE.exists():
         return {}
@@ -38,10 +54,21 @@ def _load_from_disk() -> dict[str, str]:
 
 
 def load_overrides() -> None:
-    """启动时调用一次，把磁盘上的覆盖值读进内存。"""
+    """启动时调用一次，把磁盘上的覆盖值读进内存。
+
+    镜像里没装向量依赖时，曾经写下的 bge 配置会让服务在启动阶段直接崩。
+    这里把它当作无效配置剔除并回写，保证后端能起来；管理员可以在补齐依赖后重新切换。
+    """
     global _overrides
     with _lock:
-        _overrides = _load_from_disk()
+        loaded = _load_from_disk()
+        if loaded.get("embedding_backend") == "bge" and not vector_deps_available():
+            log.warning("runtime_config 中的 bge 依赖缺失，回落到 keyword")
+            loaded.pop("embedding_backend", None)
+            _overrides = loaded
+            _persist(_overrides)
+            return
+        _overrides = loaded
 
 
 def get(key: str, fallback: str = "") -> str:
@@ -49,13 +76,23 @@ def get(key: str, fallback: str = "") -> str:
         return _overrides.get(key, fallback)
 
 
-def set_and_persist(key: str, value: str) -> None:
+def validate_value(key: str, value: str) -> None:
+    """先校验再落任何一个字段，避免批量提交时前面写进去、后面报错留下半截配置。"""
     if key not in RUNTIME_KEYS:
         raise ValueError(f"不支持的运行时配置项: {key}")
+    if key == "embedding_backend":
+        if value not in ("keyword", "bge"):
+            raise ValueError("检索通道只能是 keyword 或 bge")
+        if value == "bge" and not vector_deps_available():
+            raise ValueError("当前镜像没有安装向量检索依赖，不能切换到 bge；请继续使用 keyword，或先按 README 安装 requirements-vector.txt 后重建镜像")
+
+
+def set_and_persist(key: str, value: str) -> None:
+    validate_value(key, value)
     with _lock:
         _overrides[key] = value
         snapshot = dict(_overrides)
-    _RUNTIME_FILE.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8")
+    _persist(snapshot)
 
 
 def snapshot() -> dict[str, str]:

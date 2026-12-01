@@ -14,12 +14,14 @@ const mocks = vi.hoisted(() => ({
   list: vi.fn(),
   create: vi.fn(),
   messages: vi.fn(),
+  detail: vi.fn(),
   streamMessage: vi.fn(),
   streamResume: vi.fn(),
 }))
 
 vi.mock('@/api', () => ({
-  chatApi: { list: mocks.list, create: mocks.create, messages: mocks.messages },
+  chatApi: { list: mocks.list, create: mocks.create, messages: mocks.messages, detail: mocks.detail },
+  authApi: { avatar: vi.fn(), me: vi.fn(), login: vi.fn(), logout: vi.fn() },
 }))
 
 vi.mock('@/api/stream', () => ({
@@ -56,6 +58,7 @@ beforeEach(() => {
   mocks.list.mockReset().mockResolvedValue([{ id: 'c1', title: '第一次对话', last_message: '', created_at: '' }])
   mocks.create.mockReset().mockResolvedValue({ id: 'c1', title: '新的健康对话', last_message: '', created_at: '' })
   mocks.messages.mockReset().mockResolvedValue([])
+  mocks.detail.mockReset().mockResolvedValue({ id: 'c1', title: '第一次对话', status: 'active', runs: [], pending: null })
   mocks.streamMessage.mockReset()
   mocks.streamResume.mockReset()
   // happy-dom 没有实现元素滚动，组件里会调 scrollTo
@@ -63,6 +66,45 @@ beforeEach(() => {
 })
 
 describe('聊天页渲染', () => {
+  it('会话列表可以收起再展开', async () => {
+    const { wrapper } = await mountChat()
+    const aside = wrapper.find('aside')
+
+    expect(aside.element.style.display).not.toBe('none')
+    await wrapper.find('button[aria-label="收起会话列表"]').trigger('click')
+    await wrapper.vm.$nextTick()
+    expect(aside.element.style.display).toBe('none')
+
+    await wrapper.find('button[aria-label="展开会话列表"]').trigger('click')
+    await wrapper.vm.$nextTick()
+    expect(aside.element.style.display).not.toBe('none')
+  })
+
+  it('助手消息显示 AI 头像，用户消息显示个人头像', async () => {
+    mocks.messages.mockResolvedValue([
+      { id: 'm1', role: 'assistant', content: '你好，我是健康助手', message_type: 'text', meta: {}, created_at: '' },
+      { id: 'm2', role: 'user', content: '我最近睡不好', message_type: 'text', meta: {}, created_at: '' },
+    ])
+    const { wrapper } = await mountChat()
+
+    expect(wrapper.findAll('[data-testid="app-logo"]').length).toBeGreaterThan(0)
+    expect(wrapper.findAll('[data-testid="user-avatar"]').length).toBeGreaterThan(0)
+  })
+
+  it('等待首个 token 时显示思考动画', async () => {
+    const gate = deferred()
+    mocks.streamMessage.mockImplementation(async () => {
+      await gate.promise
+    })
+    const { wrapper } = await mountChat()
+    await sendMessage(wrapper, '我最近睡不好')
+
+    expect(wrapper.find('[role="status"]').exists()).toBe(true)
+    gate.resolve()
+    await flushPromises()
+    expect(wrapper.find('[role="status"]').exists()).toBe(false)
+  })
+
   it('发送后先把用户这句话放上屏，token 到达时逐字追加', async () => {
     const gate = deferred()
     mocks.streamMessage.mockImplementation(async (_id: string, _content: string, onEvent: (event: string, data: Record<string, unknown>) => void) => {
@@ -274,5 +316,43 @@ describe('确认卡片', () => {
     const args = mocks.streamResume.mock.calls[0]
     expect(args[1].decision).toBe('modify')
     expect(args[1].feedback).toBe('身高其实 178')
+  })
+
+  it('刷新后按会话 pending 把确认卡片画回来', async () => {
+    mocks.detail.mockResolvedValue({
+      id: 'c1',
+      title: '第一次对话',
+      status: 'active',
+      runs: [],
+      pending: {
+        run_id: 'r1',
+        status: 'waiting_user',
+        meta: {
+          approval_type: 'profile',
+          message: '请确认以下信息是否正确',
+          summary: { age: 39, sex: 'male', bmi: 28.7 },
+          assessment_id: 'a1',
+          plan_id: null,
+          plan_version_id: null,
+        },
+      },
+    })
+
+    const { wrapper } = await mountChat()
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('请确认以下信息是否正确')
+    expect(wrapper.text()).toContain('信息正确，继续')
+  })
+
+  it('发送失败把用户刚打的描述放回输入框，不让整段重打', async () => {
+    mocks.streamMessage.mockRejectedValue(new Error('网络断了'))
+
+    const { wrapper, pinia } = await mountChat()
+    await sendMessage(wrapper, '我 39 岁，男，血压 150/95')
+
+    const textarea = wrapper.find('footer textarea')
+    expect((textarea.element as HTMLTextAreaElement).value).toBe('我 39 岁，男，血压 150/95')
+    expect(useToastStore(pinia).items.map((item) => item.text)).toContain('网络断了')
   })
 })

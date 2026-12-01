@@ -240,7 +240,7 @@ async function submit() {
               />
               <button
                 class="flex h-[42px] items-center justify-center overflow-hidden rounded-[12px] border disabled:opacity-60"
-                :style="{ borderColor: 'var(--color-border)', background: '#edf7f2' }"
+                :style="{ borderColor: 'var(--color-border)', background: 'var(--color-bg-secondary)' }"
                 type="button"
                 :disabled="captchaBusy"
                 aria-label="刷新图形验证码"

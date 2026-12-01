@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 
 import { assessmentApi, planApi, reportApi, trackingApi } from '@/api'
 import type { Plan, PlanSummary, Task, TrackingSummary } from '@/api/types'
@@ -20,6 +20,7 @@ import {
 
 const toast = useToastStore()
 const router = useRouter()
+const route = useRoute()
 const plans = ref<PlanSummary[]>([])
 const selected = ref<Plan | null>(null)
 const summary = ref<TrackingSummary | null>(null)
@@ -68,11 +69,52 @@ const daysLeft = computed(() => {
 
 const canReassess = computed(() => canReassessPlan(selected.value, daysLeft.value))
 
+const planStatusLabels: Record<string, string> = {
+  draft: '草稿',
+  pending_review: '待确认',
+  active: '执行中',
+  completed: '已完成',
+  cancelled: '已取消',
+  superseded: '已归档',
+}
+
+const versionStatusLabels: Record<string, string> = {
+  draft: '待确认',
+  active: '生效中',
+  superseded: '已归档',
+  rejected: '已作废',
+}
+
+const adjustmentStatusLabels: Record<string, string> = {
+  pending: '待处理',
+  approved: '已确认',
+  rejected: '已放弃',
+}
+
+function planStatusText(status: string) {
+  return planStatusLabels[status] || status
+}
+
+function versionStatusText(status: string) {
+  return versionStatusLabels[status] || status
+}
+
+function adjustmentStatusText(status: string) {
+  return adjustmentStatusLabels[status] || status
+}
+
+function versionGoal(content: Record<string, unknown>) {
+  const goal = content?.goal
+  return typeof goal === 'string' ? goal : ''
+}
+
 async function load(preferId?: string) {
   loading.value = true
   try {
     plans.value = await planApi.list()
-    const target = preferId || selected.value?.id || plans.value[0]?.id
+    // 从提醒中心带 plan 查询参数进来时选中那条计划；不属于当前账号或已删除就退回默认选中
+    const wanted = preferId || (typeof route.query.plan === 'string' ? route.query.plan : '')
+    const target = plans.value.some((item) => item.id === wanted) ? wanted : selected.value?.id || plans.value[0]?.id
     selected.value = target ? await planApi.detail(target) : null
     shiftStart.value = selected.value?.start_date || ''
     shiftReason.value = ''
@@ -315,10 +357,10 @@ onMounted(() => load())
 <template>
   <div class="flex flex-col gap-4">
     <section class="glass card-pad">
-      <div class="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 class="text-[20px] font-semibold">健康管理</h1>
-          <p class="mt-1 text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
+      <div class="page-head">
+        <div class="min-w-0">
+          <h1 class="page-title">健康管理</h1>
+          <p class="page-subtitle">
             计划周期 7 到 30 天，未确认的版本不会生效，旧版本保留
           </p>
         </div>
@@ -329,8 +371,9 @@ onMounted(() => load())
               <button
                 v-for="option in [7, 14]"
                 :key="option"
-                class="chip"
-                :class="duration === option ? 'level-low' : ''"
+                class="chip chip-btn"
+                :class="{ 'is-selected': duration === option }"
+                :aria-pressed="duration === option"
                 @click="duration = option"
               >
                 {{ option }} 天
@@ -347,33 +390,31 @@ onMounted(() => load())
       </div>
     </section>
 
-    <div class="grid gap-4 xl:grid-cols-[240px_1fr]">
-      <aside class="glass p-3">
+    <div class="grid items-start gap-4 xl:grid-cols-[240px_1fr]">
+      <aside class="glass card-pad-sm">
         <p class="px-2 pb-2 text-[12px]" :style="{ color: 'var(--color-text-tertiary)' }">计划列表</p>
         <EmptyState v-if="!plans.length" title="暂无计划" />
         <button
           v-for="item in plans"
           :key="item.id"
-          class="mb-1 w-full rounded-[14px] px-3 py-2 text-left text-[12px]"
-          :style="{
-            background: item.id === selected?.id ? 'rgba(23,25,29,0.06)' : 'transparent',
-          }"
+          class="list-item mb-1 w-full rounded-[14px] border px-3 py-2 text-left text-[12px]"
+          :class="{ 'is-selected': item.id === selected?.id }"
           @click="load(item.id)"
         >
           <p class="truncate font-medium">{{ item.title }}</p>
           <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
             {{ item.start_date }} 至 {{ item.end_date }}
           </p>
-          <span class="chip mt-1">{{ item.status }}</span>
+          <span class="chip mt-1">{{ planStatusText(item.status) }}</span>
         </button>
       </aside>
 
       <section v-if="selected" class="flex flex-col gap-4">
         <div class="glass card-pad">
-          <div class="flex flex-wrap items-start justify-between gap-3">
-            <div>
+          <div class="page-head">
+            <div class="min-w-0">
               <h2 class="text-[16px] font-semibold">{{ selected.title }}</h2>
-              <p class="mt-1 text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
+              <p class="page-subtitle">
                 {{ selected.start_date }} 至 {{ selected.end_date }}，共 {{ selected.duration_days }} 天
               </p>
             </div>
@@ -388,8 +429,7 @@ onMounted(() => load())
 
           <div
             v-if="pendingVersion"
-            class="mt-3 rounded-[14px] border px-3 py-2"
-            :style="{ borderColor: 'var(--color-border)' }"
+            class="tile mt-3"
           >
             <p class="text-[11px] leading-relaxed" :style="{ color: 'var(--color-text-secondary)' }">
               待确认 v{{ pendingVersion.version_no }}：{{ pendingVersion.change_reason || '首次生成的计划' }}。
@@ -398,9 +438,9 @@ onMounted(() => load())
             <p class="mt-2 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
               这一版共 {{ pendingVersion.tasks.length }} 项任务，觉得多可以逐条删掉再确认
             </p>
-            <ul class="mt-1 flex flex-col gap-1">
+            <ul class="scroll-thin mt-1 flex max-h-56 flex-col gap-1 overflow-y-auto">
               <li
-                v-for="item in pendingVersion.tasks.slice(0, 6)"
+                v-for="item in pendingVersion.tasks"
                 :key="item.id"
                 class="flex items-center justify-between gap-2 text-[11px]"
               >
@@ -410,9 +450,6 @@ onMounted(() => load())
                 </button>
               </li>
             </ul>
-            <p v-if="pendingVersion.tasks.length > 6" class="mt-1 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-              只列出前六项
-            </p>
           </div>
 
           <div v-if="canCancel" class="mt-4 flex flex-wrap items-end gap-2">
@@ -438,10 +475,13 @@ onMounted(() => load())
             </p>
           </div>
 
-          <div v-if="adjustment" class="mt-4 rounded-[14px] border px-3 py-3" :style="{ borderColor: 'var(--color-border)' }">
+          <div v-if="adjustment" class="tile mt-4">
             <p class="text-[12px] font-medium">这次调整合适吗</p>
             <p class="mt-1 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
               调整原因：{{ adjustment.reason || '当时没有填写' }}
+            </p>
+            <p class="mt-1 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+              处理结果：{{ adjustmentStatusText(adjustment.status) }} · {{ new Date(adjustment.created_at).toLocaleString('zh-CN') }}
             </p>
             <template v-if="!adjustment.feedback">
               <div class="mt-2 flex flex-wrap gap-2">
@@ -457,38 +497,55 @@ onMounted(() => load())
           <div class="mt-4">
             <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">版本记录</p>
             <ul class="mt-1 flex flex-col gap-1">
-              <li v-for="version in selected.versions" :key="version.id" class="text-[12px]">
-                v{{ version.version_no }} · {{ version.status }}
-                <span v-if="version.change_reason" :style="{ color: 'var(--color-text-tertiary)' }"> · {{ version.change_reason }}</span>
+              <li v-for="version in selected.versions" :key="version.id" class="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                <span>
+                  v{{ version.version_no }} · {{ versionStatusText(version.status) }}
+                  <span v-if="versionGoal(version.content)" :style="{ color: 'var(--color-text-tertiary)' }"> · 目标 {{ versionGoal(version.content) }}</span>
+                  <span v-if="version.change_reason" :style="{ color: 'var(--color-text-tertiary)' }"> · {{ version.change_reason }}</span>
+                </span>
+                <span class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+                  {{ new Date(version.created_at).toLocaleString('zh-CN') }}
+                </span>
               </li>
             </ul>
           </div>
         </div>
 
         <div v-if="summary" class="glass card-pad">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <h2 class="text-[14px] font-semibold">周期总结</h2>
+          <div class="card-head">
+            <h2 class="card-title">周期总结</h2>
             <span class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
               {{ summary.period_start }} 至 {{ summary.period_end }}
             </span>
           </div>
           <div class="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3">
             <div>
-              <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">完成率</p>
-              <p class="text-[18px] font-semibold">{{ summary.completion_rate }}%</p>
+              <p class="metric-label">完成率</p>
+              <p class="metric-value">{{ summary.completion_rate }}%</p>
             </div>
             <div>
-              <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">已完成任务</p>
-              <p class="text-[18px] font-semibold">{{ summary.task_completed }} / {{ summary.task_total }}</p>
+              <p class="metric-label">已完成任务</p>
+              <p class="metric-value">{{ summary.task_completed }} / {{ summary.task_total }}</p>
             </div>
             <div>
-              <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">指标记录</p>
-              <p class="text-[18px] font-semibold">{{ summary.metrics.length }} 项</p>
+              <p class="metric-label">指标记录</p>
+              <p class="metric-value">{{ summary.metrics.length }} 项</p>
             </div>
           </div>
           <ul v-if="summary.notes.length" class="mt-3 flex flex-col gap-1">
             <li v-for="line in summary.notes" :key="line" class="text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
               {{ line }}
+            </li>
+          </ul>
+          <ul v-if="summary.metrics.length" class="mt-3 grid gap-2 sm:grid-cols-2">
+            <li v-for="metric in summary.metrics" :key="metric.metric_code" class="tile">
+              <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">{{ metric.label }}</p>
+              <p class="text-[13px] font-medium">
+                最新 {{ metric.latest ?? '-' }} <span class="text-[11px] font-normal">{{ metric.unit }}</span>
+                <span v-if="metric.change !== null" class="ml-2 text-[11px] font-normal" :style="{ color: 'var(--color-text-tertiary)' }">
+                  首末 {{ metric.change > 0 ? '+' : '' }}{{ metric.change }}
+                </span>
+              </p>
             </li>
           </ul>
           <p class="mt-2 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
@@ -497,8 +554,8 @@ onMounted(() => load())
         </div>
 
         <div v-if="canReassess" class="glass card-pad">
-          <h2 class="text-[14px] font-semibold">周期收尾</h2>
-          <p class="mt-1 text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
+          <h2 class="card-title">周期收尾</h2>
+          <p class="text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
             {{ selected.status === 'completed' ? '这个周期已经结束。' : `距离周期结束还有 ${daysLeft} 天。` }}
             平台不会自动帮你重新评估，也不会自动生成下一周期计划，是否继续由你决定。
           </p>
@@ -525,7 +582,7 @@ onMounted(() => load())
         </div>
 
         <div class="glass card-pad">
-          <h2 class="mb-3 text-[14px] font-semibold">每日任务</h2>
+          <h2 class="card-title">每日任务</h2>
           <EmptyState v-if="!grouped.length" title="计划没有任务" />
           <div v-else class="flex flex-col gap-4">
             <div v-for="group in grouped" :key="group.date">
@@ -536,8 +593,7 @@ onMounted(() => load())
                 <div
                   v-for="task in group.tasks"
                   :key="task.id"
-                  class="rounded-[16px] border p-3"
-                  :style="{ borderColor: 'var(--color-border)' }"
+                  class="tile"
                 >
                   <div class="flex flex-wrap items-start justify-between gap-2">
                     <div class="min-w-0">
@@ -550,8 +606,8 @@ onMounted(() => load())
                       </p>
                     </div>
                     <div class="flex items-center gap-2">
-                      <span class="chip" :class="task.checkin_status === 'completed' ? 'level-low' : 'level-unknown'">
-                        {{ task.checkin_status === 'completed' ? '已完成' : task.checkin_status === 'partial' ? '部分完成' : '待完成' }}
+                      <span class="chip" :class="task.checkin_status === 'completed' ? 'chip-active' : 'chip-muted'">
+                        {{ task.checkin_status === 'completed' ? '已完成' : task.checkin_status === 'partial' ? '部分完成' : task.checkin_status === 'skipped' ? '已跳过' : '待完成' }}
                       </span>
                       <template v-if="canCheckin">
                         <button class="btn btn-ghost !px-2 !py-1 text-[11px]" @click="openFeedback(task)">未完成原因</button>

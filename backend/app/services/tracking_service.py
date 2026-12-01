@@ -71,6 +71,20 @@ async def list_metrics(
     ]
 
 
+async def count_metrics(session: AsyncSession, user_id: UUID, codes: list[str] | None, days: int) -> int:
+    since = datetime.now(UTC) - timedelta(days=days)
+    return await health_repo.count_metrics(session, user_id, codes, since)
+
+
+async def delete_metric(session: AsyncSession, user_id: UUID, metric_id: UUID) -> None:
+    """删除是硬删除，只作用于本人记录。历史评估读的是 profile_snapshot，不受影响。"""
+    row = await health_repo.metric_of(session, user_id, metric_id)
+    if row is None:
+        raise NotFound("指标记录不存在")
+    await session.delete(row)
+    await session.commit()
+
+
 async def list_feedback(session: AsyncSession, user_id: UUID, days: int = 30) -> list[dict[str, Any]]:
     """身体感受按时间倒序返回。感受只描述主观状态，不换算成指标。"""
     today = business_today()

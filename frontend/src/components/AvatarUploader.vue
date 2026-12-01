@@ -114,7 +114,7 @@ onBeforeUnmount(clearImage)
       <input class="hidden" type="file" accept=".jpg,.jpeg,.png,.webp" :disabled="busy" data-testid="avatar-file" @change="selectImage" />
     </label>
 
-    <div v-if="hasImage" class="flex flex-col gap-3 rounded-[16px] border p-3" :style="{ borderColor: 'var(--color-border)' }">
+    <div v-if="hasImage" class="tile flex flex-col gap-3">
       <canvas ref="canvas" class="mx-auto h-48 w-48 rounded-full border" :style="{ borderColor: 'var(--color-border)' }" aria-label="头像裁剪预览" />
       <label class="text-[11px]" :style="{ color: 'var(--color-text-secondary)' }">
         中心裁剪 · 缩放 {{ zoom.toFixed(1) }} 倍

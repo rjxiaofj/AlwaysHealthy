@@ -164,6 +164,11 @@ def get_retriever() -> KeywordRetriever:
     from app.core import runtime_config
 
     backend = runtime_config.get("embedding_backend", get_settings().embedding_backend)
+    if backend == "bge" and not runtime_config.vector_deps_available():
+        # 配置可能是旧版本后台写下的，镜像里没有 chromadb/sentence_transformers。
+        # 启动阶段不能为此崩掉，回落关键词检索并把配置收敛回 keyword。
+        runtime_config.set_and_persist("embedding_backend", "keyword")
+        backend = "keyword"
     # 后台在线切了检索通道就重建单例，两套索引不能混用
     if _retriever is None or _retriever_backend != backend:
         if backend == "bge":

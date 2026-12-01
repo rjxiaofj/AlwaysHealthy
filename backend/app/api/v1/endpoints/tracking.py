@@ -6,8 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import current_user, db_session
 from app.core.exceptions import Conflict
 from app.core.response import ok, paged
-from app.db.models import HealthMetricRecord, User
-from app.repositories import health as repo
+from app.db.models import User
 from app.repositories import plan as plan_repo
 from app.schemas.tracking import FeedbackIn, MetricIn, ReassessmentIn
 from app.services import tracking_service
@@ -38,8 +37,19 @@ async def list_metrics(
 ):
     code_list = [item for item in (codes or "").split(",") if item] or None
     rows = await tracking_service.list_metrics(session, user.id, code_list, days, limit=page * page_size)
-    total = await repo.count_rows(session, HealthMetricRecord, HealthMetricRecord.user_id == user.id)
+    total = await tracking_service.count_metrics(session, user.id, code_list, days)
     return paged(request, rows[(page - 1) * page_size :], total, page, page_size)
+
+
+@router.delete("/tracking/metrics/{metric_id}")
+async def delete_metric(
+    metric_id: UUID,
+    request: Request,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(db_session),
+):
+    await tracking_service.delete_metric(session, user.id, metric_id)
+    return ok(request, None, "指标记录已删除")
 
 
 @router.post("/tracking/feedback")

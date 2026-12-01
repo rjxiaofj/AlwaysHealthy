@@ -8,6 +8,10 @@ vi.mock('@/api', () => ({
   trackingApi: {
     trends: vi.fn().mockResolvedValue([]),
     feedbackList: vi.fn().mockResolvedValue([]),
+    metrics: vi.fn().mockResolvedValue({ items: [], total: 0, page: 1, page_size: 10 }),
+    removeMetric: vi.fn(),
+    addMetric: vi.fn(),
+    feedback: vi.fn(),
   },
 }))
 

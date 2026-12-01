@@ -2,8 +2,10 @@ from datetime import date
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.exceptions import NotFound
 from app.core.timeutil import business_today
 from app.db.models import HealthProfile, MedicalHistory
 from app.repositories import health as repo
@@ -102,6 +104,16 @@ async def add_history(session: AsyncSession, user_id: UUID, payload) -> MedicalH
     # commit 默认过期实例属性，后面还要读 id，显式刷新一次
     await session.refresh(record)
     return record
+
+
+async def delete_history(session: AsyncSession, user_id: UUID, history_id: UUID) -> None:
+    row = await session.scalar(
+        select(MedicalHistory).where(MedicalHistory.id == history_id, MedicalHistory.user_id == user_id)
+    )
+    if row is None:
+        raise NotFound("既往史记录不存在")
+    await session.delete(row)
+    await session.commit()
 
 
 async def get_profile(session: AsyncSession, user_id: UUID) -> ProfileOut:

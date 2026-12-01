@@ -58,7 +58,11 @@ const runtime = ref<RuntimeConfig | null>(null)
 const runtimeForm = ref<Partial<RuntimeConfig>>({})
 const agents = ref<AgentStatus[]>([])
 const workflowStats = ref<Record<string, number>>({})
-const knowledge = ref<{ chunks: number }>({ chunks: 0 })
+const knowledge = ref<{ chunks: number; sources: number; synced_at: string | null }>({
+  chunks: 0,
+  sources: 0,
+  synced_at: null,
+})
 const runtimeFailed = ref(false)
 
 const loading = ref(true)
@@ -73,10 +77,8 @@ const auditPageCount = computed(() => Math.max(1, Math.ceil(auditTotal.value / p
 const trendSeries = computed(() => {
   const data = analytics.value
   if (!data) return []
-  return [
-    { name: '新增账号', color: 'var(--color-info)', points: data.new_users_trend },
-    { name: '登录失败', color: 'var(--color-danger)', points: data.login_fail_trend },
-  ]
+  // 登录失败样本太少且受扫描器影响，画成 7 日折线没有解释力；只保留新增账号趋势。
+  return [{ name: '新增账号', color: 'var(--color-info)', points: data.new_users_trend }]
 })
 
 const auditActionItems = computed(() =>
@@ -288,8 +290,8 @@ function severityClass(value: string | null): string {
 <template>
   <div class="flex min-w-0 flex-col gap-4">
     <div class="flex min-w-0 flex-1 flex-col gap-4">
-      <div class="flex items-center justify-between gap-3">
-        <h1 class="text-[16px] font-semibold">{{ panelTitle }}</h1>
+      <div class="page-head">
+        <h1 class="page-title">{{ panelTitle }}</h1>
         <button
           v-if="active !== 'knowledge'"
           class="btn btn-ghost"
@@ -309,8 +311,8 @@ function severityClass(value: string | null): string {
       <!-- 总览 -->
       <template v-else-if="active === 'overview'">
         <section class="glass card-pad">
-          <h2 class="text-[15px] font-semibold">统计总览</h2>
-          <div v-if="overview" class="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+          <h2 class="card-title">统计总览</h2>
+          <div v-if="overview" class="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
             <div
               v-for="row in [
                 { label: '用户总数', value: overview.user_total },
@@ -320,11 +322,11 @@ function severityClass(value: string | null): string {
                 { label: '今日新增账号', value: overview.new_users_today },
               ]"
               :key="row.label"
-              class="rounded-2xl px-4 py-3"
+              class="tile"
               :style="{ background: 'var(--color-bg-secondary)' }"
             >
-              <div class="text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">{{ row.label }}</div>
-              <div class="mt-1 text-[20px] font-semibold">{{ row.value }}</div>
+              <div class="metric-label">{{ row.label }}</div>
+              <div class="metric-value mt-1">{{ row.value }}</div>
             </div>
           </div>
           <EmptyState
@@ -335,12 +337,12 @@ function severityClass(value: string | null): string {
         </section>
 
         <section class="glass card-pad">
-          <h2 class="text-[15px] font-semibold">服务状态</h2>
-          <div v-if="serviceRows.length" class="mt-4 grid gap-3 sm:grid-cols-2">
+          <h2 class="card-title">服务状态</h2>
+          <div v-if="serviceRows.length" class="grid gap-3 sm:grid-cols-2">
             <div
               v-for="row in serviceRows"
               :key="row.label"
-              class="flex items-center justify-between rounded-2xl px-4 py-3"
+              class="tile flex items-center justify-between"
               :style="{ background: 'var(--color-bg-secondary)' }"
             >
               <span class="text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">{{ row.label }}</span>
@@ -353,17 +355,17 @@ function severityClass(value: string | null): string {
         <template v-if="analytics">
           <section class="glass card-pad">
             <div class="flex flex-wrap items-center justify-between gap-2">
-              <h2 class="text-[15px] font-semibold">近 {{ analytics.range.days }} 天趋势</h2>
+              <h2 class="card-title">近 {{ analytics.range.days }} 天趋势</h2>
               <span class="chip">{{ analytics.range.start }} 至 {{ analytics.range.end }}</span>
             </div>
-            <div class="mt-4 grid gap-3 sm:grid-cols-2">
-              <div class="rounded-2xl px-4 py-3" :style="{ background: 'var(--color-bg-secondary)' }">
+            <div class="grid gap-3 sm:grid-cols-2">
+              <div class="tile" :style="{ background: 'var(--color-bg-secondary)' }">
                 <div class="text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">新增账号</div>
-                <div class="mt-1 text-[20px] font-semibold">{{ analytics.totals.new_users }}</div>
+                <div class="metric-value mt-1">{{ analytics.totals.new_users }}</div>
               </div>
-              <div class="rounded-2xl px-4 py-3" :style="{ background: 'var(--color-bg-secondary)' }">
+              <div class="tile" :style="{ background: 'var(--color-bg-secondary)' }">
                 <div class="text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">登录失败</div>
-                <div class="mt-1 text-[20px] font-semibold" :style="{ color: 'var(--color-danger)' }">
+                <div class="metric-value mt-1" :style="{ color: 'var(--color-danger)' }">
                   {{ analytics.totals.login_fails }}
                 </div>
               </div>
@@ -375,36 +377,36 @@ function severityClass(value: string | null): string {
 
           <div class="grid gap-4 lg:grid-cols-2">
             <section class="glass card-pad">
-              <h2 class="text-[15px] font-semibold">账号角色分布</h2>
-              <div class="mt-4">
+              <h2 class="card-title">账号角色分布</h2>
+              <div>
                 <AdminBarChart :items="analytics.users_by_role" empty-text="还没有账号" />
               </div>
             </section>
 
             <section class="glass card-pad">
-              <h2 class="text-[15px] font-semibold">账号状态</h2>
-              <div class="mt-4">
+              <h2 class="card-title">账号状态</h2>
+              <div>
                 <AdminBarChart :items="analytics.users_by_status" empty-text="还没有账号" />
               </div>
             </section>
 
             <section class="glass card-pad">
-              <h2 class="text-[15px] font-semibold">审计动作 Top {{ analytics.audit_top_actions.length }}</h2>
-              <div class="mt-4">
+              <h2 class="card-title">审计动作 Top {{ analytics.audit_top_actions.length }}</h2>
+              <div>
                 <AdminBarChart :items="auditActionItems" empty-text="还没有审计记录" />
               </div>
             </section>
 
             <section class="glass card-pad">
-              <h2 class="text-[15px] font-semibold">安全事件分级</h2>
-              <div class="mt-4">
+              <h2 class="card-title">安全事件分级</h2>
+              <div>
                 <AdminBarChart :items="analytics.incidents_by_severity" empty-text="没有安全事件" />
               </div>
             </section>
 
             <section class="glass card-pad lg:col-span-2">
-              <h2 class="text-[15px] font-semibold">工作流运行状态</h2>
-              <div class="mt-4">
+              <h2 class="card-title">工作流运行状态</h2>
+              <div>
                 <AdminBarChart :items="analytics.workflow" empty-text="还没有工作流记录" />
               </div>
             </section>
@@ -421,7 +423,7 @@ function severityClass(value: string | null): string {
       <template v-else-if="active === 'accounts'">
         <section class="glass card-pad">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <h2 class="text-[15px] font-semibold">账号与角色</h2>
+            <h2 class="card-title">账号与角色</h2>
             <span class="chip">共 {{ total }} 个账号</span>
           </div>
           <div class="mt-3 flex flex-wrap gap-2">
@@ -438,16 +440,16 @@ function severityClass(value: string | null): string {
             </select>
             <button class="btn btn-ghost" type="button" @click="applyFilters">筛选</button>
           </div>
-          <div v-if="users.length" class="mt-4 flex flex-col gap-2">
+          <div v-if="users.length" class="flex flex-col gap-2">
             <article
               v-for="item in users"
               :key="item.id"
-              class="flex flex-wrap items-center gap-2 rounded-2xl px-4 py-3"
+              class="tile flex flex-wrap items-center gap-2"
               :style="{ background: 'var(--color-bg-secondary)' }"
             >
               <span class="text-[13px] font-medium">{{ item.username }}</span>
               <span class="chip">{{ item.role === 'admin' ? '管理员' : '普通用户' }}</span>
-              <span class="chip" :class="item.status === 'disabled' ? 'level-unknown' : 'level-low'">
+              <span class="chip" :class="item.status === 'disabled' ? 'chip-muted' : 'chip-active'">
                 {{ item.status === 'active' ? '启用' : '停用' }}
               </span>
               <span v-if="item.id === selfId" class="chip">当前账号</span>
@@ -499,18 +501,18 @@ function severityClass(value: string | null): string {
       <template v-else-if="active === 'audit'">
         <section class="glass card-pad">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <h2 class="text-[15px] font-semibold">审计日志</h2>
+            <h2 class="card-title">审计日志</h2>
             <span class="chip">共 {{ auditTotal }} 条</span>
           </div>
           <div class="mt-3 flex flex-wrap gap-2">
             <input v-model="auditAction" class="field w-auto" placeholder="动作（如 login）" @keyup.enter="applyFilters" />
             <button class="btn btn-ghost" type="button" @click="applyFilters">筛选</button>
           </div>
-          <div v-if="audits.length" class="mt-4 flex flex-col gap-2">
+          <div v-if="audits.length" class="flex flex-col gap-2">
             <article
               v-for="item in audits"
               :key="item.id"
-              class="rounded-2xl px-4 py-3"
+              class="tile"
               :style="{ background: 'var(--color-bg-secondary)' }"
             >
               <div class="flex flex-wrap items-center gap-2">
@@ -518,6 +520,10 @@ function severityClass(value: string | null): string {
                 <span class="chip">{{ item.result }}</span>
                 <span class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
                   {{ item.resource_type }} / {{ item.resource_id }}
+                </span>
+                <span class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+                  操作人 {{ item.actor_user_id ? item.actor_user_id.slice(0, 8) : '系统' }}
+                  <span v-if="item.request_id"> · 请求 {{ item.request_id.slice(0, 8) }}</span>
                 </span>
                 <span class="ml-auto text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
                   {{ formatTime(item.created_at) }}
@@ -542,7 +548,7 @@ function severityClass(value: string | null): string {
       <template v-else-if="active === 'incidents'">
         <section class="glass card-pad">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <h2 class="text-[15px] font-semibold">安全事件</h2>
+            <h2 class="card-title">安全事件</h2>
             <span class="chip">最近 {{ incidents.length }} 条</span>
           </div>
           <div class="mt-3 flex flex-wrap gap-2">
@@ -559,11 +565,11 @@ function severityClass(value: string | null): string {
             </select>
             <button class="btn btn-ghost" type="button" @click="applyFilters">筛选</button>
           </div>
-          <div v-if="incidents.length" class="mt-4 flex flex-col gap-2">
+          <div v-if="incidents.length" class="flex flex-col gap-2">
             <article
               v-for="item in incidents"
               :key="item.id"
-              class="rounded-2xl px-4 py-3"
+              class="tile"
               :style="{ background: 'var(--color-bg-secondary)' }"
             >
               <div class="flex flex-wrap items-center gap-2">
@@ -604,8 +610,8 @@ function severityClass(value: string | null): string {
       <!-- 模型与 Agent -->
       <template v-else-if="active === 'runtime'">
         <section class="glass card-pad">
-          <h2 class="text-[15px] font-semibold">模型参数</h2>
-          <div v-if="runtime" class="mt-4 flex flex-col gap-3">
+          <h2 class="card-title">模型参数</h2>
+          <div v-if="runtime" class="flex flex-col gap-3">
             <div>
               <label class="label" for="rt-model">模型名</label>
               <input id="rt-model" v-model="runtimeForm.llm_model" class="field" />
@@ -627,35 +633,37 @@ function severityClass(value: string | null): string {
         </section>
 
         <section class="glass card-pad">
-          <h2 class="text-[15px] font-semibold">Agent 清单</h2>
-          <div v-if="agents.length" class="mt-4 grid gap-2 sm:grid-cols-2">
+          <h2 class="card-title">Agent 清单</h2>
+          <div v-if="agents.length" class="grid gap-2 sm:grid-cols-2">
             <div
               v-for="item in agents"
               :key="item.name"
-              class="flex items-center justify-between rounded-2xl px-4 py-2"
+              class="tile flex items-center justify-between"
               :style="{ background: 'var(--color-bg-secondary)' }"
             >
               <span class="text-[13px]">{{ item.name }}</span>
-              <span class="chip" :class="item.loaded ? 'level-low' : 'level-unknown'">{{ item.loaded ? '已加载' : '未加载' }}</span>
+              <span class="chip" :class="item.loaded ? 'chip-active' : 'chip-muted'">{{ item.loaded ? '已加载' : '未加载' }}</span>
             </div>
           </div>
         </section>
 
         <section class="glass card-pad">
-          <h2 class="text-[15px] font-semibold">工作流运行统计</h2>
-          <div v-if="Object.keys(workflowStats).length" class="mt-4 grid gap-2 sm:grid-cols-3">
+          <h2 class="card-title">工作流运行统计</h2>
+          <div v-if="Object.keys(workflowStats).length" class="grid gap-2 sm:grid-cols-3">
             <div
               v-for="(value, key) in workflowStats"
               :key="key"
-              class="rounded-2xl px-4 py-2"
+              class="tile"
               :style="{ background: 'var(--color-bg-secondary)' }"
             >
               <span class="text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">{{ key }}</span>
               <span class="ml-2 text-[13px] font-medium">{{ value }}</span>
             </div>
           </div>
-          <div class="mt-4 text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
-            知识库 chunk 数：{{ knowledge.chunks }}
+          <div class="mt-4 flex flex-wrap gap-3 text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
+            <span>知识源 {{ knowledge.sources }} 份</span>
+            <span>索引切片 {{ knowledge.chunks }}</span>
+            <span>最近同步 {{ knowledge.synced_at ? new Date(knowledge.synced_at).toLocaleString('zh-CN') : '尚未同步' }}</span>
           </div>
         </section>
       </template>

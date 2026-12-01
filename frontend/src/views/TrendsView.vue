@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 
 import { trackingApi } from '@/api'
-import type { FeedbackRecord, Trend } from '@/api/types'
+import type { FeedbackRecord, MetricRow, Trend } from '@/api/types'
 import EmptyState from '@/components/EmptyState.vue'
 import MultiTrendChart from '@/components/MultiTrendChart.vue'
 import TrendChart from '@/components/TrendChart.vue'
@@ -19,6 +19,7 @@ const metrics = [
   { code: 'fasting_glucose', label: '空腹血糖', unit: 'mmol/L' },
   { code: 'waist_cm', label: '腰围', unit: 'cm' },
   { code: 'heart_rate', label: '静息心率', unit: 'bpm' },
+  { code: 'steps', label: '步数', unit: '步' },
 ]
 
 const trends = ref<Trend[]>([])
@@ -58,6 +59,19 @@ const feedback = ref({
 const feedbackBusy = ref(false)
 const feedbacks = ref<FeedbackRecord[]>([])
 
+const metricRows = ref<MetricRow[]>([])
+const metricTotal = ref(0)
+const metricPage = ref(1)
+const metricBusy = ref('')
+const metricLoading = ref(false)
+const metricPageSize = 10
+
+const sourceLabels: Record<string, string> = {
+  manual: '手动录入',
+  document: '体检资料',
+  wearable: '设备读数',
+}
+
 const moodLabels: Record<string, string> = { good: '平稳', fair: '一般', low: '低落' }
 const fatigueLabels: Record<string, string> = { low: '轻', medium: '中', high: '重' }
 
@@ -91,11 +105,43 @@ async function submitFeedback() {
     await trackingApi.feedback(payload)
     toast.success('已记录，感受不会自动当作指标变化')
     resetFeedback()
-    feedbacks.value = await trackingApi.feedbackList(days.value > 90 ? days.value : 90)
+    feedbacks.value = await trackingApi.feedbackList(days.value)
   } catch (error) {
     toast.error(error instanceof Error ? error.message : '记录失败')
   } finally {
     feedbackBusy.value = false
+  }
+}
+
+async function loadMetrics(page = metricPage.value) {
+  metricLoading.value = true
+  try {
+    const data = await trackingApi.metrics(page, metricPageSize, [], days.value)
+    metricRows.value = data.items
+    metricTotal.value = data.total
+    metricPage.value = data.page
+  } catch (error) {
+    // 明细读失败只提示，不把上面的趋势图清空
+    toast.error(error instanceof Error ? error.message : '读取测量明细失败')
+  } finally {
+    metricLoading.value = false
+  }
+}
+
+async function removeMetric(row: MetricRow) {
+  if (!window.confirm(`删除 ${new Date(row.measured_at).toLocaleString('zh-CN')} 的${row.label}记录？`)) return
+  metricBusy.value = row.id
+  try {
+    await trackingApi.removeMetric(row.id)
+    toast.success('记录已删除')
+    // 删掉当前页最后一条时回退一页，避免停在空白页
+    const nextPage = metricRows.value.length === 1 && metricPage.value > 1 ? metricPage.value - 1 : metricPage.value
+    await load()
+    await loadMetrics(nextPage)
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : '删除失败')
+  } finally {
+    metricBusy.value = ''
   }
 }
 
@@ -118,6 +164,11 @@ async function load() {
   }
 }
 
+async function reloadAll() {
+  await load()
+  await loadMetrics(1)
+}
+
 async function submit() {
   const value = Number(form.value.value)
   if (!value || Number.isNaN(value)) {
@@ -138,7 +189,7 @@ async function submit() {
     })
     toast.success('已记录')
     form.value.value = ''
-    await load()
+    await reloadAll()
   } catch (error) {
     toast.error(error instanceof Error ? error.message : '记录失败')
   } finally {
@@ -146,23 +197,21 @@ async function submit() {
   }
 }
 
-onMounted(load)
+onMounted(reloadAll)
 </script>
 
 <template>
   <div class="flex flex-col gap-4">
     <section class="glass card-pad">
-      <div class="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 class="text-[20px] font-semibold">指标趋势</h1>
-          <p class="mt-1 text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
-            只做描述性统计，单次变化不能说明病情变化
-          </p>
+      <div class="page-head">
+        <div class="min-w-0">
+          <h1 class="page-title">指标趋势</h1>
+          <p class="page-subtitle">只做描述性统计，单次变化不能说明病情变化</p>
         </div>
         <div class="flex items-end gap-2">
           <div>
             <label class="label" for="days">观察范围</label>
-            <select id="days" v-model.number="days" class="field w-[110px]" @change="load">
+            <select id="days" v-model.number="days" class="field w-[110px]" @change="reloadAll">
               <option :value="7">7 天</option>
               <option :value="30">30 天</option>
               <option :value="90">90 天</option>
@@ -180,22 +229,17 @@ onMounted(load)
             <button
               v-for="item in trends"
               :key="item.metric_code"
-              class="chip"
-              :class="
-                compareMode
-                  ? compared.includes(item.metric_code)
-                    ? 'level-low'
-                    : ''
-                  : selected?.metric_code === item.metric_code
-                    ? 'level-low'
-                    : ''
-              "
+              class="chip chip-btn"
+              :class="{
+                'is-selected': compareMode ? compared.includes(item.metric_code) : selected?.metric_code === item.metric_code,
+              }"
+              :aria-pressed="compareMode ? compared.includes(item.metric_code) : selected?.metric_code === item.metric_code"
               @click="compareMode ? toggleCompare(item.metric_code) : (active = item.metric_code)"
             >
               {{ item.label }}
             </button>
           </div>
-          <button class="chip" :class="compareMode ? 'level-low' : ''" @click="compareMode = !compareMode">
+          <button class="chip chip-btn" :class="{ 'is-selected': compareMode }" :aria-pressed="compareMode" @click="compareMode = !compareMode">
             {{ compareMode ? '对比中' : '对比' }}
           </button>
         </div>
@@ -223,19 +267,19 @@ onMounted(load)
 
         <div v-if="selected" class="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
           <div>
-            <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">最新</p>
-            <p class="text-[16px] font-semibold">{{ selected.latest ?? '-' }} <span class="text-[11px] font-normal">{{ selected.unit }}</span></p>
+            <p class="metric-label">最新</p>
+            <p class="metric-value">{{ selected.latest ?? '-' }} <span class="text-[11px] font-normal">{{ selected.unit }}</span></p>
           </div>
           <div>
-            <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">平均</p>
-            <p class="text-[16px] font-semibold">{{ selected.average ?? '-' }}</p>
+            <p class="metric-label">平均</p>
+            <p class="metric-value">{{ selected.average ?? '-' }}</p>
           </div>
           <div>
-            <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">范围</p>
+            <p class="metric-label">范围</p>
             <p class="text-[14px]">{{ selected.minimum ?? '-' }} 至 {{ selected.maximum ?? '-' }}</p>
           </div>
           <div>
-            <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">首末变化</p>
+            <p class="metric-label">首末变化</p>
             <p class="text-[14px]" :style="{ color: selected.change && selected.change > 0 ? 'var(--color-danger)' : 'var(--color-success)' }">
               {{ selected.change === null ? '样本不足' : `${selected.change > 0 ? '+' : ''}${selected.change}` }}
             </p>
@@ -243,10 +287,10 @@ onMounted(load)
         </div>
       </section>
 
-      <div class="order-1 grid items-start gap-4 lg:grid-cols-2">
+      <div class="order-1 grid items-stretch gap-4 lg:grid-cols-2">
         <section class="glass card-pad">
-          <h2 class="text-[14px] font-semibold">录入指标</h2>
-          <div class="mt-3 flex flex-col gap-3">
+          <h2 class="card-title">录入指标</h2>
+          <div class="flex flex-col gap-3">
             <div>
               <label class="label" for="metric">指标</label>
               <select id="metric" v-model="form.metric_code" class="field">
@@ -273,8 +317,8 @@ onMounted(load)
         </section>
 
         <section class="glass card-pad">
-          <h2 class="text-[14px] font-semibold">身体感受</h2>
-          <p class="mt-1 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+          <h2 class="card-title">身体感受</h2>
+          <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
             记录主观感受，不参与风险分级
           </p>
           <div class="mt-3 flex flex-col gap-3">
@@ -319,7 +363,7 @@ onMounted(load)
 
     <section class="glass card-pad">
       <div class="flex items-center justify-between">
-        <h2 class="text-[14px] font-semibold">最近的身体感受</h2>
+        <h2 class="card-title">近 {{ days }} 天的身体感受</h2>
         <span class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">{{ feedbacks.length }} 条</span>
       </div>
       <EmptyState
@@ -331,8 +375,7 @@ onMounted(load)
         <li
           v-for="item in feedbacks"
           :key="item.id"
-          class="rounded-[14px] border px-3 py-2"
-          :style="{ borderColor: 'var(--color-border)' }"
+          class="tile"
         >
           <p class="text-[12px]">{{ feedbackSummary(item) }}</p>
           <p class="mt-1 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
@@ -343,6 +386,56 @@ onMounted(load)
       <p class="mt-2 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
         感受只作描述，不换算成指标，也不参与风险分级
       </p>
+    </section>
+
+    <section class="glass card-pad">
+      <div class="card-head">
+        <h2 class="card-title">测量明细</h2>
+        <span class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">共 {{ metricTotal }} 条</span>
+      </div>
+      <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+        这里能看到每条原始记录与来源。录错的值可以删掉，删除只影响之后的评估取值，已生成的报告与评估快照不改写。
+      </p>
+      <div v-if="metricLoading" class="mt-3 text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">加载中</div>
+      <EmptyState
+        v-else-if="!metricRows.length"
+        title="这段时间没有测量记录"
+        description="用上面的表单录入一次，或上传体检资料后确认写入"
+      />
+      <ul v-else class="mt-3 flex flex-col gap-2">
+        <li v-for="row in metricRows" :key="row.id" class="tile flex flex-wrap items-center justify-between gap-3">
+          <div class="min-w-0">
+            <p class="text-[13px] font-medium">
+              {{ row.label }} {{ row.value }} <span class="text-[11px] font-normal">{{ row.unit }}</span>
+            </p>
+            <p class="mt-1 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+              {{ new Date(row.measured_at).toLocaleString('zh-CN') }} · {{ sourceLabels[row.source_type] || row.source_type }}
+            </p>
+          </div>
+          <button
+            class="btn btn-ghost !px-3 !py-1 text-[11px]"
+            :disabled="metricBusy === row.id"
+            @click="removeMetric(row)"
+          >
+            {{ metricBusy === row.id ? '删除中' : '删除' }}
+          </button>
+        </li>
+      </ul>
+      <div v-if="metricTotal > metricPageSize" class="mt-3 flex items-center justify-between gap-2">
+        <button class="btn btn-ghost !px-3 !py-1 text-[11px]" :disabled="metricPage <= 1 || metricLoading" @click="loadMetrics(metricPage - 1)">
+          上一页
+        </button>
+        <span class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+          第 {{ metricPage }} / {{ Math.ceil(metricTotal / metricPageSize) }} 页
+        </span>
+        <button
+          class="btn btn-ghost !px-3 !py-1 text-[11px]"
+          :disabled="metricPage >= Math.ceil(metricTotal / metricPageSize) || metricLoading"
+          @click="loadMetrics(metricPage + 1)"
+        >
+          下一页
+        </button>
+      </div>
     </section>
   </div>
 </template>

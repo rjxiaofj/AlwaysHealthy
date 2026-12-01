@@ -97,10 +97,6 @@ const analytics = {
     { date: '2026-11-01', count: 0 },
     { date: '2026-11-07', count: 2 },
   ],
-  login_fail_trend: [
-    { date: '2026-11-01', count: 1 },
-    { date: '2026-11-07', count: 5 },
-  ],
   audit_top_actions: [
     { action: 'login', count: 9 },
     { action: 'update_user_role', count: 2 },
@@ -178,7 +174,7 @@ beforeEach(() => {
   mocks.workflowStats
     .mockReset()
     .mockResolvedValue({ running: 0, waiting_user: 0, cancelled: 0, failed: 0, completed: 1 })
-  mocks.knowledge.mockReset().mockResolvedValue({ chunks: 48 })
+  mocks.knowledge.mockReset().mockResolvedValue({ chunks: 48, sources: 14, synced_at: '2026-11-30T08:00:00Z' })
   mocks.knowledgeSources.mockReset().mockResolvedValue({ items: [], total: 0, chunks: 48 })
   mocks.knowledgeDetail.mockReset().mockResolvedValue({
     source_id: 'KB_CN_001',
@@ -218,7 +214,8 @@ describe('后台面板', () => {
 
     expect(wrapper.text()).toContain('模型参数')
     expect(wrapper.text()).toContain('supervisor')
-    expect(wrapper.text()).toContain('知识库 chunk 数：48')
+    expect(wrapper.text()).toContain('索引切片 48')
+    expect(wrapper.text()).toContain('知识源 14 份')
   })
 
   it('服务状态读失败时弹提示，但总览仍渲染', async () => {
@@ -246,18 +243,17 @@ describe('后台面板', () => {
 })
 
 describe('数据看板', () => {
-  it('渲染 7 天趋势的两条线与汇总数', async () => {
+  it('渲染 7 天新增账号趋势与汇总数，不再画登录失败折线', async () => {
     const { wrapper } = mountAdmin(null, 'overview')
     await flushPromises()
 
     expect(wrapper.text()).toContain('近 7 天趋势')
     expect(wrapper.text()).toContain('2026-11-01 至 2026-11-07')
-    // 汇总：新增账号 2、登录失败 6
+    // 登录失败只保留汇总计数，不进入折线
     expect(wrapper.text()).toContain('新增账号')
     expect(wrapper.text()).toContain('登录失败')
-    // 折线用 svg 画，两条序列各 2 个点
-    expect(wrapper.findAll('svg circle')).toHaveLength(4)
-    expect(wrapper.findAll('svg path').length).toBeGreaterThanOrEqual(2)
+    expect(wrapper.findAll('svg circle')).toHaveLength(2)
+    expect(wrapper.findAll('svg path').length).toBeGreaterThanOrEqual(1)
   })
 
   it('分布用条形图列出角色、状态、审计动作、事件分级与工作流', async () => {

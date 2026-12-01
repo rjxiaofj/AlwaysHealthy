@@ -15,7 +15,7 @@ interface Series {
 
 const props = defineProps<{ series: Series[] }>()
 
-const HEIGHT = 280
+const HEIGHT = 260
 const SERIES_COLORS = ['#3b82f6', '#ef4444', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899']
 
 const holder = ref<HTMLDivElement | null>(null)

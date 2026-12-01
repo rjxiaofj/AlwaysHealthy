@@ -37,7 +37,9 @@
 - 设备读数只有在 `quality_status=verified` 时才允许进入评估快照，其余只进指标表。
 - 过滤点在 `app/repositories/health.py::latest_metrics`。绕过它取最新值就会让手环估算顶掉用户手动录入的测量。
 - `POST /tracking/metrics` 的 `context.quality_status` 会被校验，非法值返回 `INVALID_HEALTH_DATA`。这一栏来自请求体，不校验等于允许往状态列写任意字符串。
-- 可穿戴适配统一走 `app/integrations/wearable.py`，厂商差异只在该文件实现。
+- 可穿戴适配形状统一在 `app/integrations/wearable.py`；华为云侧 OAuth 与采样读取在 `app/integrations/huawei_health.py`，其他厂商仍只保留接口形状。
+- 华为绑定存 `wearable_bindings`，一个用户对一个厂商一条，唯一约束 `(user_id, provider)`。access/refresh token 必须加密存 `access_token_enc` / `refresh_token_enc`，密钥由 `JWT_SECRET` 派生；禁止明文落库、写日志、进审计或返回前端。
+- OAuth state 存 `wearable_oauth_states`，只存 `sha256`，10 分钟过期，用过即删。禁止把带用户身份的 JWT 放进查询串。
 - 同一指标同一测量时间的设备读数只入库一次，去重点在 `wearable.ingest`。
 
 ## 资料解析
@@ -45,7 +47,7 @@
 - 体检资料上传后立刻解析，状态落在 `file_assets.parse_status`：`parsed`、`unsupported`、`failed`。不存在长期停在 `pending` 的中间态。
 - `file_assets.admission_status` 记入库前的准入校验结果，通过写 `passed`。校验内容是扩展名白名单、单文件大小上限、文件头签名与扩展名一致，**不做病毒扫描**，列值不要写成 `verified` 之类让人误以为杀过毒。被拒的请求在写盘前就抛错，库里不该出现失败态。
 - 识别结果只写 `file_assets.parsed_payload`，用户逐项确认后才写 `health_metric_records`，来源记 `document`。跳过确认直接入库会让认错的数字顺着评估链路放大成错误风险等级。
-- 只解析 PDF 文本层，不做 OCR。图片与扫描件记 `unsupported` 并保留原件，不用模型猜字段。
+- 文本类（PDF/Word/Excel）直读文字层；PDF 没有文字层或直接上传图片时，经多模态云模型转写文字，再交 LLM 结构化。模型不可用时记 `unsupported` 并保留原件，不用模型猜字段。
 - 命中值必须落在 `app/tools/metrics.py` 的取值区间内，超出即丢弃。报告用 mg/dL 时按指标系数换算，换算后再校验区间。
 - 同一编码在一份报告里出现多次时按原文位置取最靠前的一条，其余留给用户看原文自行判断。
 - 重复确认同一份资料不会产生重复记录，测量时间取文件上传时刻，去重点在 `file_service.apply_extracted`。

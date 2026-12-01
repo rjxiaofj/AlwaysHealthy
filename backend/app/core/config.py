@@ -64,7 +64,26 @@ class Settings(BaseSettings):
     emergency_phone: str = "120"
     graph_concurrency: int = 4
 
+    # 华为 Health Kit 云侧接入。只读取已审批的基础步数；心率/睡眠是高阶权限，
+    # 个人开发者拿不到，未配置或未审批时不请求，也不生成演示绑定。
+    huawei_client_id: str = ""
+    huawei_client_secret: str = ""
+    huawei_redirect_uri: str = "http://127.0.0.1:8087/api/v1/wearables/huawei/callback"
+    huawei_frontend_redirect: str = "http://127.0.0.1:8085/profile"
+    huawei_oauth_authorize_url: str = "https://oauth-login.cloud.huawei.com/oauth2/v3/authorize"
+    huawei_oauth_token_url: str = "https://oauth-login.cloud.huawei.com/oauth2/v3/token"
+    huawei_api_base: str = "https://health-api.cloud.huawei.com"
+    huawei_scope: str = "https://www.huawei.com/healthkit/step.read"
+    # 部分网络环境下 Health Kit 接口要求带上这枚 WAF Cookie，留空表示不发送
+    huawei_waf_cookie: str = ""
+    huawei_sync_days: int = 7
+    huawei_timeout_seconds: float = 20.0
+
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    @property
+    def huawei_configured(self) -> bool:
+        return bool(self.huawei_client_id and self.huawei_client_secret and self.huawei_redirect_uri)
 
     @model_validator(mode="after")
     def _reject_dev_secret_in_prod(self) -> "Settings":

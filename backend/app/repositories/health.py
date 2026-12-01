@@ -59,6 +59,26 @@ async def metrics_of(session: AsyncSession, user_id: UUID, codes: list[str] | No
     return list(await session.scalars(stmt))
 
 
+async def metric_of(session: AsyncSession, user_id: UUID, metric_id: UUID) -> HealthMetricRecord | None:
+    return await session.scalar(
+        select(HealthMetricRecord).where(
+            HealthMetricRecord.id == metric_id,
+            HealthMetricRecord.user_id == user_id,
+        )
+    )
+
+
+async def count_metrics(session: AsyncSession, user_id: UUID, codes: list[str] | None, since: datetime) -> int:
+    """分页总数必须和 metrics_of 的 days 口径一致，否则第 2 页永远取不到数据。"""
+    stmt = select(func.count()).select_from(HealthMetricRecord).where(
+        HealthMetricRecord.user_id == user_id,
+        HealthMetricRecord.measured_at >= since,
+    )
+    if codes:
+        stmt = stmt.where(HealthMetricRecord.metric_code.in_(codes))
+    return int(await session.scalar(stmt) or 0)
+
+
 async def latest_metrics(session: AsyncSession, user_id: UUID, codes: tuple[str, ...]) -> dict[str, HealthMetricRecord]:
     rows = await session.scalars(
         select(HealthMetricRecord)

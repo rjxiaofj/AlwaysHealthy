@@ -11,6 +11,7 @@ from app.db.models import (
     RiskAssessment,
 )
 from app.repositories import health as repo
+from app.repositories import knowledge as knowledge_repo
 
 
 async def save_assessment(
@@ -86,15 +87,19 @@ async def detail(session: AsyncSession, user_id: UUID, assessment_id: UUID) -> d
     dimensions = await repo.dimensions_of(session, assessment_id)
     evidence_map = await repo.evidence_of(session, [d.id for d in dimensions])
     recs = await repo.recommendations_of(session, assessment_id)
+    # 证据表只存了 source_id/chunk/page/excerpt，标题与版本在公共资料台账里。
+    # 不补这一段，详情页会把 source_id 当标题显示，和报告页的「标题（版本）」对不上。
+    sources_by_id = {row.source_id: row for row in await knowledge_repo.all_sources(session)}
 
     dim_payload = []
     for dim in dimensions:
         sources = {}
         for item in evidence_map.get(dim.id, []):
+            source_row = sources_by_id.get(item.source_id)
             sources[item.source_id] = {
                 "source_id": item.source_id,
-                "title": item.source_id,
-                "version": "",
+                "title": source_row.title if source_row else item.source_id,
+                "version": (source_row.version or "") if source_row else "",
                 "page": item.page_number,
                 "excerpt": item.evidence_excerpt,
             }

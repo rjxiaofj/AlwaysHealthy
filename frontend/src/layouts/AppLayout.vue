@@ -24,6 +24,8 @@ const baseNav = [
   { to: '/assessment', label: '健康评估', icon: 'pulse' as const },
   { to: '/plans', label: '健康管理', icon: 'calendar' as const },
   { to: '/trends', label: '指标趋势', icon: 'chart' as const },
+  { to: '/reports', label: '报告中心', icon: 'list' as const },
+  { to: '/reminders', label: '待办提醒', icon: 'bell' as const },
   { to: '/profile', label: '个人中心', icon: 'user' as const },
 ]
 
@@ -50,7 +52,7 @@ onMounted(async () => {
 
 <template>
   <div class="flex min-h-screen w-full gap-5 p-4 lg:p-6">
-    <aside class="glass hidden w-[236px] shrink-0 flex-col p-4 lg:flex lg:sticky lg:top-6 lg:h-[calc(100vh-3rem)] lg:self-start">
+    <aside class="glass card-pad-sm hidden w-[236px] shrink-0 flex-col lg:flex lg:sticky lg:top-6 lg:h-[calc(100vh-3rem)] lg:self-start">
       <div class="flex items-center gap-2 px-2 pb-6 pt-2">
         <AppLogo :size="32" />
         <div>
@@ -69,12 +71,19 @@ onMounted(async () => {
         >
           <AppIcon :name="item.icon" />
           <span>{{ item.label }}</span>
+          <span
+            v-if="item.to === '/reminders' && reminders.unread"
+            class="badge-count ml-auto"
+          >{{ reminders.unread }}</span>
         </RouterLink>
       </nav>
 
       <div class="mt-4 flex items-center gap-2 border-t px-2 pt-4" :style="{ borderColor: 'var(--color-border)' }">
-        <RouterLink to="/profile" class="shrink-0 rounded-full" aria-label="个人中心头像">
+        <RouterLink to="/profile" class="flex min-w-0 flex-1 items-center gap-2" aria-label="个人中心头像">
           <UserAvatar :size="32" />
+          <span class="min-w-0 truncate text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
+            {{ auth.user?.username || '用户' }}
+          </span>
         </RouterLink>
         <button class="btn btn-ghost !px-3" @click="theme.toggle()" :aria-label="theme.mode === 'light' ? '切换深色' : '切换浅色'">
           <AppIcon :name="theme.mode === 'light' ? 'moon' : 'sun'" />
@@ -101,7 +110,7 @@ onMounted(async () => {
 
     <RouterLink
       to="/reminders"
-      class="glass-strong fixed right-5 top-5 z-30 flex h-11 items-center justify-center gap-2 shadow-lg transition-[width,padding] lg:right-7 lg:top-7"
+      class="glass-strong fixed right-5 top-5 z-30 flex h-11 items-center justify-center gap-2 shadow-lg transition-[width,padding] lg:right-7 lg:top-auto lg:bottom-7"
       :class="reminders.unread ? 'rounded-full px-4' : 'w-11 rounded-full'"
       :aria-label="reminders.unread ? `待办提醒，${reminders.unread} 条未读` : '待办提醒，无未读'"
       data-testid="reminder-float"
@@ -115,7 +124,7 @@ onMounted(async () => {
     <transition name="fade">
       <div v-if="drawer" class="fixed inset-0 z-40 lg:hidden">
         <div class="absolute inset-0 bg-black/20" @click="drawer = false" />
-        <div class="glass-strong absolute left-3 top-3 bottom-3 w-[240px] p-4">
+        <div class="glass-strong card-pad-sm absolute left-3 top-3 bottom-3 w-[250px]">
           <div class="flex items-center justify-between pb-4">
             <span class="text-[13px] font-semibold">导航</span>
             <button class="btn btn-ghost !px-2" aria-label="关闭菜单" @click="drawer = false">
@@ -133,6 +142,10 @@ onMounted(async () => {
             >
               <AppIcon :name="item.icon" />
               <span>{{ item.label }}</span>
+              <span
+                v-if="item.to === '/reminders' && reminders.unread"
+                class="badge-count ml-auto"
+              >{{ reminders.unread }}</span>
             </RouterLink>
           </nav>
           <button class="btn btn-ghost mt-4 w-full" @click="theme.toggle()">

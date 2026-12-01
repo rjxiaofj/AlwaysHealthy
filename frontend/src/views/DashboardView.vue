@@ -90,13 +90,13 @@ onMounted(load)
 <template>
   <div class="flex flex-col gap-4">
     <section class="glass card-pad">
-      <div class="flex flex-wrap items-start justify-between gap-4">
-        <div>
+      <div class="page-head">
+        <div class="min-w-0">
           <p class="text-[12px]" :style="{ color: 'var(--color-text-tertiary)' }">健康概览</p>
-          <h1 class="mt-1 text-[24px] font-semibold leading-tight">
+          <h1 class="page-title mt-1">
             {{ auth.user?.username || '你好' }}，今天先完成能记录的部分
           </h1>
-          <p class="mt-2 max-w-[520px] text-[12px] leading-relaxed" :style="{ color: 'var(--color-text-secondary)' }">
+          <p class="page-subtitle max-w-[520px]">
             平台只展示已有数据得出的结论。没有测量记录的指标不会用默认值替代，需要补充时会明确标注。
           </p>
         </div>
@@ -108,16 +108,16 @@ onMounted(load)
           </span>
         </div>
         <div v-else class="flex flex-col items-end gap-2">
-          <span class="chip level-unknown">尚未评估</span>
-          <RouterLink to="/chat" class="btn btn-primary">开始评估</RouterLink>
+          <span class="chip chip-muted">尚未评估</span>
+          <RouterLink to="/chat" class="btn btn-primary">去采集信息</RouterLink>
         </div>
       </div>
     </section>
 
     <div class="grid gap-4 xl:grid-cols-[1.35fr_0.65fr]">
       <section class="glass card-pad">
-        <div class="mb-4 flex items-center justify-between">
-          <h2 class="text-[14px] font-semibold">五维风险提示</h2>
+        <div class="card-head">
+          <h2 class="card-title">五维风险提示</h2>
           <RouterLink to="/assessment" class="text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">查看依据</RouterLink>
         </div>
         <EmptyState v-if="emptyDimensions" title="还没有评估结果" description="通过智能助手描述基本情况后生成五维评估" action="去评估" @action="$router.push('/chat')" />
@@ -125,8 +125,7 @@ onMounted(load)
           <div
             v-for="item in assessment?.dimensions"
             :key="item.dimension"
-            class="rounded-[18px] border p-4"
-            :style="{ borderColor: 'var(--color-border)' }"
+            class="tile"
           >
             <div class="flex items-center justify-between">
               <span class="text-[13px] font-medium">{{ dimensionNames[item.dimension] || item.dimension }}</span>
@@ -144,8 +143,8 @@ onMounted(load)
 
       <div class="flex flex-col gap-4">
         <section class="glass card-pad">
-          <div class="mb-3 flex items-center justify-between">
-            <h2 class="text-[14px] font-semibold">今日任务</h2>
+          <div class="card-head">
+            <h2 class="card-title">今日任务</h2>
             <RouterLink to="/plans" class="text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">计划</RouterLink>
           </div>
           <EmptyState v-if="!todayTasks.length" title="今天没有待办任务" description="计划生效后每日任务会出现在这里" />
@@ -153,15 +152,14 @@ onMounted(load)
             <li
               v-for="task in todayTasks"
               :key="task.id"
-              class="flex items-start justify-between gap-3 rounded-[14px] border px-3 py-2"
-              :style="{ borderColor: 'var(--color-border)' }"
+              class="tile flex items-start justify-between gap-3"
             >
               <div class="min-w-0">
                 <p class="truncate text-[12px] font-medium">{{ task.title }}</p>
                 <p class="truncate text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">{{ task.completion_criteria }}</p>
               </div>
               <div class="flex shrink-0 items-center gap-2">
-                <span class="chip" :class="task.checkin_status === 'completed' ? 'level-low' : 'level-unknown'">
+                <span class="chip" :class="task.checkin_status === 'completed' ? 'chip-active' : 'chip-muted'">
                   {{ task.checkin_status === 'completed' ? '已完成' : '待完成' }}
                 </span>
                 <button
@@ -178,8 +176,8 @@ onMounted(load)
         </section>
 
         <section class="glass card-pad">
-          <div class="mb-3 flex items-center justify-between">
-            <h2 class="text-[14px] font-semibold">未读提醒</h2>
+          <div class="card-head">
+            <h2 class="card-title">未读提醒</h2>
             <div class="flex items-center gap-2">
               <span v-if="unreadThree.length" class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
                 {{ reminderStore.unread }} 条
@@ -202,14 +200,15 @@ onMounted(load)
     </div>
 
     <section class="glass card-pad">
-      <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <h2 class="text-[14px] font-semibold">指标趋势</h2>
+      <div class="card-head">
+        <h2 class="card-title">指标趋势</h2>
         <div class="flex flex-wrap gap-2">
           <button
             v-for="item in trends"
             :key="item.metric_code"
-            class="chip"
-            :class="selectedTrend?.metric_code === item.metric_code ? 'level-low' : ''"
+            class="chip chip-btn"
+            :class="{ 'is-selected': selectedTrend?.metric_code === item.metric_code }"
+            :aria-pressed="selectedTrend?.metric_code === item.metric_code"
             @click="activeMetric = item.metric_code"
           >
             {{ item.label }}

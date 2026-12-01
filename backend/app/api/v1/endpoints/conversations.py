@@ -51,6 +51,9 @@ async def conversation_detail(
 ):
     conversation = await conversation_service.get_conversation(session, user.id, conversation_id)
     runs = await chat_repo.runs_of_conversation(session, conversation.id)
+    # 最近一条等待用户确认的运行。刷新页面后前端靠它把确认卡片画回来，
+    # 只在最近五条 run 里找不够稳，这里按会话全量取一次。
+    pending_run = next((run for run in runs if run.status == "waiting_user"), None)
     return ok(
         request,
         {
@@ -66,6 +69,15 @@ async def conversation_detail(
                 }
                 for run in runs[:5]
             ],
+            "pending": (
+                {
+                    "run_id": str(pending_run.id),
+                    "status": pending_run.status,
+                    "meta": pending_run.meta,
+                }
+                if pending_run is not None
+                else None
+            ),
         },
     )
 

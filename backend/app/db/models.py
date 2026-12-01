@@ -64,6 +64,40 @@ class RefreshToken(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class WearableBinding(Base, TimestampMixin):
+    """一个用户对一个厂商只保留一条绑定。令牌加密存，状态只表达授权是否可用。"""
+
+    __tablename__ = "wearable_bindings"
+    __table_args__ = (UniqueConstraint("user_id", "provider", name="uq_wearable_binding_user_provider"),)
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    provider: Mapped[str] = mapped_column(String(32), default="huawei")
+    status: Mapped[str] = mapped_column(String(16), default="connected")
+    access_token_enc: Mapped[str] = mapped_column(Text)
+    refresh_token_enc: Mapped[str | None] = mapped_column(Text)
+    access_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    refresh_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    scope: Mapped[str | None] = mapped_column(Text)
+    external_user_id: Mapped[str | None] = mapped_column(String(128))
+    last_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str | None] = mapped_column(String(255))
+
+
+class WearableOAuthState(Base):
+    """OAuth 回调状态。只存随机值的哈希，用过即删，不在 URL 里携带用户身份。"""
+
+    __tablename__ = "wearable_oauth_states"
+    __table_args__ = (UniqueConstraint("state_hash", name="uq_wearable_oauth_state_hash"),)
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    provider: Mapped[str] = mapped_column(String(32), default="huawei")
+    state_hash: Mapped[str] = mapped_column(String(64))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class HealthProfile(Base, TimestampMixin):
     __tablename__ = "health_profiles"
 

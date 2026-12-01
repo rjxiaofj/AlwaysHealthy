@@ -35,5 +35,14 @@ export const useReminderStore = defineStore('reminders', () => {
     if (row) row.read_at = new Date().toISOString()
   }
 
-  return { items, loading, unread, load, read }
+  async function readAll() {
+    const result = await reminderApi.readAll()
+    const stamp = new Date().toISOString()
+    for (const item of items.value) {
+      if (!item.read_at) item.read_at = stamp
+    }
+    return result.updated
+  }
+
+  return { items, loading, unread, load, read, readAll }
 })

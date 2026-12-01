@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, File, Query, Request, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import admin_user, db_session, request_id
@@ -199,9 +199,10 @@ async def workflow_stats(
 async def knowledge_status(
     request: Request,
     user: User = Depends(admin_user),
+    session: AsyncSession = Depends(db_session),
 ):
     retriever = getattr(request.app.state, "retriever", None)
-    return ok(request, admin_service.knowledge_status(retriever))
+    return ok(request, await admin_service.knowledge_status(session, retriever))
 
 
 @router.get("/knowledge/sources")
@@ -237,6 +238,30 @@ async def knowledge_source_detail(
     user: User = Depends(admin_user),
 ):
     return ok(request, knowledge_service.detail_of(source_id))
+
+
+@router.post("/knowledge/import")
+async def import_knowledge_source(
+    request: Request,
+    file: UploadFile = File(...),
+    user: User = Depends(admin_user),
+    session: AsyncSession = Depends(db_session),
+):
+    """导入已经切好的 Markdown。文件头有 source_id 就沿用，否则按文件名生成。"""
+    content = await file.read(2 * 1024 * 1024 + 1)
+    data = await knowledge_service.import_source(session, file.filename or "upload.md", content)
+    chat_repo.audit(
+        session,
+        actor_user_id=user.id,
+        action="import_knowledge_source",
+        resource_type="knowledge_source",
+        resource_id=data.get("source_id", ""),
+        result="success",
+        request_id=request_id(request),
+    )
+    await session.commit()
+    _apply_retriever(request)
+    return ok(request, data, "资料已导入")
 
 
 @router.post("/knowledge/sources")

@@ -11,6 +11,8 @@
   --color-border: rgba(35, 40, 50, 0.08);
   --color-glass-border: rgba(255, 255, 255, 0.78);
   --color-shadow: rgba(25, 31, 43, 0.08);
+  --color-surface-active: rgba(23, 25, 29, 0.06);
+  --color-on-danger: #ffffff;
   --color-primary: #17191d;
   --color-success: #279b62;
   --color-warning: #d88924;
@@ -21,6 +23,7 @@
   --glass-blur-panel: 24px;
   --radius-card: 24px;
   --radius-control: 16px;
+  --radius-sub: 14px;
 }
 
 [data-theme='dark'] {
@@ -36,6 +39,8 @@
   --color-border: rgba(255, 255, 255, 0.1);
   --color-glass-border: rgba(255, 255, 255, 0.16);
   --color-shadow: rgba(0, 0, 0, 0.24);
+  --color-surface-active: rgba(255, 255, 255, 0.1);
+  --color-on-danger: #ffffff;
   --color-primary: #f4f5f7;
 }
 
@@ -103,6 +108,69 @@ body::before {
 
 .card-pad {
   padding: 22px;
+}
+
+/* 页面与卡片的排版只有这几档，模板里不要再各写一套字号与间距 */
+.page-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.page-title {
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.page-subtitle {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.card-title {
+  margin: 0 0 12px;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.card-head .card-title {
+  margin-bottom: 0;
+}
+
+.card-pad-sm {
+  padding: 16px;
+}
+
+/* 二级面：列表项、统计块、抽屉里的条目都用这一种描边与圆角 */
+.tile {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sub);
+  padding: 12px;
+}
+
+.metric-value {
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.metric-label {
+  font-size: 11px;
+  color: var(--color-text-tertiary);
 }
 
 .btn {
@@ -193,6 +261,60 @@ body::before {
   line-height: 1.5;
   background: rgba(133, 139, 150, 0.12);
   color: var(--color-text-secondary);
+}
+
+/* 可点的 chip 与纯展示的 chip 分开：筛选组需要手型、hover 与键盘焦点 */
+.chip-btn {
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: background 160ms ease, color 160ms ease, border-color 160ms ease;
+}
+
+.chip-btn:hover {
+  border-color: var(--color-border);
+}
+
+.chip-btn:focus-visible {
+  outline: 2px solid var(--color-info);
+  outline-offset: 2px;
+}
+
+.chip-btn.is-selected,
+.chip.is-selected {
+  background: var(--color-primary);
+  color: var(--color-bg);
+}
+
+/* 状态 chip 不用风险色，风险色只留给 RiskBadge 与评估结果 */
+.chip-active {
+  color: var(--color-success);
+  background: rgba(39, 155, 98, 0.12);
+}
+
+.chip-muted {
+  color: var(--color-neutral);
+  background: rgba(133, 139, 150, 0.14);
+}
+
+.badge-count {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--color-danger);
+  color: var(--color-on-danger);
+  font-size: 10px;
+  line-height: 18px;
+  text-align: center;
+}
+
+.list-item {
+  border-color: transparent;
+}
+
+.list-item.is-selected {
+  background: var(--color-surface-active);
+  border-color: var(--color-border);
 }
 
 /* 登录页身份选项卡。选中态沿用导航的高亮配色，浅色/深色主题都自动跟着变量走 */

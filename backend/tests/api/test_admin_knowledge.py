@@ -96,6 +96,108 @@ async def test_regular_user_cannot_manage_knowledge(client, auth) -> None:
     ).status_code == 403
 
 
+# ---------- 历史资料按文件头编号定位 ----------
+
+
+async def test_detail_finds_file_by_metadata_source_id(client, monkeypatch, knowledge_dir) -> None:
+    """仓库里的 md 文件名与 source_id 不同，编辑资料不能因此报「资料不存在」。"""
+    _, headers = await _admin(client, monkeypatch)
+    (knowledge_dir / "hypertension_named_title.md").write_text(
+        "---\n"
+        "source_id: KB_CN_HYPERTENSION_CUSTOM\n"
+        "title: 高血压指南\n"
+        "issuing_org: 测试机构\n"
+        "document_type: guideline\n"
+        "version: '2024'\n"
+        "effective_status: active\n"
+        "dimensions: [cardiovascular]\n"
+        "---\n\n"
+        "## 测量\n\n"
+        + BODY,
+        encoding="utf-8",
+    )
+
+    response = await client.get(
+        "/api/v1/admin/knowledge/sources/KB_CN_HYPERTENSION_CUSTOM", headers=headers
+    )
+    assert response.status_code == 200, response.text
+    data = response.json()["data"]
+    assert data["source_id"] == "KB_CN_HYPERTENSION_CUSTOM"
+    assert data["body"].startswith("## 测量")
+
+
+# ---------- 导入已切分的 Markdown ----------
+
+
+async def test_import_markdown_with_front_matter(client, monkeypatch, session, knowledge_dir) -> None:
+    _, headers = await _admin(client, monkeypatch)
+    content = (
+        "---\n"
+        "source_id: KB_IMPORT_HYPER\n"
+        "title: 导入的高血压资料\n"
+        "issuing_org: 测试机构\n"
+        "document_type: guideline\n"
+        "effective_status: active\n"
+        "dimensions: [cardiovascular]\n"
+        "---\n\n"
+        "## 测量要点\n\n"
+        "家庭自测血压应在安静状态下坐位休息五分钟，连续测量两次取平均值。"
+    ).encode()
+
+    response = await client.post(
+        "/api/v1/admin/knowledge/import",
+        headers=headers,
+        files={"file": ("hypertension.md", content, "text/markdown")},
+    )
+    assert response.status_code == 200, response.text
+    data = response.json()["data"]
+    assert data["source_id"] == "KB_IMPORT_HYPER"
+    assert (knowledge_dir / "KB_IMPORT_HYPER.md").is_file()
+
+    detail = await client.get("/api/v1/admin/knowledge/sources/KB_IMPORT_HYPER", headers=headers)
+    assert detail.status_code == 200
+    assert detail.json()["data"]["sections"][0]["chapter"] == "测量要点"
+
+
+async def test_import_markdown_without_front_matter_uses_filename(client, monkeypatch, knowledge_dir) -> None:
+    _, headers = await _admin(client, monkeypatch)
+    content = "## 饮食\n\n每天蔬菜三百到五百克，主食一半换成全谷物，少喝含糖饮料，规律三餐并控制总能量。".encode()
+
+    response = await client.post(
+        "/api/v1/admin/knowledge/import",
+        headers=headers,
+        files={"file": ("diet_note.md", content, "text/markdown")},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["data"]["source_id"] == "diet_note"
+
+
+async def test_import_rejects_non_markdown(client, monkeypatch, knowledge_dir) -> None:
+    _, headers = await _admin(client, monkeypatch)
+    response = await client.post(
+        "/api/v1/admin/knowledge/import",
+        headers=headers,
+        files={"file": ("note.txt", b"plain text", "text/plain")},
+    )
+    assert response.status_code == 422
+    assert "md" in response.json()["message"]
+
+
+async def test_import_conflict_keeps_existing_file(client, monkeypatch, knowledge_dir) -> None:
+    _, headers = await _admin(client, monkeypatch)
+    (knowledge_dir / "KB_DUP.md").write_text(
+        "---\nsource_id: KB_DUP\ntitle: 已存在\n---\n\n" + BODY, encoding="utf-8"
+    )
+    content = "---\nsource_id: KB_DUP\ntitle: 重复\n---\n\n" + BODY
+    response = await client.post(
+        "/api/v1/admin/knowledge/import",
+        headers=headers,
+        files={"file": ("KB_DUP.md", content.encode(), "text/markdown")},
+    )
+    assert response.status_code == 409
+    assert "已经存在" in response.json()["message"]
+
+
 # ---------- 新建 ----------
 
 

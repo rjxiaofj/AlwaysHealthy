@@ -3,14 +3,14 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agents import intervention, risk_assessment
+from app.agents import intervention, report, risk_assessment
 from app.agents.profile_validator import validate as validate_profile
 from app.api.deps import current_user, db_session
 from app.core.exceptions import InvalidHealthData, NotFound
 from app.core.response import ok, paged
 from app.db.models import RiskAssessment, User
 from app.repositories import health as repo
-from app.services import assessment_service, profile_service
+from app.services import assessment_service, profile_service, report_service
 
 router = APIRouter(tags=["assessment"])
 
@@ -40,6 +40,16 @@ async def create_assessment(
         profile_version=version,
         risk_result=risk,
         recommendations=recommendations,
+    )
+    # 直连评估也必须落一份报告。只有走助手里确认计划的链路才写报告时，
+    # 在评估页操作的用户报告中心永远是空的，与「评估到报告」的链路承诺不符。
+    # 每次评估都是独立记录，报告按 assessment_id 一一对应，不需要额外幂等键。
+    report_payload = report.build_assessment_report(snapshot, risk, recommendations, None)
+    await report_service.save_report(
+        session,
+        user.id,
+        payload=report_payload,
+        assessment_id=assessment.id,
     )
     detail = await assessment_service.detail(session, user.id, assessment.id)
     return ok(request, detail)
