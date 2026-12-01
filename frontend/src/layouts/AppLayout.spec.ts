@@ -14,18 +14,19 @@ vi.mock('@/api', () => ({
 
 const EMPTY = { template: '<div />' }
 
-async function mountLayout() {
+async function mountLayout(path = '/') {
   const pinia = createPinia()
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
       { path: '/', component: EMPTY },
+      { path: '/chat', component: EMPTY },
       { path: '/profile', component: EMPTY },
       { path: '/reminders', component: EMPTY },
       { path: '/login', component: EMPTY },
     ],
   })
-  await router.push('/')
+  await router.push(path)
   await router.isReady()
   const wrapper = mount(AppLayout, { global: { plugins: [pinia, router], stubs: { RouterView: true } } })
   await flushPromises()
@@ -78,5 +79,15 @@ describe('前台状态栏与待办浮窗', () => {
 
     expect(next.getAttribute('aria-label')).toBe('切换深色')
     expect(wrapper.get('[data-testid="app-logo"]').attributes('src')).toBe('/logo.png')
+  })
+
+  it('聊天页把待办浮窗抬离输入栏，其余页面留在右下角', async () => {
+    const chat = await mountLayout('/chat')
+    expect(chat.get('[data-testid="reminder-float"]').classes()).toContain('lg:bottom-24')
+
+    const home = await mountLayout('/')
+    const homeFloat = home.get('[data-testid="reminder-float"]')
+    expect(homeFloat.classes()).toContain('lg:bottom-7')
+    expect(homeFloat.classes()).not.toContain('lg:bottom-24')
   })
 })

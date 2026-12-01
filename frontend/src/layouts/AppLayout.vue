@@ -18,6 +18,10 @@ const route = useRoute()
 const router = useRouter()
 const drawer = ref(false)
 
+// 聊天页底部是输入栏与「发送」按钮，悬浮提醒固定在右下角会压住它（桌面端实测遮挡 31×35）。
+// 聊天页把浮窗抬高到输入栏之上，其余页面保持在右下角，功能不隐藏。
+const floatBottom = computed(() => (route.path === '/chat' ? 'lg:bottom-24' : 'lg:bottom-7'))
+
 const baseNav = [
   { to: '/', label: '健康首页', icon: 'home' as const },
   { to: '/chat', label: '智能助手', icon: 'chat' as const },
@@ -110,8 +114,8 @@ onMounted(async () => {
 
     <RouterLink
       to="/reminders"
-      class="glass-strong fixed right-5 top-5 z-30 flex h-11 items-center justify-center gap-2 shadow-lg transition-[width,padding] lg:right-7 lg:top-auto lg:bottom-7"
-      :class="reminders.unread ? 'rounded-full px-4' : 'w-11 rounded-full'"
+      class="glass-strong fixed right-5 top-5 z-30 flex h-11 items-center justify-center gap-2 shadow-lg transition-[width,padding] lg:right-7 lg:top-auto"
+      :class="[floatBottom, reminders.unread ? 'rounded-full px-4' : 'w-11 rounded-full']"
       :aria-label="reminders.unread ? `待办提醒，${reminders.unread} 条未读` : '待办提醒，无未读'"
       data-testid="reminder-float"
     >

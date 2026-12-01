@@ -873,6 +873,21 @@ CI 上一向是绿的、只要 25 秒，因为 `.env` 不入库、密钥为空�
 | DOCKER-04 | 重建并 up -d | 容器 healthy、知识库可写、导入路由在 OpenAPI | 通过；/srv/knowledge rw=true；`/admin/knowledge/import` 已注册 | 无 |
 | UI-FIX-01 | 前端产物检索 | 收起会话列表、思考动画、导入 Markdown 均在产物中 | 通过 | 无 |
 
+## 2026-12-01 悬浮提醒压住聊天发送按钮
+
+用户反馈「按钮不见了」的复核。八项需求在源码、`frontend/dist` 与容器产物三处一致，逐个在 8085/8086 实跑确认（CDP 驱动 headless Chrome 取 DOM 几何）。复核中发现一处真实缺陷：桌面端悬浮提醒固定右下角 `lg:bottom-7`，在 `/chat` 上压住底部输入栏的「发送」按钮（1440×900 与 1280×800 均遮挡约 31×35px，elementFromPoint 命中浮窗）。其余页面无遮挡。
+
+修复：`AppLayout.vue` 新增 `floatBottom` 计算属性，`/chat` 用 `lg:bottom-24` 把浮窗抬到输入栏上方，其余页面维持 `lg:bottom-7`，功能不隐藏。补 `AppLayout.spec.ts` 用例锁定两档类名。
+
+| 编号 | 输入 | 期望 | 实际 | 失败位置 |
+|---|---|---|---|---|
+| UI-FLOAT-01 | 1440×900 打开 /chat，取浮窗与发送按钮矩形 | 不重叠 | 修复前 `blockedInteractive=["BUTTON:发送"]`，修复后空，浮窗 y 由 828 升到 760 | `src/layouts/AppLayout.vue` |
+| UI-FLOAT-02 | 首页/评估/计划/趋势/报告/提醒逐个扫描浮窗下可交互元素 | 全部为空 | 全部为空 | 无 |
+| UI-FLOAT-03 | 390×844 移动端 /chat | 浮窗在右上，不压底部发送 | 无重叠 | 无 |
+| UI-ALIGN-01 | 空账号与加两条既往史后个人中心 | 基础信息底=右侧两卡合底；体检资料高=隐私授权高 | 两种数据下 check1/check2 均 aligned=true | 无 |
+| KB-EDIT-02 | 后台打开并改标题保存导入的 md | 无「资料不存在」，保存后回显新标题 | 通过 | 无 |
+| BASE-10 | 前端 vitest / type-check / build / size | 通过且在预算内 | 272 passed；52.3/58、113.7/115、46.8/60 | 无 |
+
 ## 已知取舍
 
 
