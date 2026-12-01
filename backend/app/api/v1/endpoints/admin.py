@@ -47,6 +47,26 @@ async def analytics(
     return ok(request, await admin_service.analytics(session))
 
 
+@router.get("/audit-timeline")
+async def audit_timeline(
+    request: Request,
+    user: User = Depends(admin_user),
+    session: AsyncSession = Depends(db_session),
+):
+    """审计折线：近 14 天每个动作一条线，外加失败明细，供折线下方当日志看。"""
+    return ok(request, await admin_service.audit_timeline(session))
+
+
+@router.get("/incidents/overview")
+async def incident_overview(
+    request: Request,
+    user: User = Depends(admin_user),
+    session: AsyncSession = Depends(db_session),
+):
+    """安全事件可视化：分级分布、处置进度、近 7 天发生趋势。"""
+    return ok(request, await admin_service.incident_overview(session))
+
+
 @router.get("/users")
 async def list_users(
     request: Request,

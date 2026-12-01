@@ -10,6 +10,8 @@ import type {
   AdminUser,
   AgentStatus,
   AuditLog,
+  AuditTimeline,
+  IncidentOverview,
   RuntimeConfig,
   SecurityIncident,
   ServiceStatus,
@@ -50,6 +52,10 @@ const auditTotal = ref(0)
 const auditPage = ref(1)
 const auditAction = ref('')
 const auditFailed = ref(false)
+const auditTimeline = ref<AuditTimeline | null>(null)
+const auditTimelineFailed = ref(false)
+const incidentOverview = ref<IncidentOverview | null>(null)
+const incidentOverviewFailed = ref(false)
 const incidents = ref<SecurityIncident[]>([])
 const incidentStatus = ref('')
 const incidentSeverity = ref('')
@@ -85,11 +91,34 @@ const auditActionItems = computed(() =>
   (analytics.value?.audit_top_actions ?? []).map((item) => ({ label: item.action, value: item.count })),
 )
 
-// 审计页顶部概况：本页成功/失败计数，比一屏看不出重点的堆叠行有用
-const auditStats = computed(() => {
-  const list = audits.value
-  const fail = list.filter((item) => item.result !== 'success').length
-  return { total: auditTotal.value, fail, ok: list.length - fail }
+// 审计折线：后端已经按动作分好线、按天补 0。颜色按序轮转，深色主题自动跟随。
+const AUDIT_SERIES_COLORS = [
+  'var(--color-info)',
+  'var(--color-success)',
+  'var(--color-warning)',
+  'var(--color-danger)',
+  '#8b5cf6',
+  '#0891b2',
+  'var(--color-neutral)',
+]
+const auditSeries = computed(() =>
+  (auditTimeline.value?.series ?? []).map((item, index) => ({
+    name: item.name,
+    color: AUDIT_SERIES_COLORS[index % AUDIT_SERIES_COLORS.length],
+    points: item.points,
+  })),
+)
+
+// 安全事件近 7 天发生趋势，单线，红色表示「事件在增加」这件事本身值得注意。
+const incidentTrendSeries = computed(() => {
+  const data = incidentOverview.value
+  if (!data) return []
+  return [{ name: '新增事件', color: 'var(--color-danger)', points: data.occurred_trend }]
+})
+
+const resolutionPercent = computed(() => {
+  const rate = incidentOverview.value?.resolution_rate ?? 0
+  return Math.round(rate * 100)
 })
 
 // 结果徽标配色：成功用主色，失败/拒绝用危险色，忽略用灰
@@ -137,6 +166,8 @@ async function loadActive() {
       status: statusFilter.value || undefined,
     }),
     adminApi.audits(auditPage.value, pageSize, { action: auditAction.value || undefined }),
+    adminApi.auditTimeline(),
+    adminApi.incidentOverview(),
     adminApi.incidents(20, incidentStatus.value || undefined, incidentSeverity.value || undefined),
     adminApi.runtime(),
     adminApi.agents(),
@@ -144,7 +175,7 @@ async function loadActive() {
     adminApi.knowledge(),
   ])
 
-  const [svc, ov, an, us, au, inc, rt, ag, ws, kn] = results
+  const [svc, ov, an, us, au, at, io, inc, rt, ag, ws, kn] = results
   const failures: string[] = []
   if (svc.status === 'fulfilled') services.value = svc.value
   else { servicesFailed.value = true; failures.push(msg(svc.reason)) }
@@ -156,6 +187,10 @@ async function loadActive() {
   else { usersFailed.value = true; failures.push(msg(us.reason)) }
   if (au.status === 'fulfilled') { audits.value = au.value.items; auditTotal.value = au.value.total }
   else { auditFailed.value = true; failures.push(msg(au.reason)) }
+  if (at.status === 'fulfilled') auditTimeline.value = at.value
+  else { auditTimelineFailed.value = true; failures.push(msg(at.reason)) }
+  if (io.status === 'fulfilled') incidentOverview.value = io.value
+  else { incidentOverviewFailed.value = true; failures.push(msg(io.reason)) }
   if (inc.status === 'fulfilled') incidents.value = inc.value
   else { incidentsFailed.value = true; failures.push(msg(inc.reason)) }
   if (rt.status === 'fulfilled') { runtime.value = rt.value; runtimeForm.value = { ...rt.value } }
@@ -240,6 +275,8 @@ async function resolve(item: SecurityIncident) {
     const updated = await adminApi.resolveIncident(item.id)
     incidents.value = incidents.value.map((row) => (row.id === item.id ? updated : row))
     toast.success('事件已处置')
+    // 处置后处置率与未处置数会变，补拉一次可视化数据，避免图还是旧的
+    await loadActive()
   } catch (error) {
     toast.error(msg(error))
   } finally {
@@ -336,8 +373,7 @@ function severityClass(value: string | null): string {
                 { label: '今日新增账号', value: overview.new_users_today },
               ]"
               :key="row.label"
-              class="tile"
-              :style="{ background: 'var(--color-bg-secondary)' }"
+              class="tile tile-card"
             >
               <div class="metric-label">{{ row.label }}</div>
               <div class="metric-value mt-1">{{ row.value }}</div>
@@ -356,8 +392,7 @@ function severityClass(value: string | null): string {
             <div
               v-for="row in serviceRows"
               :key="row.label"
-              class="tile flex items-center justify-between"
-              :style="{ background: 'var(--color-bg-secondary)' }"
+              class="tile tile-card flex items-center justify-between"
             >
               <span class="text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">{{ row.label }}</span>
               <span class="text-[13px] font-medium">{{ row.value }}</span>
@@ -373,11 +408,11 @@ function severityClass(value: string | null): string {
               <span class="chip">{{ analytics.range.start }} 至 {{ analytics.range.end }}</span>
             </div>
             <div class="grid gap-3 sm:grid-cols-2">
-              <div class="tile" :style="{ background: 'var(--color-bg-secondary)' }">
+              <div class="tile tile-card">
                 <div class="text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">新增账号</div>
                 <div class="metric-value mt-1">{{ analytics.totals.new_users }}</div>
               </div>
-              <div class="tile" :style="{ background: 'var(--color-bg-secondary)' }">
+              <div class="tile tile-card">
                 <div class="text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">登录失败</div>
                 <div class="metric-value mt-1" :style="{ color: 'var(--color-danger)' }">
                   {{ analytics.totals.login_fails }}
@@ -454,12 +489,11 @@ function severityClass(value: string | null): string {
             </select>
             <button class="btn btn-ghost" type="button" @click="applyFilters">筛选</button>
           </div>
-          <div v-if="users.length" class="flex flex-col gap-2">
+          <div v-if="users.length" class="mt-3 flex flex-col gap-2">
             <article
               v-for="item in users"
               :key="item.id"
-              class="tile flex flex-wrap items-center gap-2"
-              :style="{ background: 'var(--color-bg-secondary)' }"
+              class="tile tile-card flex flex-wrap items-center gap-2"
             >
               <span class="text-[13px] font-medium">{{ item.username }}</span>
               <span class="chip">{{ item.role === 'admin' ? '管理员' : '普通用户' }}</span>
@@ -511,77 +545,166 @@ function severityClass(value: string | null): string {
         </section>
       </template>
 
-      <!-- 审计 -->
+      <!-- 审计：折线图集中所有动作，失败明细压在折线图下方 -->
       <template v-else-if="active === 'audit'">
         <section class="glass card-pad">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <h2 class="card-title">审计日志</h2>
+            <h2 class="card-title">操作趋势</h2>
+            <span v-if="auditTimeline" class="chip">近 {{ auditTimeline.range.days }} 天累计 {{ auditTimeline.total }} 条</span>
+          </div>
+          <p class="mt-1 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+            每类动作一条线，按天统计。线突然冲高或长期为 0，多半是某类操作异常或链路断了。
+          </p>
+          <div class="mt-4">
+            <AdminTrendChart v-if="auditSeries.length" :series="auditSeries" />
+            <EmptyState
+              v-else
+              :title="auditTimelineFailed ? '操作趋势读取失败' : '近 14 天没有操作记录'"
+              :description="auditTimelineFailed ? '请稍后点「刷新」重试' : ''"
+            />
+          </div>
+        </section>
+
+        <!-- 折线图下方：失败与拒绝明细，管理员直接在这里逐条看日志 -->
+        <section class="glass card-pad">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h2 class="card-title">失败与拒绝记录</h2>
+            <span v-if="auditTimeline" class="chip" :class="auditTimeline.failure_total ? 'audit-fail' : 'chip-muted'">
+              最近 {{ auditTimeline.failure_total }} 条
+            </span>
+          </div>
+          <div v-if="auditTimeline && auditTimeline.failures.length" class="mt-3 flex flex-col gap-2">
+            <article
+              v-for="item in auditTimeline.failures"
+              :key="item.id"
+              class="tile tile-card flex flex-wrap items-center gap-2"
+            >
+              <span class="chip" :class="auditResultTone(item.result)">{{ item.result }}</span>
+              <span class="text-[13px] font-medium">{{ item.action }}</span>
+              <span class="text-[12px] truncate" :style="{ color: 'var(--color-text-secondary)' }" :title="`${item.resource_type} / ${item.resource_id}`">
+                {{ item.resource_type }} / {{ item.resource_id }}
+              </span>
+              <span class="ml-auto text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+                {{ item.actor_user_id ? item.actor_user_id.slice(0, 8) : '系统' }} · {{ formatTime(item.created_at) }}
+              </span>
+            </article>
+          </div>
+          <EmptyState
+            v-else-if="!auditTimelineFailed"
+            title="没有失败或拒绝记录"
+            description="登录失败、越权拒绝等异常操作会在这里集中显示"
+          />
+          <EmptyState
+            v-else
+            title="失败记录读取失败"
+            description="请稍后点「刷新」重试"
+          />
+        </section>
+
+        <!-- 全部审计记录：折线看趋势、失败看异常，逐条排查时仍需要一张可按动作过滤的表 -->
+        <section class="glass card-pad">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h2 class="card-title">全部审计记录</h2>
             <span class="chip">共 {{ auditTotal }} 条</span>
           </div>
-
-          <!-- 概览条：一屏先看到总量与失败占比，再看明细 -->
-          <div class="mt-3 grid gap-2 sm:grid-cols-3">
-            <div class="tile audit-stat" :style="{ background: 'var(--color-bg-secondary)' }">
-              <span class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">累计记录</span>
-              <span class="metric-value mt-1 !text-[20px]">{{ auditStats.total }}</span>
-            </div>
-            <div class="tile audit-stat" :style="{ background: 'var(--color-bg-secondary)' }">
-              <span class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">本页成功</span>
-              <span class="metric-value mt-1 !text-[20px]" :style="{ color: 'var(--color-success, #2f9e6e)' }">{{ auditStats.ok }}</span>
-            </div>
-            <div class="tile audit-stat" :style="{ background: 'var(--color-bg-secondary)' }">
-              <span class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">本页失败</span>
-              <span class="metric-value mt-1 !text-[20px]" :style="{ color: 'var(--color-danger)' }">{{ auditStats.fail }}</span>
-            </div>
-          </div>
-
           <div class="mt-3 flex flex-wrap gap-2">
             <input v-model="auditAction" class="field w-auto" placeholder="动作（如 login）" @keyup.enter="applyFilters" />
             <button class="btn btn-ghost" type="button" @click="applyFilters">筛选</button>
           </div>
-
-          <!-- 表格化：动作/结果/对象/操作人/时间分列对齐，扫读比堆叠行快 -->
-          <div v-if="audits.length" class="audit-table mt-4">
-            <div class="audit-row audit-head">
-              <span>动作</span>
-              <span>结果</span>
-              <span>对象</span>
-              <span>操作人</span>
-              <span>时间</span>
-            </div>
-            <div v-for="item in audits" :key="item.id" class="audit-row">
-              <span class="truncate text-[13px] font-medium" :title="item.action">{{ item.action }}</span>
-              <span>
-                <span class="chip" :class="auditResultTone(item.result)">{{ item.result }}</span>
-              </span>
-              <span class="truncate text-[12px]" :style="{ color: 'var(--color-text-secondary)' }" :title="`${item.resource_type} / ${item.resource_id}`">
+          <div v-if="audits.length" class="mt-4 flex flex-col gap-2">
+            <article
+              v-for="item in audits"
+              :key="item.id"
+              class="tile tile-card flex flex-wrap items-center gap-2"
+            >
+              <span class="chip" :class="auditResultTone(item.result)">{{ item.result }}</span>
+              <span class="text-[13px] font-medium">{{ item.action }}</span>
+              <span class="text-[12px] truncate" :style="{ color: 'var(--color-text-secondary)' }" :title="`${item.resource_type} / ${item.resource_id}`">
                 {{ item.resource_type }} / {{ item.resource_id }}
               </span>
-              <span class="truncate text-[12px]" :style="{ color: 'var(--color-text-tertiary)' }">
-                {{ item.actor_user_id ? item.actor_user_id.slice(0, 8) : '系统' }}
-                <template v-if="item.request_id"> · {{ item.request_id.slice(0, 8) }}</template>
+              <span class="ml-auto text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+                {{ item.actor_user_id ? item.actor_user_id.slice(0, 8) : '系统' }} · {{ formatTime(item.created_at) }}
               </span>
-              <span class="text-[12px]" :style="{ color: 'var(--color-text-tertiary)' }">{{ formatTime(item.created_at) }}</span>
+            </article>
+            <div v-if="auditPageCount > 1" class="mt-2 flex items-center justify-end gap-2">
+              <span class="text-[11px]" :style="{ color: 'var(--color-text-secondary)' }">第 {{ auditPage }} / {{ auditPageCount }} 页</span>
+              <button class="btn btn-ghost" type="button" :disabled="auditPage <= 1" @click="goAuditPage(auditPage - 1)">上一页</button>
+              <button class="btn btn-ghost" type="button" :disabled="auditPage >= auditPageCount" @click="goAuditPage(auditPage + 1)">下一页</button>
             </div>
           </div>
-          <div v-if="audits.length && auditPageCount > 1" class="mt-3 flex items-center justify-end gap-2">
-            <span class="text-[11px]" :style="{ color: 'var(--color-text-secondary)' }">第 {{ auditPage }} / {{ auditPageCount }} 页</span>
-            <button class="btn btn-ghost" type="button" :disabled="auditPage <= 1" @click="goAuditPage(auditPage - 1)">上一页</button>
-            <button class="btn btn-ghost" type="button" :disabled="auditPage >= auditPageCount" @click="goAuditPage(auditPage + 1)">下一页</button>
-          </div>
           <EmptyState
-            v-else-if="!audits.length"
+            v-else
             :title="auditFailed ? '审计读取失败' : '暂无审计'"
             :description="auditFailed ? '请稍后点「刷新」重试' : '操作留痕会显示在这里'"
           />
         </section>
       </template>
 
-      <!-- 安全事件 -->
+      <!-- 安全事件：先给能看懂的图，再列明细 -->
       <template v-else-if="active === 'incidents'">
         <section class="glass card-pad">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <h2 class="card-title">安全事件</h2>
+            <h2 class="card-title">事件概况</h2>
+            <span v-if="incidentOverview" class="chip">{{ incidentOverview.range.start }} 至 {{ incidentOverview.range.end }}</span>
+          </div>
+          <div v-if="incidentOverview" class="grid gap-3 sm:grid-cols-3">
+            <div class="tile tile-card">
+              <div class="metric-label">事件总数</div>
+              <div class="metric-value mt-1">{{ incidentOverview.total }}</div>
+            </div>
+            <div class="tile tile-card">
+              <div class="metric-label">未处置</div>
+              <div class="metric-value mt-1" :style="{ color: incidentOverview.open_total ? 'var(--color-danger)' : 'var(--color-text-primary)' }">
+                {{ incidentOverview.open_total }}
+              </div>
+            </div>
+            <div class="tile tile-card">
+              <div class="metric-label">处置率</div>
+              <div class="metric-value mt-1" :style="{ color: 'var(--color-success)' }">{{ resolutionPercent }}%</div>
+            </div>
+          </div>
+
+          <div v-if="incidentOverview" class="mt-4 grid gap-4 lg:grid-cols-2">
+            <div class="tile tile-card">
+              <div class="text-[12px] font-medium" :style="{ color: 'var(--color-text-secondary)' }">按级别分布</div>
+              <div class="mt-3">
+                <AdminBarChart :items="incidentOverview.by_severity" empty-text="没有安全事件" />
+              </div>
+            </div>
+            <div class="tile tile-card">
+              <div class="text-[12px] font-medium" :style="{ color: 'var(--color-text-secondary)' }">处置进度</div>
+              <div class="mt-4">
+                <div class="h-3 w-full overflow-hidden rounded-full" :style="{ background: 'var(--color-bg-secondary)' }">
+                  <div
+                    class="h-full rounded-full transition-all"
+                    :style="{ width: `${resolutionPercent}%`, background: 'var(--color-success)' }"
+                  />
+                </div>
+                <div class="mt-2 flex items-center justify-between text-[12px]">
+                  <span :style="{ color: 'var(--color-text-secondary)' }">已处置 {{ incidentOverview.resolved_total }}</span>
+                  <span :style="{ color: 'var(--color-text-tertiary)' }">未处置 {{ incidentOverview.open_total }}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div v-if="incidentOverview" class="mt-4">
+            <div class="text-[12px] font-medium" :style="{ color: 'var(--color-text-secondary)' }">近 {{ incidentOverview.range.days }} 天发生趋势</div>
+            <div class="mt-2">
+              <AdminTrendChart :series="incidentTrendSeries" />
+            </div>
+          </div>
+
+          <EmptyState
+            v-if="!incidentOverview"
+            :title="incidentOverviewFailed ? '事件概况读取失败' : '暂无数据'"
+            :description="incidentOverviewFailed ? '请稍后点「刷新」重试' : '连续登录失败达到阈值时会生成安全事件'"
+          />
+        </section>
+
+        <section class="glass card-pad">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h2 class="card-title">事件明细</h2>
             <span class="chip">最近 {{ incidents.length }} 条</span>
           </div>
           <div class="mt-3 flex flex-wrap gap-2">
@@ -598,12 +721,11 @@ function severityClass(value: string | null): string {
             </select>
             <button class="btn btn-ghost" type="button" @click="applyFilters">筛选</button>
           </div>
-          <div v-if="incidents.length" class="flex flex-col gap-2">
+          <div v-if="incidents.length" class="mt-3 flex flex-col gap-2">
             <article
               v-for="item in incidents"
               :key="item.id"
-              class="tile"
-              :style="{ background: 'var(--color-bg-secondary)' }"
+              class="tile tile-card"
             >
               <div class="flex flex-wrap items-center gap-2">
                 <span class="chip" :class="severityClass(item.severity)">{{ item.severity || '未分级' }}</span>
@@ -671,8 +793,7 @@ function severityClass(value: string | null): string {
             <div
               v-for="item in agents"
               :key="item.name"
-              class="tile flex items-center justify-between"
-              :style="{ background: 'var(--color-bg-secondary)' }"
+              class="tile tile-card flex items-center justify-between"
             >
               <span class="text-[13px]">{{ item.name }}</span>
               <span class="chip" :class="item.loaded ? 'chip-active' : 'chip-muted'">{{ item.loaded ? '已加载' : '未加载' }}</span>
@@ -686,8 +807,7 @@ function severityClass(value: string | null): string {
             <div
               v-for="(value, key) in workflowStats"
               :key="key"
-              class="tile"
-              :style="{ background: 'var(--color-bg-secondary)' }"
+              class="tile tile-card"
             >
               <span class="text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">{{ key }}</span>
               <span class="ml-2 text-[13px] font-medium">{{ value }}</span>
@@ -705,52 +825,8 @@ function severityClass(value: string | null): string {
 </template>
 
 <style scoped>
-/* 审计表格：CSS Grid 五列固定比例，表头 sticky 便于长列表对齐扫读。
-   窄屏自动退化为两列堆叠，避免每列被挤成省略号 */
-.audit-table {
-  display: flex;
-  flex-direction: column;
-  border: 1px solid var(--color-border);
-  border-radius: 14px;
-  overflow: hidden;
-}
-
-.audit-row {
-  display: grid;
-  grid-template-columns: 120px 96px minmax(0, 1.4fr) minmax(0, 1.2fr) 150px;
-  align-items: center;
-  gap: 10px;
-  padding: 9px 14px;
-  font-size: 12px;
-  border-top: 1px solid var(--color-border);
-}
-
-.audit-row:first-child {
-  border-top: none;
-}
-
-.audit-head {
-  background: var(--color-bg-secondary);
-  font-weight: 600;
-  color: var(--color-text-secondary);
-}
-
-.audit-row:not(.audit-head):nth-child(odd) {
-  background: color-mix(in srgb, var(--color-bg-secondary) 60%, transparent);
-}
-
 .audit-fail {
   background: color-mix(in srgb, var(--color-danger) 16%, transparent);
   color: var(--color-danger);
-}
-
-@media (max-width: 720px) {
-  .audit-row {
-    grid-template-columns: 1fr 1fr;
-    row-gap: 6px;
-  }
-  .audit-head {
-    display: none;
-  }
 }
 </style>

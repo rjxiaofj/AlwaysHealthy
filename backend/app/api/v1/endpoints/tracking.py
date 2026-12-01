@@ -8,7 +8,7 @@ from app.core.exceptions import Conflict
 from app.core.response import ok, paged
 from app.db.models import User
 from app.repositories import plan as plan_repo
-from app.schemas.tracking import FeedbackIn, MetricIn, ReassessmentIn
+from app.schemas.tracking import FeedbackIn, MetricBatchIn, MetricIn, ReassessmentIn
 from app.services import tracking_service
 
 router = APIRouter(tags=["tracking"])
@@ -23,6 +23,26 @@ async def add_metric(
 ):
     record = await tracking_service.add_metric(session, user.id, payload)
     return ok(request, {"id": str(record.id), "measured_at": record.measured_at})
+
+
+@router.post("/tracking/metrics/batch")
+async def add_metrics_batch(
+    request: Request,
+    payload: MetricBatchIn,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(db_session),
+):
+    """同一测量时间批量录入多条指标，一次提交而非逐个表单提交。"""
+    records = await tracking_service.add_metrics_batch(session, user.id, payload)
+    return ok(
+        request,
+        {
+            "count": len(records),
+            "measured_at": payload.measured_at,
+            "ids": [str(record.id) for record in records],
+        },
+        f"已录入 {len(records)} 项指标",
+    )
 
 
 @router.get("/tracking/metrics")

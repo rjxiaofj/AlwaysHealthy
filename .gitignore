@@ -20,6 +20,7 @@ test_storage/
 model_cache/
 backup_data/
 logs/
+tmp/
 
 # 前端
 node_modules/

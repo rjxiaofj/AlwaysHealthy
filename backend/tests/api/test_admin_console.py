@@ -277,6 +277,87 @@ async def test_analytics_requires_admin(client, auth) -> None:
     assert (await client.get("/api/v1/admin/analytics", headers=auth)).status_code == 403
 
 
+async def test_audit_timeline_requires_admin(client, auth) -> None:
+    assert (await client.get("/api/v1/admin/audit-timeline", headers=auth)).status_code == 403
+
+
+async def test_incident_overview_requires_admin(client, auth) -> None:
+    assert (await client.get("/api/v1/admin/incidents/overview", headers=auth)).status_code == 403
+
+
+async def test_audit_timeline_groups_actions_by_day(client, monkeypatch) -> None:
+    """审计折线：按动作分线、按天补齐；失败明细单独给出。"""
+    from datetime import date
+
+    tokens, admin_name = await _admin(client, monkeypatch)
+    # 制造一条登录失败，进失败明细
+    await client.post("/api/v1/auth/login", json={"username": admin_name, "password": "wrong-pass"})
+
+    response = await client.get("/api/v1/admin/audit-timeline", headers=_headers(tokens))
+    assert response.status_code == 200
+    data = response.json()["data"]
+
+    assert set(data) == {"range", "series", "total", "failure_total", "failures"}
+    trend = data["series"][0]["points"]
+    assert len(trend) == data["range"]["days"]
+    days = [date.fromisoformat(item["date"]) for item in trend]
+    assert days == sorted(days)
+    assert all((days[i + 1] - days[i]).days == 1 for i in range(len(days) - 1))
+    # 有登录失败 → 失败明细至少一条，且带完整 AuditLog 字段
+    assert data["failures"]
+    assert data["failure_total"] >= 1
+
+
+async def test_incident_overview_reports_resolution(client, monkeypatch, session) -> None:
+    """事件概况：总数 / 未处置 / 处置率与分级分布要对得上。"""
+    from datetime import UTC, datetime
+
+    from app.db.models import SecurityIncident
+
+    tokens, _ = await _admin(client, monkeypatch)
+    session.add(
+        SecurityIncident(
+            incident_type="login_bruteforce",
+            severity="high",
+            description="account=demo 连续失败",
+            status="open",
+            occurred_at=datetime.now(UTC),
+        )
+    )
+    session.add(
+        SecurityIncident(
+            incident_type="login_bruteforce",
+            severity="medium",
+            description="account=demo2 连续失败",
+            status="resolved",
+            occurred_at=datetime.now(UTC),
+            resolved_at=datetime.now(UTC),
+        )
+    )
+    await session.commit()
+
+    response = await client.get("/api/v1/admin/incidents/overview", headers=_headers(tokens))
+    assert response.status_code == 200
+    data = response.json()["data"]
+
+    assert set(data) == {
+        "range",
+        "total",
+        "open_total",
+        "resolved_total",
+        "resolution_rate",
+        "by_severity",
+        "occurred_trend",
+    }
+    # 库里可能有其它用例留下的登录失败事件，只校验自洽与本次新增确实计入
+    assert data["total"] == data["open_total"] + data["resolved_total"]
+    assert data["open_total"] >= 1
+    assert data["resolved_total"] >= 1
+    assert data["resolution_rate"] == round(data["resolved_total"] / data["total"], 3)
+    assert data["by_severity"]
+    assert len(data["occurred_trend"]) == data["range"]["days"]
+
+
 async def test_analytics_returns_seven_day_series(client, monkeypatch) -> None:
     from datetime import date
 

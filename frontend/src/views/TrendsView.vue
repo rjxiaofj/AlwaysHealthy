@@ -36,6 +36,76 @@ const form = ref({
   fasting: true,
 })
 
+// 批量录入：同一测量时间下一次性填多条指标。逐条录血压/血糖/体重太磨人，
+// 体检或晨起量完一组数值时尤其明显，所以给一个多行表单。
+type BatchRow = { metric_code: string; value: string }
+const entryMode = ref<'single' | 'batch'>('single')
+const batchTime = ref(localDateTimeInput())
+const batchBusy = ref(false)
+const batchRows = ref<BatchRow[]>([
+  { metric_code: 'systolic_bp', value: '' },
+  { metric_code: 'diastolic_bp', value: '' },
+])
+
+const usedBatchCodes = computed(() => new Set(batchRows.value.map((row) => row.metric_code)))
+
+function unitOf(code: string): string {
+  return metrics.find((item) => item.code === code)?.unit || ''
+}
+
+// 新行默认选第一个还没用上的指标，全用过了就回到第一个，交给用户改
+function addBatchRow() {
+  const next = metrics.find((item) => !usedBatchCodes.value.has(item.code)) || metrics[0]
+  batchRows.value.push({ metric_code: next.code, value: '' })
+}
+
+function removeBatchRow(index: number) {
+  if (batchRows.value.length <= 1) return
+  batchRows.value.splice(index, 1)
+}
+
+async function submitBatch() {
+  const measuredAt = new Date(batchTime.value)
+  if (!batchTime.value || Number.isNaN(measuredAt.getTime())) {
+    toast.error('选择测量时间')
+    return
+  }
+  const seen = new Set<string>()
+  const items: { metric_code: string; value: number }[] = []
+  for (const row of batchRows.value) {
+    if (!row.value.trim()) continue
+    const value = Number(row.value)
+    if (Number.isNaN(value)) {
+      toast.error(`${metrics.find((m) => m.code === row.metric_code)?.label || row.metric_code} 不是有效数值`)
+      return
+    }
+    if (seen.has(row.metric_code)) {
+      toast.error(`${metrics.find((m) => m.code === row.metric_code)?.label || row.metric_code} 填了两次`)
+      return
+    }
+    seen.add(row.metric_code)
+    items.push({ metric_code: row.metric_code, value })
+  }
+  if (!items.length) {
+    toast.error('至少填一项指标')
+    return
+  }
+  batchBusy.value = true
+  try {
+    const result = await trackingApi.addMetricBatch(measuredAt.toISOString(), items)
+    toast.success(`已录入 ${result.count} 项指标`)
+    batchRows.value = [
+      { metric_code: 'systolic_bp', value: '' },
+      { metric_code: 'diastolic_bp', value: '' },
+    ]
+    await reloadAll()
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : '批量录入失败')
+  } finally {
+    batchBusy.value = false
+  }
+}
+
 const selected = computed(() => trends.value.find((item) => item.metric_code === active.value) || trends.value[0])
 const currentUnit = computed(() => metrics.find((item) => item.code === form.value.metric_code)?.unit || '')
 const comparedSeries = computed(() =>
@@ -289,8 +359,30 @@ onMounted(reloadAll)
 
       <div class="order-1 grid items-stretch gap-4 lg:grid-cols-2">
         <section class="glass card-pad">
-          <h2 class="card-title">录入指标</h2>
-          <div class="flex flex-col gap-3">
+          <div class="mb-3 flex items-center justify-between gap-2">
+            <h2 class="card-title !mb-0">录入指标</h2>
+            <!-- 单条 / 批量切换：晨起一次测好几项时，逐条提交太慢 -->
+            <div class="segment !w-auto shrink-0">
+              <button
+                class="segment-item !px-3"
+                :class="{ 'is-active': entryMode === 'single' }"
+                type="button"
+                @click="entryMode = 'single'"
+              >
+                单条
+              </button>
+              <button
+                class="segment-item !px-3"
+                :class="{ 'is-active': entryMode === 'batch' }"
+                type="button"
+                @click="entryMode = 'batch'"
+              >
+                批量
+              </button>
+            </div>
+          </div>
+
+          <div v-if="entryMode === 'single'" class="flex flex-col gap-3">
             <div>
               <label class="label" for="metric">指标</label>
               <select id="metric" v-model="form.metric_code" class="field">
@@ -312,6 +404,48 @@ onMounted(reloadAll)
             <button class="btn btn-primary" :disabled="busy" @click="submit">{{ busy ? '保存中' : '记录' }}</button>
             <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
               血压建议静坐五分钟后测量，体重建议晨起空腹同一台秤。单位与测量条件会一起保存。
+            </p>
+          </div>
+
+          <div v-else class="flex flex-col gap-3">
+            <div>
+              <label class="label" for="batch-time">测量时间（整批共用）</label>
+              <input id="batch-time" v-model="batchTime" class="field" type="datetime-local" />
+            </div>
+            <div class="flex flex-col gap-2">
+              <div
+                v-for="(row, index) in batchRows"
+                :key="index"
+                class="flex items-center gap-2"
+              >
+                <select v-model="row.metric_code" class="field min-w-0 flex-1">
+                  <option v-for="item in metrics" :key="item.code" :value="item.code">{{ item.label }}</option>
+                </select>
+                <input
+                  v-model="row.value"
+                  class="field w-[110px] shrink-0"
+                  inputmode="decimal"
+                  :placeholder="unitOf(row.metric_code) || '数值'"
+                />
+                <button
+                  class="btn btn-ghost !px-3 shrink-0"
+                  type="button"
+                  :disabled="batchRows.length <= 1"
+                  aria-label="删除这项"
+                  @click="removeBatchRow(index)"
+                >
+                  删除
+                </button>
+              </div>
+            </div>
+            <div class="flex gap-2">
+              <button class="btn btn-ghost flex-1" type="button" @click="addBatchRow">再来一项</button>
+              <button class="btn btn-primary flex-1" :disabled="batchBusy" @click="submitBatch">
+                {{ batchBusy ? '保存中' : '一次录入' }}
+              </button>
+            </div>
+            <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+              同一时间测的多项指标一起提交，空着的行会被跳过。数值超出合理范围时整批不会写入。
             </p>
           </div>
         </section>

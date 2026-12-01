@@ -17,11 +17,47 @@ from app.integrations.wearable import ALL_QUALITY_STATUSES, QUALITY_VALID
 from app.repositories import chat as chat_repo
 from app.repositories import health as health_repo
 from app.repositories import plan as plan_repo
-from app.schemas.tracking import MetricIn, TrendOut, TrendPoint
+from app.schemas.tracking import MetricBatchIn, MetricBatchItem, MetricIn, TrendOut, TrendPoint
 from app.services import report_service
 from app.tools.metrics import METRIC_DEFS
 
 log = get_logger(__name__)
+
+
+async def add_metrics_batch(
+    session: AsyncSession, user_id: UUID, payload: MetricBatchIn
+) -> list[HealthMetricRecord]:
+    """批量录入同一测量时间的多条指标。
+
+    全部先校验再一次性落库：任何一条的指标质量状态不合法就整批拒绝，
+    不留「前三条写进去、第四条报错」的半截数据。同一批里出现重复指标只在最后一条生效
+    ——用户在界面上把收缩压填了两遍，保留后写的那个值。
+    """
+    deduped: dict[str, MetricBatchItem] = {}
+    for item in payload.items:
+        deduped[item.metric_code] = item
+
+    records: list[HealthMetricRecord] = []
+    for code, item in deduped.items():
+        definition = METRIC_DEFS[code]
+        quality = item.context.get("quality_status") or QUALITY_VALID
+        if quality not in ALL_QUALITY_STATUSES:
+            raise InvalidHealthData("指标质量状态不合法")
+        records.append(
+            HealthMetricRecord(
+                user_id=user_id,
+                metric_code=code,
+                value=item.value,
+                unit=definition.unit,
+                measured_at=payload.measured_at,
+                quality_status=quality,
+                measurement_context=item.context,
+                source_type=item.context.get("source_type", "manual"),
+            )
+        )
+    session.add_all(records)
+    await session.commit()
+    return records
 
 
 async def add_metric(session: AsyncSession, user_id: UUID, payload: MetricIn) -> HealthMetricRecord:

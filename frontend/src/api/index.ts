@@ -10,6 +10,7 @@ import type {
   Assessment,
   AuditLog,
   AssessmentSummary,
+  AuditTimeline,
   CaptchaChallenge,
   ChatMessage,
   ConsentRecord,
@@ -19,6 +20,7 @@ import type {
   ExtractedDocument,
   FeedbackRecord,
   FileItem,
+  IncidentOverview,
   KnowledgeSource,
   MetricRow,
   PageData,
@@ -100,6 +102,8 @@ export const adminApi = {
     api<PageData<AuditLog>>('/admin/audit-logs', {
       params: { page, page_size: pageSize, ...filters },
     }),
+  auditTimeline: () => api<AuditTimeline>('/admin/audit-timeline'),
+  incidentOverview: () => api<IncidentOverview>('/admin/incidents/overview'),
   runtime: () => api<RuntimeConfig>('/admin/runtime'),
   setRuntime: (payload: Partial<RuntimeConfig>) =>
     api<RuntimeConfig>('/admin/runtime', { method: 'PATCH', body: payload }),
@@ -219,6 +223,13 @@ export const trackingApi = {
   addMetric: (metricCode: string, value: number, measuredAt: string, context: Record<string, unknown> = {}) =>
     api<{ id: string }>('/tracking/metrics', {
       body: { metric_code: metricCode, value, measured_at: measuredAt, context },
+    }),
+  addMetricBatch: (
+    measuredAt: string,
+    items: { metric_code: string; value: number; context?: Record<string, unknown> }[],
+  ) =>
+    api<{ count: number; measured_at: string; ids: string[] }>('/tracking/metrics/batch', {
+      body: { measured_at: measuredAt, items },
     }),
   metrics: (page = 1, pageSize = 20, codes: string[] = [], days = 90) =>
     api<PageData<MetricRow>>('/tracking/metrics', {

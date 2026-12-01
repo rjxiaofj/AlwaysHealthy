@@ -229,6 +229,12 @@ async def overview(session: AsyncSession) -> dict:
 # 又不会把横轴挤成一堆点
 ANALYTICS_DAYS = 7
 
+# 审计折线窗口。审计动作密度比新增账号高，14 天更能看出「某类操作本周异常放大」；
+# 只画 Top 6 动作，其余并成「其它」，线太多反而糊成一团
+AUDIT_TREND_DAYS = 14
+AUDIT_TREND_TOP = 6
+AUDIT_FAILURE_LIMIT = 30
+
 _ROLE_LABELS = {"admin": "管理员", "user": "普通用户"}
 _STATUS_LABELS = {"active": "启用", "disabled": "停用"}
 _LEVEL_LABELS = {"critical": "严重", "high": "高", "medium": "中", "low": "低", "unknown": "未分级"}
@@ -292,6 +298,116 @@ async def analytics(session: AsyncSession) -> dict:
             "new_users": sum(item["count"] for item in new_users),
             "login_fails": sum(item["count"] for item in login_fails),
         },
+    }
+
+
+async def audit_timeline(session: AsyncSession) -> dict:
+    """审计折线：近 AUDIT_TREND_DAYS 天每个动作一条线，按业务日归日补 0。
+
+    管理员要的是「每类操作这几天各发生在什么时候、哪条线突然掉了 0 或冲高」，
+    一串平铺的行看不出来，折线才看得出来。动作数可能很多，只给 Top 6 画线，其余归「其它」。
+    失败明细单独返回，供折线下方当可点击的日志列表。
+    """
+    now = as_utc(datetime.now(UTC))
+    today = now.astimezone(BUSINESS_TZ).date()
+    start = today - timedelta(days=AUDIT_TREND_DAYS - 1)
+    since = datetime.combine(start, dtime.min, tzinfo=BUSINESS_TZ).astimezone(UTC)
+    days = [start + timedelta(days=offset) for offset in range(AUDIT_TREND_DAYS)]
+
+    rows = await admin_repo.audit_window(session, since)
+    # 动作计数排序，决定哪些进折线、哪些归「其它」
+    action_counts: dict[str, int] = {}
+    for action, _result, _created in rows:
+        action_counts[str(action)] = action_counts.get(str(action), 0) + 1
+    ranked = [name for name, _ in sorted(action_counts.items(), key=lambda kv: (-kv[1], kv[0]))]
+    top_actions = ranked[:AUDIT_TREND_TOP]
+    has_other = len(ranked) > AUDIT_TREND_TOP
+
+    def bucket() -> dict[str, int]:
+        return {day.isoformat(): 0 for day in days}
+
+    series_map: dict[str, dict[str, int]] = {name: bucket() for name in top_actions}
+    if has_other:
+        series_map["其它"] = bucket()
+
+    for action, _result, created in rows:
+        if created is None:
+            continue
+        day = as_utc(created).astimezone(BUSINESS_TZ).date().isoformat()
+        name = str(action) if str(action) in series_map else "其它"
+        if name in series_map:
+            series_map[name][day] += 1
+
+    series = [
+        {
+            "name": name,
+            "points": [{"date": day, "count": counts[day]} for day in (d.isoformat() for d in days)],
+        }
+        for name, counts in series_map.items()
+    ]
+
+    failures = await admin_repo.recent_failures(session, AUDIT_FAILURE_LIMIT)
+    failure_items = [
+        {
+            "id": str(row.id),
+            "action": row.action,
+            "result": row.result,
+            "resource_type": row.resource_type,
+            "resource_id": row.resource_id,
+            "actor_user_id": str(row.actor_user_id) if row.actor_user_id else None,
+            "request_id": row.request_id,
+            "created_at": as_utc(row.created_at).isoformat(),
+        }
+        for row in failures
+    ]
+
+    return {
+        "range": {"start": days[0].isoformat(), "end": days[-1].isoformat(), "days": AUDIT_TREND_DAYS},
+        "series": series,
+        "total": sum(action_counts.values()),
+        "failure_total": len(failure_items),
+        "failures": failure_items,
+    }
+
+
+async def incident_overview(session: AsyncSession) -> dict:
+    """安全事件可视化：分级分布、处置进度、近 7 天发生趋势。
+
+    事件页原来只堆事件卡片，管理员看不出「哪个级别最多、处置了多少、这两天是不是在变多」。
+    这里给三个直接能读的图：分级条形、处置环形（open/resolved）、发生时间折线。
+    """
+    now = as_utc(datetime.now(UTC))
+    today = now.astimezone(BUSINESS_TZ).date()
+    start = today - timedelta(days=ANALYTICS_DAYS - 1)
+    days = [start + timedelta(days=offset) for offset in range(ANALYTICS_DAYS)]
+
+    rows = await admin_repo.all_incidents(session)
+    by_severity: dict[str, int] = {}
+    status_counts = {"open": 0, "resolved": 0}
+    day_bucket = {day.isoformat(): 0 for day in days}
+    for severity, status, occurred_at, _type in rows:
+        key = str(severity or "unknown")
+        by_severity[key] = by_severity.get(key, 0) + 1
+        if status in status_counts:
+            status_counts[str(status)] += 1
+        if occurred_at is not None:
+            day = as_utc(occurred_at).astimezone(BUSINESS_TZ).date().isoformat()
+            if day in day_bucket:
+                day_bucket[day] += 1
+
+    total = len(rows)
+    resolved = status_counts["resolved"]
+    return {
+        "range": {"start": days[0].isoformat(), "end": days[-1].isoformat(), "days": ANALYTICS_DAYS},
+        "total": total,
+        "open_total": status_counts["open"],
+        "resolved_total": resolved,
+        "resolution_rate": round(resolved / total, 3) if total else 0.0,
+        "by_severity": [
+            {"key": key, "label": _LEVEL_LABELS.get(key, key), "value": value}
+            for key, value in sorted(by_severity.items())
+        ],
+        "occurred_trend": [{"date": day, "count": day_bucket[day]} for day in day_bucket],
     }
 
 

@@ -104,6 +104,26 @@ export interface AdminAnalytics {
   totals: { new_users: number; login_fails: number }
 }
 
+/** 审计页折线：每个动作一条线，外加失败明细 */
+export interface AuditTimeline {
+  range: { start: string; end: string; days: number }
+  series: { name: string; points: AnalyticsDay[] }[]
+  total: number
+  failure_total: number
+  failures: AuditLog[]
+}
+
+/** 安全事件页可视化：分级分布、处置进度、近 7 天发生趋势 */
+export interface IncidentOverview {
+  range: { start: string; end: string; days: number }
+  total: number
+  open_total: number
+  resolved_total: number
+  resolution_rate: number
+  by_severity: AnalyticsBucket[]
+  occurred_trend: AnalyticsDay[]
+}
+
 /** GET /api/v1/admin/audit-logs 的单条审计记录 */
 export interface AuditLog {
   id: string

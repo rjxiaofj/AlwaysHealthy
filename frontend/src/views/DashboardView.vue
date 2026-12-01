@@ -8,12 +8,10 @@ import RiskBadge from '@/components/RiskBadge.vue'
 // 手写 SVG 之后这个组件只有几 kB，跟路由一起打进首屏比多一次请求划算，
 // 不再需要 defineAsyncComponent 与占位高度
 import TrendChart from '@/components/TrendChart.vue'
-import { useAuthStore } from '@/stores/auth'
 import { useReminderStore } from '@/stores/reminders'
 import { useToastStore } from '@/stores/toast'
 import { useToday } from '@/utils/today'
 
-const auth = useAuthStore()
 const toast = useToastStore()
 const reminderStore = useReminderStore()
 const loading = ref(true)
@@ -89,31 +87,6 @@ onMounted(load)
 
 <template>
   <div class="flex flex-col gap-4">
-    <section class="glass card-pad">
-      <div class="page-head">
-        <div class="min-w-0">
-          <p class="text-[12px]" :style="{ color: 'var(--color-text-tertiary)' }">健康概览</p>
-          <h1 class="page-title mt-1">
-            {{ auth.user?.username || '你好' }}，今天先完成能记录的部分
-          </h1>
-          <p class="page-subtitle max-w-[520px]">
-            平台只展示已有数据得出的结论。没有测量记录的指标不会用默认值替代，需要补充时会明确标注。
-          </p>
-        </div>
-        <div v-if="assessment" class="flex flex-col items-end gap-2">
-          <span class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">最近一次评估</span>
-          <RiskBadge :level="assessment.overall_level" />
-          <span class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-            {{ new Date(assessment.created_at).toLocaleString('zh-CN') }}
-          </span>
-        </div>
-        <div v-else class="flex flex-col items-end gap-2">
-          <span class="chip chip-muted">尚未评估</span>
-          <RouterLink to="/chat" class="btn btn-primary">去采集信息</RouterLink>
-        </div>
-      </div>
-    </section>
-
     <div class="grid gap-4 xl:grid-cols-[1.35fr_0.65fr]">
       <section class="glass card-pad">
         <div class="card-head">

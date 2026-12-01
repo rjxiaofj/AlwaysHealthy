@@ -12,7 +12,7 @@ pydantic 默认的 `extra='ignore'` 把它静默丢掉，于是前端 `Profile` 
 静态比不了，放在 `NO_MODEL` 里写明原因，另有几条在下面对真实响应取一次键来对。
 """
 
-from datetime import date, datetime, time
+from datetime import UTC, date, datetime, time
 from decimal import Decimal
 from enum import Enum
 from pathlib import Path
@@ -159,6 +159,8 @@ NO_MODEL: dict[str, str] = {
     "AdminAnalytics": "admin_service.analytics 拼 dict，运行时见 test_admin_analytics_keys",
     "AnalyticsBucket": "AdminAnalytics 的分桶内部结构，后端 _LEVEL_LABELS 等映射拼 dict",
     "AnalyticsDay": "AdminAnalytics 折线上的点，后端 _count_by_day 拼 dict",
+    "AuditTimeline": "admin_service.audit_timeline 拼 dict，运行时见 test_admin_audit_timeline_keys",
+    "IncidentOverview": "admin_service.incident_overview 拼 dict，运行时见 test_admin_incident_overview_keys",
     "AdminKnowledgeList": "knowledge_service.list_sources 拼 dict，运行时见 test_admin_knowledge_list_keys",
     "AdminKnowledgeDetail": "knowledge_service.detail_of 拼 dict，运行时见 test_admin_knowledge_detail_keys",
     "ConversationRun": "会话详情端点拼 dict，只给恢复会话需要的字段",
@@ -618,6 +620,63 @@ async def test_admin_audit_keys(client, auth, session):
     items = response.json()["data"]["items"]
     assert items
     assert _missing(items[0], "AuditLog") == []
+
+
+@pytest.mark.asyncio
+async def test_admin_audit_timeline_keys(client, auth, session):
+    """审计折线是拼出来的嵌套结构，逐层取键：range、series、失败明细都要在。"""
+    await _make_admin(session, auth["username"])
+    from app.repositories import chat as chat_repo
+
+    chat_repo.audit(
+        session,
+        actor_user_id=None,
+        action="login",
+        resource_type="user",
+        resource_id=auth["username"],
+        result="fail",
+        request_id="test",
+    )
+    await session.commit()
+
+    response = await client.get("/api/v1/admin/audit-timeline", headers=auth)
+    assert response.status_code == 200
+    data = response.json()["data"]
+
+    assert _missing(data, "AuditTimeline") == []
+    assert data["series"], "折线序列为空，AuditTimeline.series 没被覆盖"
+    assert data["series"][0]["points"], "折线点为空，series.points 没被覆盖"
+    assert _missing(data["series"][0]["points"][0], "AnalyticsDay") == []
+    assert data["failures"], "失败明细为空，AuditTimeline.failures 没被覆盖"
+    assert _missing(data["failures"][0], "AuditLog") == []
+
+
+@pytest.mark.asyncio
+async def test_admin_incident_overview_keys(client, auth, session):
+    """安全事件可视化：分级分布与发生趋势必须有数据，否则前端画不出图。"""
+    await _make_admin(session, auth["username"])
+    from app.db.models import SecurityIncident
+
+    session.add(
+        SecurityIncident(
+            incident_type="login_bruteforce",
+            severity="high",
+            description="account=x 连续失败",
+            status="open",
+            occurred_at=datetime.now(UTC),
+        )
+    )
+    await session.commit()
+
+    response = await client.get("/api/v1/admin/incidents/overview", headers=auth)
+    assert response.status_code == 200
+    data = response.json()["data"]
+
+    assert _missing(data, "IncidentOverview") == []
+    assert data["by_severity"], "分级分桶为空，IncidentOverview.by_severity 没被覆盖"
+    assert _missing(data["by_severity"][0], "AnalyticsBucket") == []
+    assert data["occurred_trend"], "趋势点为空，IncidentOverview.occurred_trend 没被覆盖"
+    assert _missing(data["occurred_trend"][0], "AnalyticsDay") == []
 
 
 @pytest.mark.asyncio

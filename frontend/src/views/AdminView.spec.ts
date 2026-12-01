@@ -21,6 +21,8 @@ const mocks = vi.hoisted(() => ({
   setStatus: vi.fn(),
   deleteUser: vi.fn(),
   audits: vi.fn(),
+  auditTimeline: vi.fn(),
+  incidentOverview: vi.fn(),
   incidents: vi.fn(),
   resolveIncident: vi.fn(),
   runtime: vi.fn(),
@@ -54,6 +56,8 @@ vi.mock('@/api', () => ({
     setStatus: mocks.setStatus,
     deleteUser: mocks.deleteUser,
     audits: mocks.audits,
+    auditTimeline: mocks.auditTimeline,
+    incidentOverview: mocks.incidentOverview,
     incidents: mocks.incidents,
     resolveIncident: mocks.resolveIncident,
     runtime: mocks.runtime,
@@ -142,6 +146,35 @@ const audit = {
 
 const runtime = { llm_model: 'deepseek-chat', llm_api_key: 'sk-test', embedding_backend: 'keyword' }
 
+const auditTimeline = {
+  range: { start: '2026-11-01', end: '2026-11-14', days: 14 },
+  series: [
+    {
+      name: 'login',
+      points: [
+        { date: '2026-11-01', count: 0 },
+        { date: '2026-11-14', count: 3 },
+      ],
+    },
+  ],
+  total: 3,
+  failure_total: 1,
+  failures: [audit],
+}
+
+const incidentOverview = {
+  range: { start: '2026-11-01', end: '2026-11-07', days: 7 },
+  total: 3,
+  open_total: 1,
+  resolved_total: 2,
+  resolution_rate: 0.667,
+  by_severity: [{ key: 'medium', label: '中', value: 2 }],
+  occurred_trend: [
+    { date: '2026-11-01', count: 1 },
+    { date: '2026-11-07', count: 0 },
+  ],
+}
+
 function mountAdmin(selfId: string | null = null, panel = 'overview') {
   routeState.meta = { panel }
   const pinia = createPinia()
@@ -165,6 +198,8 @@ beforeEach(() => {
   mocks.setStatus.mockReset().mockResolvedValue({ ...account, status: 'disabled' })
   mocks.deleteUser.mockReset().mockResolvedValue(null)
   mocks.audits.mockReset().mockResolvedValue({ items: [audit], total: 1, page: 1, page_size: 20 })
+  mocks.auditTimeline.mockReset().mockResolvedValue(auditTimeline)
+  mocks.incidentOverview.mockReset().mockResolvedValue(incidentOverview)
   mocks.incidents.mockReset().mockResolvedValue([incident])
   mocks.resolveIncident
     .mockReset()
@@ -235,6 +270,8 @@ describe('后台面板', () => {
     mocks.analytics.mockRejectedValue(new Error('x'))
     mocks.users.mockRejectedValue(new Error('x'))
     mocks.audits.mockRejectedValue(new Error('x'))
+    mocks.auditTimeline.mockRejectedValue(new Error('x'))
+    mocks.incidentOverview.mockRejectedValue(new Error('x'))
     mocks.incidents.mockRejectedValue(new Error('x'))
     mocks.runtime.mockRejectedValue(new Error('x'))
     const { wrapper } = mountAdmin()
@@ -377,6 +414,32 @@ describe('安全事件处置', () => {
 
     expect(mocks.resolveIncident).toHaveBeenCalledWith('i1')
     expect(wrapper.text()).toContain('已处置')
+  })
+
+  it('事件概况展示总数、未处置、处置率与分级分布', async () => {
+    const { wrapper } = mountAdmin(null, 'incidents')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('事件概况')
+    expect(wrapper.text()).toContain('处置率')
+    expect(wrapper.text()).toContain('67%')
+    expect(wrapper.text()).toContain('按级别分布')
+    expect(wrapper.text()).toContain('近 7 天发生趋势')
+  })
+})
+
+describe('审计面板', () => {
+  it('操作趋势折线 + 失败明细在折线下方展示', async () => {
+    const { wrapper } = mountAdmin(null, 'audit')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('操作趋势')
+    expect(wrapper.text()).toContain('近 14 天累计 3 条')
+    expect(wrapper.text()).toContain('失败与拒绝记录')
+    // 失败明细里能看到触发动作
+    expect(wrapper.text()).toContain('login')
+    // 折线图渲染了 svg 路径
+    expect(wrapper.findAll('svg path').length).toBeGreaterThanOrEqual(1)
   })
 })
 

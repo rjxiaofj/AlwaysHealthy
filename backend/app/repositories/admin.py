@@ -133,6 +133,43 @@ async def analytics_counts(session: AsyncSession, since: datetime, top_actions: 
     }
 
 
+async def audit_window(session: AsyncSession, since: datetime) -> list[tuple]:
+    """窗口内的审计三元组（动作、结果、时间）。折线按动作分线、按业务日归日，
+    与 analytics_counts 同理不交给 SQL 的 date()，跨 SQLite / Postgres 一致。"""
+    rows = await session.execute(
+        select(
+            SecurityAuditLog.action,
+            SecurityAuditLog.result,
+            SecurityAuditLog.created_at,
+        ).where(SecurityAuditLog.created_at >= since)
+    )
+    return [tuple(row) for row in rows]
+
+
+async def recent_failures(session: AsyncSession, limit: int = 30) -> list[SecurityAuditLog]:
+    """失败/拒绝类审计，最新在前。审计页折线下方只摆这些，成功记录不铺满屏幕。"""
+    rows = await session.scalars(
+        select(SecurityAuditLog)
+        .where(SecurityAuditLog.result != "success")
+        .order_by(SecurityAuditLog.created_at.desc())
+        .limit(limit)
+    )
+    return list(rows)
+
+
+async def all_incidents(session: AsyncSession) -> list[tuple]:
+    """全部安全事件的（级别、状态、发生时间、类型）。事件量不大，直接取回来在服务层聚合。"""
+    rows = await session.execute(
+        select(
+            SecurityIncident.severity,
+            SecurityIncident.status,
+            SecurityIncident.occurred_at,
+            SecurityIncident.incident_type,
+        )
+    )
+    return [tuple(row) for row in rows]
+
+
 async def overview_counts(session: AsyncSession, day_start: datetime) -> dict[str, int]:
     user_total = int(await session.scalar(select(func.count()).select_from(User)) or 0)
     admin_total = int(

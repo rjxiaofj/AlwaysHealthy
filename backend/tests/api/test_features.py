@@ -155,6 +155,69 @@ async def test_nh_05_metric_records_and_trends(client, auth):
     assert rejected.status_code == 422
 
 
+async def test_nh_11_batch_metric_entry(client, auth):
+    """批量录入：同一时间多个指标一次提交，趋势里都能查到。"""
+    measured_at = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    response = await client.post(
+        "/api/v1/tracking/metrics/batch",
+        headers=auth,
+        json={
+            "measured_at": measured_at,
+            "items": [
+                {"metric_code": "systolic_bp", "value": 126},
+                {"metric_code": "diastolic_bp", "value": 82},
+                {"metric_code": "weight_kg", "value": 68.5},
+            ],
+        },
+    )
+    assert response.status_code == 200, response.text
+    data = response.json()["data"]
+    assert data["count"] == 3
+    assert len(data["ids"]) == 3
+
+    trends = await client.get(
+        "/api/v1/tracking/trends",
+        params={"codes": "systolic_bp,diastolic_bp,weight_kg"},
+        headers=auth,
+    )
+    assert trends.status_code == 200
+    series = {item["metric_code"]: item for item in trends.json()["data"]}
+    assert series["systolic_bp"]["latest"] == 126
+    assert series["diastolic_bp"]["latest"] == 82
+    assert series["weight_kg"]["latest"] == 68.5
+
+
+async def test_nh_12_batch_metric_rejects_out_of_range(client, auth):
+    """批量里只要有一项超范围，整批都不写，不留半截数据。"""
+    measured_at = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    response = await client.post(
+        "/api/v1/tracking/metrics/batch",
+        headers=auth,
+        json={
+            "measured_at": measured_at,
+            "items": [
+                {"metric_code": "systolic_bp", "value": 126},
+                {"metric_code": "diastolic_bp", "value": 400},
+            ],
+        },
+    )
+    assert response.status_code == 422
+
+    trends = await client.get("/api/v1/tracking/trends", params={"codes": "systolic_bp"}, headers=auth)
+    # 被拒后收缩压不该落库：要么没有这条序列，要么点集为空
+    series = trends.json()["data"]
+    assert not series or all(item["points"] == [] for item in series)
+
+
+async def test_nh_13_batch_metric_empty_rejected(client, auth):
+    response = await client.post(
+        "/api/v1/tracking/metrics/batch",
+        headers=auth,
+        json={"measured_at": datetime.now(UTC).isoformat(), "items": []},
+    )
+    assert response.status_code == 422
+
+
 async def test_nh_10_future_measured_at_rejected(client, auth):
     # 未来时间在入参层拒绝，不能落到 500
     future = (datetime.now(UTC) + timedelta(days=3)).isoformat()

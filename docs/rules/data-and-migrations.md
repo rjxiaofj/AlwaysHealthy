@@ -37,6 +37,7 @@
 - 设备读数只有在 `quality_status=verified` 时才允许进入评估快照，其余只进指标表。
 - 过滤点在 `app/repositories/health.py::latest_metrics`。绕过它取最新值就会让手环估算顶掉用户手动录入的测量。
 - `POST /tracking/metrics` 的 `context.quality_status` 会被校验，非法值返回 `INVALID_HEALTH_DATA`。这一栏来自请求体，不校验等于允许往状态列写任意字符串。
+- `POST /tracking/metrics/batch` 批量录入同一测量时间的多条指标，`items` 上限 20、空数组拒 422。整批先校验再一次性落库：任一条质量状态非法或数值超范围，整批不写，不留「前几条写进去、后一条报错」的半截数据；同批重复指标只保留最后一条。
 - 可穿戴适配形状统一在 `app/integrations/wearable.py`；华为云侧 OAuth 与采样读取在 `app/integrations/huawei_health.py`，其他厂商仍只保留接口形状。
 - 华为绑定存 `wearable_bindings`，一个用户对一个厂商一条，唯一约束 `(user_id, provider)`。access/refresh token 必须加密存 `access_token_enc` / `refresh_token_enc`，密钥由 `JWT_SECRET` 派生；禁止明文落库、写日志、进审计或返回前端。
 - OAuth state 存 `wearable_oauth_states`，只存 `sha256`，10 分钟过期，用过即删。禁止把带用户身份的 JWT 放进查询串。

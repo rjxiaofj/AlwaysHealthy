@@ -171,6 +171,16 @@ body::before {
   padding: 12px;
 }
 
+/* 白底 + 阴影的统计/列表面。管理端以前用 --color-bg-secondary 灰底当小块背景，
+   在白色卡片上显得脏、层级也乱。统一用这个类：白面、可见描边、轻阴影，
+   浮在 .glass 卡片上既分得清层级，又不抢眼。深浅主题靠变量自动跟随 */
+.tile-card {
+  background: var(--color-card-surface);
+  border: 1px solid var(--color-card-border);
+  border-radius: var(--radius-sub);
+  box-shadow: 0 2px 8px var(--color-shadow);
+}
+
 .metric-value {
   font-size: 18px;
   font-weight: 600;
