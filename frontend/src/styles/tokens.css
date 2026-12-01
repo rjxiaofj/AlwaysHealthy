@@ -383,6 +383,22 @@ body::before {
   scrollbar-color: rgba(133, 139, 150, 0.4) transparent;
 }
 
+/* 应用外壳：整页锁死一屏，只有 main 内部滚动。
+   用 dvh 而不是 vh —— 手机浏览器地址栏收放会让 100vh 比可视区高出一截，
+   底部按钮会被推到屏幕外点不到。dvh 跟随真实可视高度变化 */
+.shell {
+  height: 100vh;
+  height: 100dvh;
+}
+
+/* 外壳里所有滚动都发生在内容区，页面本身不该出现滚动条。
+   个别浏览器对 overflow 的继承处理不一致，这里再兜一道 */
+html,
+body {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
 .scroll-thin::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -435,5 +451,43 @@ body::before {
   * {
     animation: none !important;
     transition: none !important;
+  }
+}
+
+/* 昵称跑马灯：只有当昵称超出容器宽度时才滚动，不超出就静止。
+   两层结构：外层 overflow:hidden 限宽，内层 inline-block 承载文本并按需加动画。
+   超出判定由 JS 比较 scrollWidth/clientWidth，给外层挂 is-overflow 再放大位移。 */
+.marquee {
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.marquee > span {
+  display: inline-block;
+  will-change: transform;
+}
+
+.marquee.is-overflow > span {
+  animation: marquee-scroll var(--marquee-duration, 8s) linear infinite;
+}
+
+.marquee.is-overflow:hover > span {
+  animation-play-state: paused;
+}
+
+@keyframes marquee-scroll {
+  0%,
+  12% {
+    transform: translateX(0);
+  }
+  88%,
+  100% {
+    transform: translateX(var(--marquee-shift, -50%));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .marquee.is-overflow > span {
+    animation: none;
   }
 }

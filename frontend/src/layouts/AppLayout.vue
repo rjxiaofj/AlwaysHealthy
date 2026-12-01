@@ -4,6 +4,8 @@ import { useRoute, useRouter } from 'vue-router'
 
 import AppIcon from '@/components/AppIcon.vue'
 import AppLogo from '@/components/AppLogo.vue'
+import MarqueeText from '@/components/MarqueeText.vue'
+import ReminderFloat from '@/components/ReminderFloat.vue'
 import UserAvatar from '@/components/UserAvatar.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useReminderStore } from '@/stores/reminders'
@@ -18,9 +20,10 @@ const route = useRoute()
 const router = useRouter()
 const drawer = ref(false)
 
-// 聊天页底部是输入栏与「发送」按钮，悬浮提醒固定在右下角会压住它（桌面端实测遮挡 31×35）。
-// 聊天页把浮窗抬高到输入栏之上，其余页面保持在右下角，功能不隐藏。
-const floatBottom = computed(() => (route.path === '/chat' ? 'lg:bottom-24' : 'lg:bottom-7'))
+// 聊天页自己就是「左会话栏 + 右消息区」两段，消息区内部已独立滚动。
+// 外壳的 main 若再套一层滚动，会出现两条滚动条，且输入栏会被推着一起滚。
+// 这类页面让 main 不滚，由页面自己填满可用高度。
+const mainScrolls = computed(() => route.path !== '/chat')
 
 const baseNav = [
   { to: '/', label: '健康首页', icon: 'home' as const },
@@ -55,8 +58,10 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="flex min-h-screen w-full gap-5 p-4 lg:p-6">
-    <aside class="glass card-pad-sm hidden w-[236px] shrink-0 flex-col lg:flex lg:sticky lg:top-6 lg:h-[calc(100vh-3rem)] lg:self-start">
+  <!-- 外壳锁死一屏：整页不再随窗口滚动，只有右侧内容区自己滚。
+       这样侧栏永远停在原位，视口外的内容直接被裁掉，不会被滚出来 -->
+  <div class="shell flex h-screen w-full gap-5 overflow-hidden p-4 lg:p-6">
+    <aside class="glass card-pad-sm hidden w-[236px] shrink-0 flex-col lg:flex lg:h-full">
       <div class="flex items-center gap-2 px-2 pb-6 pt-2">
         <AppLogo :size="32" />
         <div>
@@ -65,7 +70,7 @@ onMounted(async () => {
         </div>
       </div>
 
-      <nav class="flex flex-1 flex-col gap-1">
+      <nav class="scroll-thin flex flex-1 flex-col gap-1 overflow-y-auto">
         <RouterLink
           v-for="item in nav"
           :key="item.to"
@@ -85,9 +90,11 @@ onMounted(async () => {
       <div class="mt-4 flex items-center gap-2 border-t px-2 pt-4" :style="{ borderColor: 'var(--color-border)' }">
         <RouterLink to="/profile" class="flex min-w-0 flex-1 items-center gap-2" aria-label="个人中心头像">
           <UserAvatar :size="32" />
-          <span class="min-w-0 truncate text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
-            {{ auth.user?.username || '用户' }}
-          </span>
+          <MarqueeText
+            class="min-w-0 flex-1 text-[12px]"
+            :text="auth.displayName || '用户'"
+            :style="{ color: 'var(--color-text-secondary)' }"
+          />
         </RouterLink>
         <button class="btn btn-ghost !px-3" @click="theme.toggle()" :aria-label="theme.mode === 'light' ? '切换深色' : '切换浅色'">
           <AppIcon :name="theme.mode === 'light' ? 'moon' : 'sun'" />
@@ -98,32 +105,23 @@ onMounted(async () => {
       </div>
     </aside>
 
-    <div class="flex min-w-0 flex-1 flex-col gap-4">
+    <div class="flex min-h-0 min-w-0 flex-1 flex-col gap-4">
       <!-- 桌面端不再放顶部状态栏，内容直接铺开；小屏只保留一个打开抽屉的入口，否则手机端无法导航 -->
-      <header class="glass flex items-center gap-3 px-4 py-2.5 lg:hidden">
+      <header class="glass flex shrink-0 items-center gap-3 px-4 py-2.5 lg:hidden">
         <button class="btn btn-ghost !px-2" aria-label="打开菜单" @click="drawer = true">
           <AppIcon name="menu" />
         </button>
         <span class="text-[13px] font-semibold">AlwaysHealthy</span>
       </header>
 
-      <main class="min-h-0 flex-1">
+      <!-- 唯一可滚动的区域。页面内容再长也只在这里滚，不会把整页顶出去；
+           聊天页例外：它自己分栏且消息区独立滚动，这里不再套一层 -->
+      <main class="min-h-0 flex-1" :class="mainScrolls ? 'scroll-thin overflow-y-auto' : 'overflow-hidden'">
         <RouterView />
       </main>
     </div>
 
-    <RouterLink
-      to="/reminders"
-      class="glass-strong fixed right-5 top-5 z-30 flex h-11 items-center justify-center gap-2 shadow-lg transition-[width,padding] lg:right-7 lg:top-auto"
-      :class="[floatBottom, reminders.unread ? 'rounded-full px-4' : 'w-11 rounded-full']"
-      :aria-label="reminders.unread ? `待办提醒，${reminders.unread} 条未读` : '待办提醒，无未读'"
-      data-testid="reminder-float"
-    >
-      <AppIcon name="bell" :size="19" />
-      <span v-if="reminders.unread" class="whitespace-nowrap text-[12px] font-medium">
-        待办 <span :style="{ color: 'var(--color-danger)' }">{{ reminders.unread }}</span>
-      </span>
-    </RouterLink>
+    <ReminderFloat :unread="reminders.unread" />
 
     <transition name="fade">
       <div v-if="drawer" class="fixed inset-0 z-40 lg:hidden">

@@ -2,8 +2,10 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
+import AccountPopover from '@/components/AccountPopover.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import AppLogo from '@/components/AppLogo.vue'
+import MarqueeText from '@/components/MarqueeText.vue'
 import UserAvatar from '@/components/UserAvatar.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useThemeStore } from '@/stores/theme'
@@ -17,6 +19,8 @@ const theme = useThemeStore()
 const route = useRoute()
 const router = useRouter()
 const drawer = ref(false)
+// 左下角头像点开的账号浮窗。改头像/昵称是低频操作，不值得单开一个菜单页
+const accountOpen = ref(false)
 // 只有单站部署才谈得上「返回前台」；独立管理员门户没有前台可回
 const crossPortalLinks = CROSS_PORTAL_LINKS
 
@@ -30,6 +34,8 @@ const menu = [
 ]
 
 const current = computed(() => route.path)
+// 手机端顶栏标题跟当前页面名同步，不再一律写"管理后台"
+const currentLabel = computed(() => menu.find((item) => item.to === current.value)?.label || '管理后台')
 
 async function logout() {
   await auth.logout()
@@ -42,10 +48,9 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="flex min-h-screen w-full gap-5 p-4 lg:p-6">
-    <aside
-      class="glass card-pad-sm hidden w-[236px] shrink-0 flex-col lg:flex lg:sticky lg:top-6 lg:h-[calc(100vh-3rem)] lg:self-start"
-    >
+  <!-- 外壳锁死一屏，与用户端一致：整页不滚，只有右侧内容区内部滚动 -->
+  <div class="shell flex h-screen w-full gap-5 overflow-hidden p-4 lg:p-6">
+    <aside class="glass card-pad-sm hidden w-[236px] shrink-0 flex-col lg:flex lg:h-full">
       <div class="flex items-center gap-2 px-2 pb-2 pt-2">
         <AppLogo :size="32" />
         <div>
@@ -54,7 +59,7 @@ onMounted(() => {
         </div>
       </div>
 
-      <nav class="flex flex-1 flex-col gap-1">
+      <nav class="scroll-thin flex flex-1 flex-col gap-1 overflow-y-auto">
         <RouterLink
           v-for="item in menu"
           :key="item.to"
@@ -67,49 +72,63 @@ onMounted(() => {
         </RouterLink>
       </nav>
 
+      <!-- 底栏与用户端完全一致：头像+昵称、主题切换、退出登录，三样水平排开。
+           管理端的「返回前台」不再占这一格，单站部署时也从底栏移除了 -->
       <div
-        class="mt-4 border-t px-1 pt-3"
+        class="mt-4 flex items-center gap-2 border-t px-2 pt-4"
         :style="{ borderColor: 'var(--color-border)' }"
       >
-        <div class="flex items-center gap-2">
-          <div class="shrink-0" aria-label="当前管理员"><UserAvatar :size="30" /></div>
-          <span class="min-w-0 flex-1 truncate text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
-            {{ auth.user?.username || '管理员' }}
-          </span>
-        </div>
-        <div class="mt-2 flex items-center justify-between">
+        <div class="relative min-w-0 flex-1">
           <button
-            class="btn btn-ghost !px-3"
+            class="flex w-full min-w-0 items-center gap-2 rounded-xl text-left"
             type="button"
-            :aria-label="theme.mode === 'light' ? '切换深色' : '切换浅色'"
-            @click="theme.toggle()"
+            aria-label="账号设置"
+            :aria-expanded="accountOpen"
+            data-testid="account-trigger"
+            @click="accountOpen = !accountOpen"
           >
-            <AppIcon :name="theme.mode === 'light' ? 'moon' : 'sun'" />
+            <UserAvatar :size="32" />
+            <MarqueeText
+              class="min-w-0 flex-1 text-[12px]"
+              :text="auth.displayName || '管理员'"
+              :style="{ color: 'var(--color-text-secondary)' }"
+            />
           </button>
-          <RouterLink v-if="crossPortalLinks" to="/" class="btn btn-ghost !px-3" aria-label="返回前台">
-            <AppIcon name="home" />
-          </RouterLink>
-          <button class="btn btn-ghost !px-3" type="button" aria-label="退出登录" @click="logout">
-            <AppIcon name="logout" />
-          </button>
+          <transition name="fade">
+            <AccountPopover v-if="accountOpen" @close="accountOpen = false" />
+          </transition>
         </div>
+        <button
+          class="btn btn-ghost !px-3"
+          type="button"
+          :aria-label="theme.mode === 'light' ? '切换深色' : '切换浅色'"
+          @click="theme.toggle()"
+        >
+          <AppIcon :name="theme.mode === 'light' ? 'moon' : 'sun'" />
+        </button>
+        <button class="btn btn-ghost ml-auto !px-3" type="button" aria-label="退出登录" @click="logout">
+          <AppIcon name="logout" />
+        </button>
       </div>
     </aside>
 
-    <div class="flex min-w-0 flex-1 flex-col gap-4">
-      <header class="glass flex items-center justify-between px-4 py-3 lg:px-5">
+    <div class="flex min-h-0 min-w-0 flex-1 flex-col gap-4">
+      <!-- 桌面端隐藏顶栏：管理后台字样与页面标题重复，侧栏已表明身份；仅手机端保留，
+           且标题跟随当前页面，不再固定写"管理后台" -->
+      <header class="glass flex shrink-0 items-center justify-between px-4 py-3 lg:hidden">
         <div class="flex items-center gap-3">
-          <button class="btn btn-ghost !px-2 lg:hidden" aria-label="打开菜单" @click="drawer = true">
+          <button class="btn btn-ghost !px-2" aria-label="打开菜单" @click="drawer = true">
             <AppIcon name="menu" />
           </button>
           <div>
-            <p class="text-[13px] font-medium">管理后台</p>
+            <p class="text-[13px] font-medium">{{ currentLabel }}</p>
           </div>
         </div>
         <RouterLink v-if="crossPortalLinks" to="/" class="chip">前台首页</RouterLink>
       </header>
 
-      <main class="min-h-0 flex-1">
+      <!-- 管理端唯一可滚动区域。各面板内容再长也只在这里滚 -->
+      <main class="scroll-thin min-h-0 flex-1 overflow-y-auto">
         <RouterView />
       </main>
     </div>
@@ -138,6 +157,21 @@ onMounted(() => {
             </RouterLink>
           </nav>
           <RouterLink v-if="crossPortalLinks" to="/" class="btn btn-ghost mt-4 w-full" @click="drawer = false">返回前台</RouterLink>
+          <!-- 手机端没有左下角头像区，账号入口放在这里，仍以浮窗形式改头像与昵称 -->
+          <div class="relative mt-2">
+            <button
+              class="btn btn-ghost flex w-full items-center gap-2"
+              type="button"
+              aria-label="账号设置"
+              @click="accountOpen = !accountOpen"
+            >
+              <UserAvatar :size="22" />
+              <span class="min-w-0 flex-1 truncate text-left text-[12px]">{{ auth.displayName || '管理员' }}</span>
+            </button>
+            <transition name="fade">
+              <AccountPopover v-if="accountOpen" @close="accountOpen = false" />
+            </transition>
+          </div>
           <button class="btn btn-ghost mt-2 w-full" type="button" @click="theme.toggle()">
             {{ theme.mode === 'light' ? '深色主题' : '浅色主题' }}
           </button>

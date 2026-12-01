@@ -81,13 +81,14 @@ describe('前台状态栏与待办浮窗', () => {
     expect(wrapper.get('[data-testid="app-logo"]').attributes('src')).toBe('/logo.png')
   })
 
-  it('聊天页把待办浮窗抬离输入栏，其余页面留在右下角', async () => {
+  it('待办浮窗固定在右上角，桌面与手机一致', async () => {
     const chat = await mountLayout('/chat')
-    expect(chat.get('[data-testid="reminder-float"]').classes()).toContain('lg:bottom-24')
+    expect(chat.get('[data-testid="reminder-float"]').classes()).toContain('top-4')
 
     const home = await mountLayout('/')
     const homeFloat = home.get('[data-testid="reminder-float"]')
-    expect(homeFloat.classes()).toContain('lg:bottom-7')
-    expect(homeFloat.classes()).not.toContain('lg:bottom-24')
+    // 不再贴底，避免压住聊天输入栏；两种页面都在右上角
+    expect(homeFloat.classes()).toContain('top-4')
+    expect(homeFloat.classes().some((c) => c.startsWith('bottom-'))).toBe(false)
   })
 })
