@@ -23,6 +23,10 @@ class Evidence:
     chapter: str
     content: str
     score: float = 0.0
+    # 资料针对的疾病人群。片段按相似度召回时经常跨病种，模型必须知道这一段
+    # 讲的是糖尿病患者还是高血压患者，否则会把别人的处理办法套到当前提问者身上
+    population: str = "general"
+    condition: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -34,6 +38,8 @@ class Evidence:
             "dimension": self.dimension,
             "chapter": self.chapter,
             "content": self.content,
+            "population": self.population,
+            "condition": self.condition,
         }
 
 
@@ -90,6 +96,8 @@ def _parse_document(path: Path) -> list[Evidence]:
                 dimension=(meta.get("dimensions") or ["common"])[0],
                 chapter=chapter,
                 content=content,
+                population=str(meta.get("applicable_population") or "general"),
+                condition=str(meta.get("target_condition") or ""),
             )
         )
     return chunks
@@ -149,6 +157,8 @@ class KeywordRetriever:
                     chapter=chunk.chapter,
                     content=chunk.content,
                     score=round(raw_score, 4),
+                    population=chunk.population,
+                    condition=chunk.condition,
                 )
             )
         scored.sort(key=lambda item: item.score, reverse=True)

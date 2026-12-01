@@ -49,6 +49,8 @@ class VectorRetriever:
                     "chapter": chunk.chapter,
                     # chroma 的元数据不收 None，页码用 0 表示没有页码
                     "page": chunk.page or 0,
+                    "population": chunk.population,
+                    "condition": chunk.condition,
                 }
                 for chunk in chunks
             ],
@@ -78,11 +80,29 @@ class VectorRetriever:
         where: dict[str, Any] | None = None
         if dimension:
             where = {"dimension": {"$in": [dimension, "common"]}}
-        result = self.collection.query(
-            query_embeddings=self._encode([query]),
-            n_results=top_k,
-            where=where,
-        )
+        try:
+            result = self.collection.query(
+                query_embeddings=self._encode([query]),
+                n_results=top_k,
+                where=where,
+            )
+        except Exception as exc:
+            # 后台重建索引或另一个进程 refresh 过 collection 之后，本进程里持有的
+            # 旧句柄会指向一个已经不存在的 collection。这不是查询写错了，而是句柄过期，
+            # 重新取一次就能继续；不接住的话整条咨询链路会直接 500
+            if "does not exist" not in str(exc).lower():
+                raise
+            log.warning("chroma collection 句柄失效，重新获取: %s", exc)
+            self.collection = self.client.get_or_create_collection(
+                name=self.collection_name, metadata={"hnsw:space": "cosine"}
+            )
+            if self.collection.count() == 0:
+                self._index()
+            result = self.collection.query(
+                query_embeddings=self._encode([query]),
+                n_results=top_k,
+                where=where,
+            )
         evidences: list[Evidence] = []
         for index, chunk_id in enumerate(result["ids"][0]):
             meta = result["metadatas"][0][index]
@@ -98,6 +118,8 @@ class VectorRetriever:
                     chapter=meta.get("chapter", ""),
                     content=result["documents"][0][index],
                     score=round(1 - float(distance), 4),
+                    population=meta.get("population") or "general",
+                    condition=meta.get("condition") or "",
                 )
             )
         return evidences
