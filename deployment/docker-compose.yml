@@ -57,6 +57,8 @@ services:
       args:
         # 国内网络默认走清华 PyPI 镜像；换网络用 PIP_INDEX_URL=https://pypi.org/simple 覆盖
         PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}
+        # 切 bge 通道时才需要装向量依赖：INSTALL_VECTOR=true docker compose build backend
+        INSTALL_VECTOR: ${INSTALL_VECTOR:-false}
     restart: unless-stopped
     environment:
       ENV: prod
@@ -87,12 +89,21 @@ services:
       HUAWEI_API_BASE: ${HUAWEI_API_BASE:-https://health-api.cloud.huawei.com}
       HUAWEI_WAF_COOKIE: ${HUAWEI_WAF_COOKIE:-}
       HUAWEI_SYNC_DAYS: ${HUAWEI_SYNC_DAYS:-7}
+      # BGE 权重与 Chroma 持久化目录都落在挂载卷，容器重建不丢；默认在 E 盘
+      HF_HOME: /srv/model_cache
+      HF_ENDPOINT: ${HF_ENDPOINT:-https://hf-mirror.com}
+      CHROMA_DIR: /srv/storage/chroma
+      # 优先用 ModelScope 下载到卷里的本地权重目录；该目录不存在时回落到 HF 模型名
+      BGE_MODEL_PATH: ${BGE_MODEL_PATH:-/srv/model_cache/modelscope/models/BAAI--bge-m3/snapshots/master}
     volumes:
       # 后台知识库要能新建/修改/删除资料，必须可写；只读会让编辑报「资料不存在」
       - ../knowledge:/srv/knowledge
       # 上传件与导出报告落在宿主机，容器重建不丢
       - ${STORAGE_DIR:-../storage}:/srv/storage
       - modelcache:/srv/model_cache
+      # 后台在线改过的模型参数与检索通道写在这里。不挂载的话配置只活在容器里，
+      # 镜像重建就退回默认的 keyword 通道，向量索引明明建好了却查不到
+      - ../backend/runtime_config.json:/srv/backend/runtime_config.json
     depends_on:
       postgres:
         condition: service_healthy

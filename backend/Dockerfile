@@ -11,9 +11,34 @@ ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
 COPY backend/requirements.txt ./
 RUN pip install -i ${PIP_INDEX_URL} -r requirements.txt
 
+# 向量检索依赖（torch、sentence-transformers、chromadb）体积大，默认不装，
+# 只有要切到 bge 通道时才 build --build-arg INSTALL_VECTOR=true。
+# torch 用 CPU 版，避免拖进 2GB+ 的 CUDA 运行时；优先从官方 CPU 轮子源装。
+# 注意 chroma-hnswlib 只发布到 cp312 的预编译轮，python:3.13 下没有轮子，需要
+# 临时装 g++ 现编；编完立刻卸载编译器与头文件，避免镜像多出几百 MB 工具链。
+ARG INSTALL_VECTOR=false
+ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu
+COPY backend/requirements-vector.txt ./
+RUN if [ "$INSTALL_VECTOR" = "true" ]; then \
+        apt-get update \
+        && apt-get install -y --no-install-recommends build-essential \
+        && pip install --index-url ${TORCH_INDEX_URL} --extra-index-url ${PIP_INDEX_URL} torch \
+        && pip install -i ${PIP_INDEX_URL} -r requirements-vector.txt \
+        && apt-get purge -y --auto-remove build-essential \
+        && rm -rf /var/lib/apt/lists/* ; \
+    fi
+
 COPY backend/ ./
 
-RUN mkdir -p /srv/storage/uploads /srv/storage/reports /srv/model_cache
+RUN mkdir -p /srv/storage/uploads /srv/storage/reports /srv/model_cache /srv/storage/chroma
+
+# BGE-M3 权重与 HF 缓存落在挂载卷 /srv/model_cache（宿主机在 E 盘），不写容器可写层，
+# 镜像重建不重新下载；HF_ENDPOINT 指向国内镜像避免 huggingface.co 直连超时。
+ENV HF_HOME=/srv/model_cache \
+    TRANSFORMERS_CACHE=/srv/model_cache \
+    SENTENCE_TRANSFORMERS_HOME=/srv/model_cache \
+    HF_ENDPOINT=https://hf-mirror.com
 
 EXPOSE 8080
 CMD ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8080"]
+
