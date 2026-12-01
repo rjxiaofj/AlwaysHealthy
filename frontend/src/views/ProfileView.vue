@@ -13,7 +13,8 @@ import type {
   ReportSummary,
   WearableStatus,
 } from '@/api/types'
-import AvatarUploader from '@/components/AvatarUploader.vue'
+import AccountSettings from '@/components/AccountSettings.vue'
+import AppIcon from '@/components/AppIcon.vue'
 import { useToastStore } from '@/stores/toast'
 import { downloadBlob } from '@/utils/download'
 import { ageSource, buildProfilePatch, formFromProfile } from '@/views/profileLogic'
@@ -59,6 +60,20 @@ const wearableTone = computed(() => {
   if (wearable.value.bound) return 'chip-active'
   if (wearable.value.status === 'reauth_required' || wearable.value.status === 'error') return 'chip-muted'
   return 'chip-muted'
+})
+
+// 绑定流程可视化：三步，按当前状态高亮「进行到哪一步」。
+// done 已完成的步、active 当前应做的步、todo 还没到的步
+const huaweiSteps = computed(() => {
+  const w = wearable.value
+  const configured = !!w?.configured
+  const bound = !!w?.bound
+  const synced = !!(w?.last_sync_at && !w?.last_error)
+  return [
+    { key: 'config', title: '配置华为凭据', desc: '部署侧填写 Client ID 与密钥', state: configured ? 'done' : 'active' },
+    { key: 'auth', title: '授权绑定手表', desc: '跳转华为账号页授权步数读取', state: bound ? 'done' : configured ? 'active' : 'todo' },
+    { key: 'sync', title: '同步步数', desc: '拉取近 7 天步数进入趋势图', state: synced ? 'done' : bound ? 'active' : 'todo' },
+  ] as const
 })
 
 const consentOptions = [
@@ -414,10 +429,10 @@ onMounted(async () => {
     <div class="grid items-stretch gap-4 xl:grid-cols-2">
       <section class="glass card-pad">
         <div class="card-head">
-          <h2 class="card-title">我的头像</h2>
+          <h2 class="card-title">头像与昵称</h2>
         </div>
         <div class="flex-1">
-          <AvatarUploader />
+          <AccountSettings />
         </div>
       </section>
 
@@ -430,14 +445,39 @@ onMounted(async () => {
           <p class="text-[12px] leading-relaxed" :style="{ color: 'var(--color-text-secondary)' }">
             通过华为 Health Kit 读取你授权的基础步数。心率、睡眠属于高阶数据，需要企业资质，当前不读取也不展示。
           </p>
-          <p v-if="!wearable.configured" class="mt-2 text-[11px] leading-relaxed" :style="{ color: 'var(--color-text-tertiary)' }">
+
+          <!-- 可视化三步流程：图标+连线显示进度，比一段状态文字直观 -->
+          <ol class="mt-4 flex items-stretch">
+            <li
+              v-for="(step, index) in huaweiSteps"
+              :key="step.key"
+              class="huawei-step flex flex-1 flex-col items-center text-center"
+              :class="`is-${step.state}`"
+              :data-state="step.state"
+            >
+              <div class="flex w-full items-center">
+                <span class="huawei-line" :class="{ 'is-hidden': index === 0 }" />
+                <span class="huawei-dot">
+                  <AppIcon v-if="step.state === 'done'" name="check" :size="14" />
+                  <span v-else class="text-[11px] font-semibold">{{ index + 1 }}</span>
+                </span>
+                <span class="huawei-line" :class="{ 'is-hidden': index === huaweiSteps.length - 1 }" />
+              </div>
+              <p class="mt-2 text-[12px] font-medium">{{ step.title }}</p>
+              <p class="mt-0.5 px-1 text-[10.5px] leading-snug" :style="{ color: 'var(--color-text-tertiary)' }">
+                {{ step.desc }}
+              </p>
+            </li>
+          </ol>
+
+          <p v-if="!wearable.configured" class="mt-3 text-[11px] leading-relaxed" :style="{ color: 'var(--color-text-tertiary)' }">
             当前部署未配置华为凭据。在 deployment/.env 填写 HUAWEI_CLIENT_ID、HUAWEI_CLIENT_SECRET 和回调地址后重建后端，这里才会出现绑定入口。
           </p>
-          <p v-else-if="wearable.bound" class="mt-2 text-[11px] leading-relaxed" :style="{ color: 'var(--color-text-tertiary)' }">
+          <p v-else-if="wearable.bound" class="mt-3 text-[11px] leading-relaxed" :style="{ color: 'var(--color-text-tertiary)' }">
             最近同步 {{ wearableTime(wearable.last_sync_at) }} · 授权到期
             {{ wearableTime(wearable.access_expires_at) }}
           </p>
-          <p v-else class="mt-2 text-[11px] leading-relaxed" :style="{ color: 'var(--color-text-tertiary)' }">
+          <p v-else class="mt-3 text-[11px] leading-relaxed" :style="{ color: 'var(--color-text-tertiary)' }">
             尚未绑定。点绑定后会跳到华为账号授权页，授权完成回到这里同步步数。
           </p>
           <p v-if="wearable.last_error" class="mt-2 text-[11px]" :style="{ color: 'var(--color-danger)' }">
@@ -793,3 +833,56 @@ onMounted(async () => {
 
   </div>
 </template>
+
+<style scoped>
+/* 华为绑定三步流程：默认灰，done 打勾用主题主色，active 描边高亮 */
+.huawei-step .huawei-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  border: 1.5px solid var(--color-border);
+  background: var(--color-surface-glass);
+  color: var(--color-text-tertiary);
+  transition: all 160ms ease;
+}
+
+.huawei-step .huawei-line {
+  flex: 1;
+  height: 2px;
+  background: var(--color-border);
+}
+
+.huawei-step .huawei-line.is-hidden {
+  visibility: hidden;
+}
+
+.huawei-step.is-done .huawei-dot {
+  border-color: var(--color-primary);
+  background: var(--color-primary);
+  color: var(--color-bg);
+}
+
+.huawei-step.is-done .huawei-line {
+  background: var(--color-primary);
+}
+
+.huawei-step.is-active .huawei-dot {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-primary) 18%, transparent);
+}
+
+.huawei-step.is-todo .huawei-dot {
+  opacity: 0.6;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .huawei-step .huawei-dot {
+    transition: none;
+  }
+}
+</style>

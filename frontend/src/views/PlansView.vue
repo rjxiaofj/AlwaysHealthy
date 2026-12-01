@@ -95,6 +95,13 @@ function planStatusText(status: string) {
   return planStatusLabels[status] || status
 }
 
+// 计划状态徽标配色：执行中用主色，已完成用成功色，其余（待确认/已归档/已取消）用灰
+function planStatusTone(status: string) {
+  if (status === 'active') return 'chip-active'
+  if (status === 'completed') return 'chip-active'
+  return 'chip-muted'
+}
+
 function versionStatusText(status: string) {
   return versionStatusLabels[status] || status
 }
@@ -367,46 +374,53 @@ onMounted(() => load())
         <div class="flex flex-wrap items-end gap-2">
           <div>
             <label class="label" for="duration">周期天数</label>
-            <div class="flex items-center gap-1">
+            <div class="flex h-[38px] items-center gap-1">
               <button
                 v-for="option in [7, 14]"
                 :key="option"
-                class="chip chip-btn"
+                class="chip chip-btn h-full"
                 :class="{ 'is-selected': duration === option }"
                 :aria-pressed="duration === option"
                 @click="duration = option"
               >
                 {{ option }} 天
               </button>
-              <input id="duration" v-model.number="duration" class="field w-[92px]" type="number" min="7" max="30" />
+              <input id="duration" v-model.number="duration" class="field h-full w-[92px]" type="number" min="7" max="30" />
             </div>
           </div>
           <div>
             <label class="label" for="goal">阶段目标</label>
-            <input id="goal" v-model="goal" class="field w-[200px]" placeholder="可留空" />
+            <input id="goal" v-model="goal" class="field h-[38px] w-[200px]" placeholder="可留空" />
           </div>
-          <button class="btn btn-primary" :disabled="busy" @click="generate">生成计划草稿</button>
+          <button class="btn btn-primary h-[38px]" :disabled="busy" @click="generate">生成计划草稿</button>
         </div>
       </div>
     </section>
 
-    <div class="grid items-start gap-4 xl:grid-cols-[240px_1fr]">
-      <aside class="glass card-pad-sm">
-        <p class="px-2 pb-2 text-[12px]" :style="{ color: 'var(--color-text-tertiary)' }">计划列表</p>
-        <EmptyState v-if="!plans.length" title="暂无计划" />
-        <button
-          v-for="item in plans"
-          :key="item.id"
-          class="list-item mb-1 w-full rounded-[14px] border px-3 py-2 text-left text-[12px]"
-          :class="{ 'is-selected': item.id === selected?.id }"
-          @click="load(item.id)"
-        >
-          <p class="truncate font-medium">{{ item.title }}</p>
-          <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-            {{ item.start_date }} 至 {{ item.end_date }}
-          </p>
-          <span class="chip mt-1">{{ planStatusText(item.status) }}</span>
-        </button>
+    <div class="grid gap-4 xl:grid-cols-[240px_1fr]">
+      <aside class="glass card-pad-sm plan-rail flex flex-col">
+        <div class="flex items-center justify-between px-2 pb-2">
+          <p class="text-[12px] font-medium" :style="{ color: 'var(--color-text-secondary)' }">计划列表</p>
+          <span v-if="plans.length" class="chip chip-muted">{{ plans.length }}</span>
+        </div>
+        <EmptyState v-if="!plans.length" class="flex-1" title="暂无计划" />
+        <div v-else class="plan-list scroll-thin flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto">
+          <button
+            v-for="item in plans"
+            :key="item.id"
+            class="list-item plan-item w-full rounded-[14px] border px-3 py-2 text-left text-[12px]"
+            :class="{ 'is-selected': item.id === selected?.id }"
+            @click="load(item.id)"
+          >
+            <div class="flex items-start justify-between gap-2">
+              <p class="min-w-0 truncate font-medium">{{ item.title }}</p>
+              <span class="chip shrink-0" :class="planStatusTone(item.status)">{{ planStatusText(item.status) }}</span>
+            </div>
+            <p class="mt-1 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+              {{ item.start_date }} 至 {{ item.end_date }}
+            </p>
+          </button>
+        </div>
       </aside>
 
       <section v-if="selected" class="flex flex-col gap-4">
@@ -668,3 +682,31 @@ onMounted(() => load())
     </div>
   </div>
 </template>
+
+<style scoped>
+/* 计划列表与右侧内容同高。
+   grid 默认 stretch 会把左卡拉到与右列一致，空状态时两张卡底部自然齐平；
+   右列很长（多张卡片叠加）时用视口高度封顶并吸顶，左卡不会变成几千像素的空壳，
+   列表本身在卡内滚动 */
+.plan-rail {
+  max-height: calc(100vh - 3rem);
+}
+
+/* 宽屏右列可能很长，左卡吸顶并跟随视口，避免滚动时列表跟着消失 */
+@media (min-width: 1280px) {
+  .plan-rail {
+    position: sticky;
+    top: 1.5rem;
+  }
+}
+
+.plan-item {
+  transition:
+    background 140ms ease,
+    border-color 140ms ease;
+}
+
+.plan-item:hover {
+  background: var(--color-surface-active);
+}
+</style>

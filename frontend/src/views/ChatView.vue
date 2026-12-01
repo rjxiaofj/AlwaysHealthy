@@ -249,44 +249,56 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div
-    class="grid h-full min-h-0 gap-4"
-    :class="conversationsCollapsed ? 'md:grid-cols-[0px_1fr]' : 'md:grid-cols-[230px_1fr]'"
-  >
-    <aside v-show="!conversationsCollapsed" class="glass card-pad-sm hidden flex-col md:flex">
-      <div class="mb-3 flex items-center justify-between">
-        <span class="text-[12px]" :style="{ color: 'var(--color-text-tertiary)' }">会话列表</span>
-        <button class="btn btn-ghost !px-2" type="button" aria-label="收起会话列表" @click="conversationsCollapsed = true">
-          <AppIcon name="close" :size="15" />
-        </button>
-      </div>
-      <button class="btn btn-primary mb-3 w-full" @click="newConversation">新建对话</button>
-      <div class="scroll-thin flex-1 overflow-y-auto">
-        <button
-          v-for="item in conversations"
-          :key="item.id"
-          class="conversation-item mb-1 w-full rounded-[14px] px-3 py-2 text-left text-[12px]"
-          :class="{ 'is-selected': item.id === activeId }"
-          @click="openConversation(item.id)"
-        >
-          <p class="truncate font-medium">{{ item.title }}</p>
-          <p class="truncate text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-            {{ item.last_message || '暂无消息' }}
-          </p>
-        </button>
+  <div class="flex h-full min-h-0">
+    <!-- 折叠用宽度过渡，不再切换 grid 模板：整块高度由 section 撑满，收起时只把左栏宽压到 0，
+         聊天区宽度平滑补齐，不会因为模板列数突变而跳动。内层固定 230px 防止动画中文本换行 -->
+    <aside
+      class="conversation-rail glass card-pad-sm hidden shrink-0 flex-col md:flex"
+      :class="{ 'is-collapsed': conversationsCollapsed }"
+      :aria-hidden="conversationsCollapsed"
+    >
+      <div class="flex h-full min-w-0 flex-col">
+        <div class="mb-3 flex items-center justify-between gap-2">
+          <span class="truncate text-[12px] font-medium" :style="{ color: 'var(--color-text-secondary)' }">会话列表</span>
+          <button
+            class="rail-toggle btn btn-ghost !px-1.5"
+            type="button"
+            title="收起会话列表"
+            aria-label="收起会话列表"
+            @click="conversationsCollapsed = true"
+          >
+            <AppIcon name="chevron-left" :size="16" />
+          </button>
+        </div>
+        <button class="btn btn-primary mb-3 w-full" @click="newConversation">新建对话</button>
+        <div class="conversation-list scroll-thin flex-1 overflow-y-auto">
+          <button
+            v-for="item in conversations"
+            :key="item.id"
+            class="conversation-item mb-1 w-full rounded-[14px] px-3 py-2 text-left text-[12px]"
+            :class="{ 'is-selected': item.id === activeId }"
+            @click="openConversation(item.id)"
+          >
+            <p class="truncate font-medium">{{ item.title }}</p>
+            <p class="truncate text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+              {{ item.last_message || '暂无消息' }}
+            </p>
+          </button>
+        </div>
       </div>
     </aside>
 
-    <section class="glass-strong flex min-h-0 flex-col">
+    <section class="glass-strong flex min-h-0 min-w-0 flex-1 flex-col">
       <header class="flex items-center justify-between gap-3 border-b px-5 py-3" :style="{ borderColor: 'var(--color-border)' }">
         <div class="flex min-w-0 items-center gap-2">
           <button
             v-if="conversationsCollapsed"
             class="btn btn-ghost hidden !px-2 md:inline-flex"
+            title="展开会话列表"
             aria-label="展开会话列表"
             @click="conversationsCollapsed = false"
           >
-            <AppIcon name="list" />
+            <AppIcon name="chevron-right" />
           </button>
           <button class="btn btn-ghost !px-2 md:hidden" aria-label="打开会话列表" @click="conversationDrawer = true">
             <AppIcon name="menu" />
@@ -427,6 +439,53 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+/* 折叠只改宽度并裁切内容，动画过程中文字不重排、不换行 */
+.conversation-rail {
+  width: 230px;
+  margin-right: 1rem;
+  overflow: hidden;
+  transition:
+    width 220ms ease,
+    margin-right 220ms ease,
+    opacity 150ms ease,
+    padding 220ms ease;
+}
+
+.conversation-rail.is-collapsed {
+  width: 0;
+  margin-right: 0;
+  padding-left: 0;
+  padding-right: 0;
+  border-width: 0;
+  opacity: 0;
+}
+
+/* 会话项占满可用宽度并留出一条滚动条的位置，避免贴边溢出到卡片圆角外 */
+.conversation-list {
+  margin-right: -6px;
+  padding-right: 6px;
+}
+
+.conversation-list .conversation-item {
+  display: block;
+  box-sizing: border-box;
+  border: 1px solid transparent;
+  color: var(--color-text-primary);
+  cursor: pointer;
+  transition:
+    background 140ms ease,
+    border-color 140ms ease;
+}
+
+.conversation-list .conversation-item:hover {
+  background: var(--color-surface-active);
+}
+
+.conversation-list .conversation-item.is-selected {
+  background: var(--color-surface-active);
+  border-color: var(--color-border);
+}
+
 .typing-dots {
   display: inline-flex;
   align-items: center;

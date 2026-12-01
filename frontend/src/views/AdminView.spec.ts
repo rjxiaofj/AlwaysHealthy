@@ -124,6 +124,7 @@ const account = {
   status: 'active',
   created_at: '2026-11-06T09:00:00Z',
   last_login_at: null,
+  nickname: null,
   avatar_url: null,
   avatar_updated_at: null,
 }

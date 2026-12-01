@@ -85,6 +85,20 @@ const auditActionItems = computed(() =>
   (analytics.value?.audit_top_actions ?? []).map((item) => ({ label: item.action, value: item.count })),
 )
 
+// 审计页顶部概况：本页成功/失败计数，比一屏看不出重点的堆叠行有用
+const auditStats = computed(() => {
+  const list = audits.value
+  const fail = list.filter((item) => item.result !== 'success').length
+  return { total: auditTotal.value, fail, ok: list.length - fail }
+})
+
+// 结果徽标配色：成功用主色，失败/拒绝用危险色，忽略用灰
+function auditResultTone(result: string): string {
+  if (result === 'success') return 'chip-active'
+  if (result === 'fail' || result === 'denied') return 'audit-fail'
+  return 'chip-muted'
+}
+
 const PANEL_TITLES: Record<MenuKey, string> = {
   overview: '管理员总览',
   accounts: '账号与角色',
@@ -504,40 +518,59 @@ function severityClass(value: string | null): string {
             <h2 class="card-title">审计日志</h2>
             <span class="chip">共 {{ auditTotal }} 条</span>
           </div>
+
+          <!-- 概览条：一屏先看到总量与失败占比，再看明细 -->
+          <div class="mt-3 grid gap-2 sm:grid-cols-3">
+            <div class="tile audit-stat" :style="{ background: 'var(--color-bg-secondary)' }">
+              <span class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">累计记录</span>
+              <span class="metric-value mt-1 !text-[20px]">{{ auditStats.total }}</span>
+            </div>
+            <div class="tile audit-stat" :style="{ background: 'var(--color-bg-secondary)' }">
+              <span class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">本页成功</span>
+              <span class="metric-value mt-1 !text-[20px]" :style="{ color: 'var(--color-success, #2f9e6e)' }">{{ auditStats.ok }}</span>
+            </div>
+            <div class="tile audit-stat" :style="{ background: 'var(--color-bg-secondary)' }">
+              <span class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">本页失败</span>
+              <span class="metric-value mt-1 !text-[20px]" :style="{ color: 'var(--color-danger)' }">{{ auditStats.fail }}</span>
+            </div>
+          </div>
+
           <div class="mt-3 flex flex-wrap gap-2">
             <input v-model="auditAction" class="field w-auto" placeholder="动作（如 login）" @keyup.enter="applyFilters" />
             <button class="btn btn-ghost" type="button" @click="applyFilters">筛选</button>
           </div>
-          <div v-if="audits.length" class="flex flex-col gap-2">
-            <article
-              v-for="item in audits"
-              :key="item.id"
-              class="tile"
-              :style="{ background: 'var(--color-bg-secondary)' }"
-            >
-              <div class="flex flex-wrap items-center gap-2">
-                <span class="text-[13px] font-medium">{{ item.action }}</span>
-                <span class="chip">{{ item.result }}</span>
-                <span class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-                  {{ item.resource_type }} / {{ item.resource_id }}
-                </span>
-                <span class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-                  操作人 {{ item.actor_user_id ? item.actor_user_id.slice(0, 8) : '系统' }}
-                  <span v-if="item.request_id"> · 请求 {{ item.request_id.slice(0, 8) }}</span>
-                </span>
-                <span class="ml-auto text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-                  {{ formatTime(item.created_at) }}
-                </span>
-              </div>
-            </article>
-            <div v-if="auditPageCount > 1" class="mt-2 flex items-center justify-end gap-2">
-              <span class="text-[11px]" :style="{ color: 'var(--color-text-secondary)' }">第 {{ auditPage }} / {{ auditPageCount }} 页</span>
-              <button class="btn btn-ghost" type="button" :disabled="auditPage <= 1" @click="goAuditPage(auditPage - 1)">上一页</button>
-              <button class="btn btn-ghost" type="button" :disabled="auditPage >= auditPageCount" @click="goAuditPage(auditPage + 1)">下一页</button>
+
+          <!-- 表格化：动作/结果/对象/操作人/时间分列对齐，扫读比堆叠行快 -->
+          <div v-if="audits.length" class="audit-table mt-4">
+            <div class="audit-row audit-head">
+              <span>动作</span>
+              <span>结果</span>
+              <span>对象</span>
+              <span>操作人</span>
+              <span>时间</span>
+            </div>
+            <div v-for="item in audits" :key="item.id" class="audit-row">
+              <span class="truncate text-[13px] font-medium" :title="item.action">{{ item.action }}</span>
+              <span>
+                <span class="chip" :class="auditResultTone(item.result)">{{ item.result }}</span>
+              </span>
+              <span class="truncate text-[12px]" :style="{ color: 'var(--color-text-secondary)' }" :title="`${item.resource_type} / ${item.resource_id}`">
+                {{ item.resource_type }} / {{ item.resource_id }}
+              </span>
+              <span class="truncate text-[12px]" :style="{ color: 'var(--color-text-tertiary)' }">
+                {{ item.actor_user_id ? item.actor_user_id.slice(0, 8) : '系统' }}
+                <template v-if="item.request_id"> · {{ item.request_id.slice(0, 8) }}</template>
+              </span>
+              <span class="text-[12px]" :style="{ color: 'var(--color-text-tertiary)' }">{{ formatTime(item.created_at) }}</span>
             </div>
           </div>
+          <div v-if="audits.length && auditPageCount > 1" class="mt-3 flex items-center justify-end gap-2">
+            <span class="text-[11px]" :style="{ color: 'var(--color-text-secondary)' }">第 {{ auditPage }} / {{ auditPageCount }} 页</span>
+            <button class="btn btn-ghost" type="button" :disabled="auditPage <= 1" @click="goAuditPage(auditPage - 1)">上一页</button>
+            <button class="btn btn-ghost" type="button" :disabled="auditPage >= auditPageCount" @click="goAuditPage(auditPage + 1)">下一页</button>
+          </div>
           <EmptyState
-            v-else
+            v-else-if="!audits.length"
             :title="auditFailed ? '审计读取失败' : '暂无审计'"
             :description="auditFailed ? '请稍后点「刷新」重试' : '操作留痕会显示在这里'"
           />
@@ -670,3 +703,54 @@ function severityClass(value: string | null): string {
     </div>
   </div>
 </template>
+
+<style scoped>
+/* 审计表格：CSS Grid 五列固定比例，表头 sticky 便于长列表对齐扫读。
+   窄屏自动退化为两列堆叠，避免每列被挤成省略号 */
+.audit-table {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--color-border);
+  border-radius: 14px;
+  overflow: hidden;
+}
+
+.audit-row {
+  display: grid;
+  grid-template-columns: 120px 96px minmax(0, 1.4fr) minmax(0, 1.2fr) 150px;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 14px;
+  font-size: 12px;
+  border-top: 1px solid var(--color-border);
+}
+
+.audit-row:first-child {
+  border-top: none;
+}
+
+.audit-head {
+  background: var(--color-bg-secondary);
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+
+.audit-row:not(.audit-head):nth-child(odd) {
+  background: color-mix(in srgb, var(--color-bg-secondary) 60%, transparent);
+}
+
+.audit-fail {
+  background: color-mix(in srgb, var(--color-danger) 16%, transparent);
+  color: var(--color-danger);
+}
+
+@media (max-width: 720px) {
+  .audit-row {
+    grid-template-columns: 1fr 1fr;
+    row-gap: 6px;
+  }
+  .audit-head {
+    display: none;
+  }
+}
+</style>

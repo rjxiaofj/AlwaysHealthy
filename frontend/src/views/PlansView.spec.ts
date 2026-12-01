@@ -132,3 +132,49 @@ describe('计划页首屏', () => {
     expect(useToastStore(pinia).items).toHaveLength(0)
   })
 })
+
+/**
+ * 计划列表要跟右侧内容框一样高。
+ * happy-dom 不做真实布局，量不到像素，所以这里钉住的是「能让 grid 拉伸」的结构前提：
+ * grid 不能带 items-start（那会把左卡压成内容高度，留下几十像素的缺口），
+ * 左卡必须是 flex 容器、列表必须能收缩并自行滚动，撑高时才不会把卡片顶破。
+ */
+describe('计划列表与右列同高的结构前提', () => {
+  it('grid 不能带 items-start，否则左卡不会被拉到与右列等高', async () => {
+    const { wrapper } = mountPlans()
+    await flushPromises()
+
+    const rail = wrapper.find('.plan-rail')
+    expect(rail.exists()).toBe(true)
+    const grid = rail.element.parentElement as HTMLElement
+    expect(grid.className).not.toContain('items-start')
+    expect(grid.className).toContain('xl:grid-cols-[240px_1fr]')
+  })
+
+  it('左卡是纵向 flex 容器，列表可收缩并在卡内滚动', async () => {
+    const { wrapper } = mountPlans()
+    await flushPromises()
+
+    const rail = wrapper.find('.plan-rail')
+    expect(rail.classes()).toContain('flex')
+    expect(rail.classes()).toContain('flex-col')
+
+    const list = rail.find('.plan-list')
+    expect(list.exists()).toBe(true)
+    // min-h-0 是 flex 子项能被压缩的前提；缺了它列表会把卡片顶到内容高度
+    expect(list.classes()).toContain('min-h-0')
+    expect(list.classes()).toContain('flex-1')
+    expect(list.classes()).toContain('overflow-y-auto')
+  })
+
+  it('空状态占满左卡剩余空间，两张空卡片底部才能齐平', async () => {
+    mocks.list.mockResolvedValue([])
+    const { wrapper } = mountPlans()
+    await flushPromises()
+
+    const rail = wrapper.find('.plan-rail')
+    const empty = rail.findComponent({ name: 'EmptyState' })
+    expect(empty.exists()).toBe(true)
+    expect(empty.classes()).toContain('flex-1')
+  })
+})

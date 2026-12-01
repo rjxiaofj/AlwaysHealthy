@@ -70,14 +70,16 @@ describe('聊天页渲染', () => {
     const { wrapper } = await mountChat()
     const aside = wrapper.find('aside')
 
-    expect(aside.element.style.display).not.toBe('none')
+    // 折叠用宽度过渡（is-collapsed），不是 v-show 直接 display:none，
+    // 这样收起时聊天区宽度平滑补齐，布局不跳动
+    expect(aside.classes()).not.toContain('is-collapsed')
     await wrapper.find('button[aria-label="收起会话列表"]').trigger('click')
     await wrapper.vm.$nextTick()
-    expect(aside.element.style.display).toBe('none')
+    expect(aside.classes()).toContain('is-collapsed')
 
     await wrapper.find('button[aria-label="展开会话列表"]').trigger('click')
     await wrapper.vm.$nextTick()
-    expect(aside.element.style.display).not.toBe('none')
+    expect(aside.classes()).not.toContain('is-collapsed')
   })
 
   it('助手消息显示 AI 头像，用户消息显示个人头像', async () => {
