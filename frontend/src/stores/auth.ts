@@ -10,6 +10,8 @@ export const useAuthStore = defineStore('auth', () => {
   const pending = ref(false)
   // 以 /users/me 的 role 为准，不看令牌里的 role：库里改权限能立即生效
   const isAdmin = computed(() => user.value?.role === 'admin')
+  // 展示名：有昵称用昵称，空则回落登录名。头像旁、侧栏统一读这个
+  const displayName = computed(() => user.value?.nickname?.trim() || user.value?.username || '')
 
   async function login(username: string, password: string, expectedRole?: AccountRole): Promise<UserInfo> {
     pending.value = true
@@ -58,5 +60,14 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  return { user, pending, isAdmin, login, register, ensureUser, logout }
+  async function updateNickname(nickname: string) {
+    user.value = await authApi.updateNickname(nickname)
+    return user.value
+  }
+
+  function setUser(next: UserInfo) {
+    user.value = next
+  }
+
+  return { user, pending, isAdmin, displayName, login, register, ensureUser, logout, updateNickname, setUser }
 })

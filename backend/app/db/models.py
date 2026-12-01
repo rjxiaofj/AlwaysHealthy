@@ -48,6 +48,8 @@ class User(Base, TimestampMixin):
     role: Mapped[str] = mapped_column(String(16), default="user")
     status: Mapped[str] = mapped_column(String(16), default="active")
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # 显示昵称，空则回落到 username。只影响展示，不改登录名与权限判定
+    nickname: Mapped[str | None] = mapped_column(String(32))
     avatar_path: Mapped[str | None] = mapped_column(String(512))
     avatar_mime: Mapped[str | None] = mapped_column(String(32))
     avatar_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

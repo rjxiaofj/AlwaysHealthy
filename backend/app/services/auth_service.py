@@ -17,7 +17,7 @@ from app.core.timeutil import as_utc
 from app.db.models import RefreshToken, User
 from app.repositories import chat as chat_repo
 from app.repositories import health as repo
-from app.schemas.health import LoginIn, RegisterIn, TokenOut, UserOut
+from app.schemas.health import LoginIn, NicknamePatchIn, RegisterIn, TokenOut, UserOut
 from app.services import captcha_service, security_service
 
 
@@ -41,6 +41,14 @@ def user_out(user: User) -> UserOut:
     return data.model_copy(
         update={"avatar_url": "/api/v1/users/me/avatar" if user.avatar_path else None}
     )
+
+
+async def update_nickname(session: AsyncSession, user: User, payload: NicknamePatchIn) -> User:
+    # 空串按「清空」处理，落库为 NULL，前端回落到 username 显示
+    user.nickname = payload.nickname or None
+    await session.commit()
+    await session.refresh(user)
+    return user
 
 
 async def register(session: AsyncSession, payload: RegisterIn) -> TokenOut:

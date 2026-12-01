@@ -67,6 +67,8 @@ export const authApi = {
     }),
   logout: (refreshToken: string) => api<null>('/auth/logout', { body: { refresh_token: refreshToken } }),
   me: () => api<UserInfo>('/users/me'),
+  updateNickname: (nickname: string) =>
+    api<UserInfo>('/users/me', { method: 'PATCH', body: { nickname } }),
   uploadAvatar: (file: Blob) => {
     const form = new FormData()
     form.append('upload', file, 'avatar.jpg')

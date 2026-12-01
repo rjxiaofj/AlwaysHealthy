@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import current_user, db_session, request_id
 from app.core.response import ok
 from app.db.models import User
-from app.schemas.health import LoginIn, RefreshIn, RegisterIn
+from app.schemas.health import LoginIn, NicknamePatchIn, RefreshIn, RegisterIn
 from app.services import auth_service, captcha_service, file_service
 
 router = APIRouter(tags=["auth"])
@@ -43,6 +43,17 @@ async def logout(request: Request, payload: RefreshIn, session: AsyncSession = D
 @router.get("/users/me")
 async def me(request: Request, user: User = Depends(current_user)):
     return ok(request, auth_service.user_out(user).model_dump(mode="json"))
+
+
+@router.patch("/users/me")
+async def patch_me(
+    request: Request,
+    payload: NicknamePatchIn,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(db_session),
+):
+    updated = await auth_service.update_nickname(session, user, payload)
+    return ok(request, auth_service.user_out(updated).model_dump(mode="json"), "昵称已更新")
 
 
 @router.put("/users/me/avatar")

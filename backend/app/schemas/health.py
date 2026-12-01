@@ -52,8 +52,19 @@ class UserOut(BaseModel):
     status: str
     created_at: datetime
     last_login_at: datetime | None
+    nickname: str | None = None
     avatar_url: str | None = None
     avatar_updated_at: datetime | None
+
+
+class NicknamePatchIn(BaseModel):
+    # 显示昵称。空串表示清空，回落显示 username。只影响展示，不动登录名与权限
+    nickname: str = Field(default="", max_length=32)
+
+    @field_validator("nickname")
+    @classmethod
+    def _trim(cls, value: str) -> str:
+        return value.strip()
 
 
 class ProfilePatch(BaseModel):

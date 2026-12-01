@@ -20,6 +20,7 @@ export interface UserInfo {
   status: string
   created_at: string
   last_login_at: string | null
+  nickname: string | null
   avatar_url: string | null
   avatar_updated_at: string | null
 }
