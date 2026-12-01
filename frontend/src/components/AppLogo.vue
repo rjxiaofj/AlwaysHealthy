@@ -1,13 +1,9 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-
-import { useThemeStore } from '@/stores/theme'
-
 withDefaults(defineProps<{ size?: number }>(), { size: 36 })
 
-// public 资源保留运行时 URL，静态 src 会被 Vite 当模块导入，测试环境无法解析
-const theme = useThemeStore()
-const logoUrl = computed(() => (theme.mode === 'dark' ? '/logo-dark.svg' : '/logo.svg'))
+// 新 logo 是透明底的浅色系 PNG，深浅主题下都清晰，不再按主题切换资源
+// public 资源必须走运行时绑定：静态 src 会被 Vite 当模块导入，测试环境无法解析
+const logoUrl = '/logo.png'
 </script>
 
 <template>

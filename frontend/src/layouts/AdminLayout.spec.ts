@@ -1,4 +1,4 @@
-import { flushPromises, mount } from '@vue/test-utils'
+﻿import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { describe, expect, it, vi } from 'vitest'
@@ -53,7 +53,7 @@ describe('管理后台外壳', () => {
     const labels = wrapper.findAll('aside nav a').map((link) => link.text())
 
     expect(labels).toEqual(['管理员总览', '账号', '知识库', '审计', '安全事件', '模型与 Agent'])
-    expect(wrapper.get('[data-testid="app-logo"]').attributes('src')).toBe('/logo.svg')
+    expect(wrapper.get('[data-testid="app-logo"]').attributes('src')).toBe('/logo.png')
 
     const text = wrapper.text()
     for (const userEntry of ['健康首页', '智能助手', '健康评估', '健康管理', '指标趋势', '个人中心', '待办提醒']) {
@@ -72,9 +72,10 @@ describe('管理后台外壳', () => {
     expect(accountLink.classes()).toContain('is-active')
   })
 
-  it('顶栏标题跟着当前路由', async () => {
+  it('顶栏只保留外壳标题，面板标题在页面内，不重复两遍', async () => {
     const { wrapper } = await mountLayout('/admin/incidents')
-    expect(wrapper.text()).toContain('管理后台 · 安全事件')
+    expect(wrapper.text()).toContain('管理后台')
+    expect(wrapper.text()).not.toContain('管理后台 · 安全事件')
   })
 
   it('退出登录清会话并回登录页', async () => {

@@ -1,4 +1,4 @@
-import { flushPromises, mount } from '@vue/test-utils'
+﻿import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -114,7 +114,7 @@ describe('登录页身份选项卡', () => {
     expect(tabs[0].attributes('aria-selected')).toBe('true')
     expect(tabs[1].attributes('aria-selected')).toBe('false')
     expect(wrapper.text()).toContain('没有账号，去注册')
-    expect(wrapper.get('[data-testid="app-logo"]').attributes('src')).toBe('/logo.svg')
+    expect(wrapper.get('[data-testid="app-logo"]').attributes('src')).toBe('/logo.png')
   })
 
   it('切到管理员登录后标题、按钮与底部提示一起变', async () => {

@@ -1,4 +1,4 @@
-import { flushPromises, mount } from '@vue/test-utils'
+﻿import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -77,6 +77,6 @@ describe('前台状态栏与待办浮窗', () => {
     const next = avatarLink.element.nextElementSibling as HTMLButtonElement
 
     expect(next.getAttribute('aria-label')).toBe('切换深色')
-    expect(wrapper.get('[data-testid="app-logo"]').attributes('src')).toBe('/logo.svg')
+    expect(wrapper.get('[data-testid="app-logo"]').attributes('src')).toBe('/logo.png')
   })
 })
