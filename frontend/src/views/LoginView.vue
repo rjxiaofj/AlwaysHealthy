@@ -56,14 +56,6 @@ const switchLabel = computed(() => {
   if (mode.value === 'register') return '已有账号，去登录'
   return isAdminTab.value ? '没有管理员账号？管理员注册' : '没有账号，去注册'
 })
-// 两种身份都常驻这一行：用 v-if 增删节点会让卡片变高，外层垂直居中会把整页上下推
-const footerNote = computed(() =>
-  isAdminTab.value
-    ? PORTAL === 'admin'
-      ? '这里是管理员独立入口，只管账号与平台安全，不查看任何人的健康档案。'
-      : '管理入口只管账号与平台安全，不查看任何人的健康档案。'
-    : '健康数据仅本人可见，管理员也不查看任何人的健康档案。',
-)
 
 const captchaImage = computed(() =>
   captchaSvg.value ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(captchaSvg.value)}` : '',
@@ -157,9 +149,12 @@ async function submit() {
 </script>
 
 <template>
-  <div class="flex min-h-screen items-center justify-center p-6">
+  <div class="login-shell flex items-center justify-center p-6">
     <div class="grid w-full max-w-[960px] gap-6 lg:grid-cols-[1.1fr_0.9fr]">
-      <section class="hidden flex-col justify-between p-4 lg:flex">
+      <!-- 左侧只保留品牌与主标题。副标题与免责说明已按需求删除，
+           登录页不承担解释系统的职责。内容少了一半后改为垂直居中，
+           否则 justify-between 会把品牌和标题一起顶到最上面，和右侧卡片对不齐 -->
+      <section class="hidden flex-col justify-center p-4 lg:flex">
         <div>
           <div class="mb-8 flex items-center gap-3">
             <AppLogo :size="36" />
@@ -168,18 +163,11 @@ async function submit() {
           <h1 class="text-[32px] font-semibold leading-tight">
             把健康评估<br />变成可以执行的日常
           </h1>
-          <p class="mt-4 max-w-[420px] text-[13px] leading-relaxed" :style="{ color: 'var(--color-text-secondary)' }">
-            多智能体协作完成信息采集、风险评估、干预建议与计划跟踪。所有结论标注依据与版本，数据缺失时明确说明，不用默认值填补。
-          </p>
-        </div>
-        <div class="mt-10 grid gap-3 text-[12px]" :style="{ color: 'var(--color-text-tertiary)' }">
-          <p>评估结果仅供健康管理参考，不构成疾病诊断或治疗方案。</p>
-          <p>出现胸痛、呼吸困难等紧急症状时，请直接呼叫急救。</p>
         </div>
       </section>
 
       <section
-        class="glass-strong flex h-[664px] max-h-[calc(100vh-3rem)] flex-col overflow-y-auto p-6 lg:p-8"
+        class="glass-strong flex h-[664px] max-h-[calc(100dvh-3rem)] flex-col overflow-y-auto p-6 lg:p-8"
         data-testid="login-card"
       >
         <div v-if="showRoleTabs" class="segment" role="tablist" aria-label="登录身份">
@@ -288,14 +276,16 @@ async function submit() {
         >
           {{ switchLabel }}
         </button>
-        <p
-          class="mt-2 min-h-[34px] text-center text-[11px]"
-          :style="{ color: 'var(--color-text-tertiary)' }"
-          data-testid="login-footer-note"
-        >
-          {{ footerNote }}
-        </p>
       </section>
     </div>
   </div>
 </template>
+
+<style scoped>
+/* 登录页同样锁一屏，不做整页滚动。手机上高度按真实可视区算，
+   地址栏收起时不至于把登录按钮顶出屏幕 */
+.login-shell {
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+</style>

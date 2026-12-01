@@ -270,17 +270,30 @@ describe('登录页切换身份时的布局稳定', () => {
     const username = wrapper.find('#username').element
     const password = wrapper.find('#password').element
     const submit = wrapper.find('[data-testid="login-submit"]').element
-    const note = wrapper.find('[data-testid="login-footer-note"]')
-    expect(note.text()).toContain('健康数据仅本人可见')
+    // 底部说明行已按需求删除，改用仍常驻的切换按钮来盯节点稳定性
+    const switchButton = wrapper.findAll('button').find((b) => b.text().includes('去注册'))!
+    expect(switchButton.exists()).toBe(true)
 
     await tabAt(wrapper, 1).trigger('click')
 
     expect(wrapper.find('#username').element).toBe(username)
     expect(wrapper.find('#password').element).toBe(password)
     expect(wrapper.find('[data-testid="login-submit"]').element).toBe(submit)
-    expect(wrapper.find('[data-testid="login-footer-note"]').element).toBe(note.element)
-    expect(note.text()).toContain('管理入口')
     expect(wrapper.findAll('form input')).toHaveLength(2)
+  })
+
+  it('登录页不再展示说明类长文案', async () => {
+    const { wrapper } = await mountLogin()
+    const text = wrapper.text()
+    // 这些是需求里点名要删的：左侧副标题、两行免责、卡片底部说明
+    expect(text).not.toContain('多智能体协作完成信息采集')
+    expect(text).not.toContain('不构成疾病诊断或治疗方案')
+    expect(text).not.toContain('请直接呼叫急救')
+    expect(text).not.toContain('健康数据仅本人可见')
+    expect(wrapper.find('[data-testid="login-footer-note"]').exists()).toBe(false)
+
+    await tabAt(wrapper, 1).trigger('click')
+    expect(wrapper.text()).not.toContain('不查看任何人的健康档案')
   })
 
   it('错误行常驻占位，出现与清空都不增删节点', async () => {
@@ -305,14 +318,12 @@ describe('登录页切换身份时的布局稳定', () => {
     await tabAt(wrapper, 1).trigger('click')
     await buttonWith(wrapper, '管理员注册').trigger('click')
     expect(wrapper.find('#admin-code').exists()).toBe(true)
-    const note = wrapper.find('[data-testid="login-footer-note"]').element
     const submit = wrapper.find('[data-testid="login-submit"]').element
 
     await tabAt(wrapper, 0).trigger('click')
 
     expect(wrapper.find('#admin-code').exists()).toBe(false)
     expect(wrapper.findAll('form input')).toHaveLength(2)
-    expect(wrapper.find('[data-testid="login-footer-note"]').element).toBe(note)
     expect(wrapper.find('[data-testid="login-submit"]').element).toBe(submit)
   })
 })

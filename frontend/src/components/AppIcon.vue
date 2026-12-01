@@ -1,7 +1,7 @@
 <script setup lang="ts">
 withDefaults(
   defineProps<{
-    name: 'home' | 'chat' | 'chart' | 'calendar' | 'pulse' | 'user' | 'sun' | 'moon' | 'menu' | 'logout' | 'plus' | 'close' | 'shield' | 'grid' | 'list' | 'bell' | 'book'
+    name: 'home' | 'chat' | 'chart' | 'calendar' | 'pulse' | 'user' | 'sun' | 'moon' | 'menu' | 'logout' | 'plus' | 'close' | 'shield' | 'grid' | 'list' | 'bell' | 'book' | 'check' | 'chevron-left' | 'chevron-right'
     size?: number
   }>(),
   { size: 18 },
@@ -25,6 +25,9 @@ const paths: Record<string, string> = {
   list: 'M8 6h12M8 12h12M8 18h12M4 6h.5M4 12h.5M4 18h.5',
   bell: 'M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4',
   book: 'M5 4h9a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3zM17 7a3 3 0 0 1 3 3v10H9',
+  check: 'M5 12l4 4 10-10',
+  'chevron-left': 'M15 6l-6 6 6 6',
+  'chevron-right': 'M9 6l6 6-6 6',
 }
 </script>
 

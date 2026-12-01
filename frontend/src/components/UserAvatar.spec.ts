@@ -16,6 +16,7 @@ const user = {
   status: 'active',
   created_at: '2026-11-19T00:00:00Z',
   last_login_at: null,
+  nickname: null as string | null,
   avatar_url: null as string | null,
   avatar_updated_at: null as string | null,
 }
