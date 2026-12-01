@@ -7,6 +7,7 @@ version: "2022"
 publish_date: 2022-06-01
 effective_status: active
 applicable_population: adult
+target_condition: "成人"
 dimensions: [metabolic]
 original_url: null
 license_note: 仅摘录判定要点，数值以指南原文为准

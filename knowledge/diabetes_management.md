@@ -7,6 +7,7 @@ version: "2020"
 publish_date: 2021-04-01
 effective_status: active
 applicable_population: adult
+target_condition: "糖尿病患者"
 dimensions: [metabolic]
 original_url: null
 license_note: 仅摘录日常管理要点，诊断与用药须由医疗机构负责

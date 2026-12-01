@@ -7,6 +7,7 @@ version: "2022"
 publish_date: 2022-03-01
 effective_status: active
 applicable_population: adult
+target_condition: "成人"
 dimensions: [sleep]
 original_url: null
 license_note: 仅摘录睡眠卫生与评估要点

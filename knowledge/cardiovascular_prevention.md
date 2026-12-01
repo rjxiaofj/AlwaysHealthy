@@ -7,6 +7,7 @@ version: "2023"
 publish_date: 2023-03-01
 effective_status: active
 applicable_population: adult
+target_condition: "心血管疾病风险人群"
 dimensions: [cardiovascular]
 original_url: null
 license_note: 仅摘录一级预防要点，具体用药由医生评估

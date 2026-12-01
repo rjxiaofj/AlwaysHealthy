@@ -7,6 +7,7 @@ version: "2022"
 publish_date: 2022-04-26
 effective_status: active
 applicable_population: adult
+target_condition: "全体人群"
 dimensions: [lifestyle]
 original_url: null
 license_note: 仅摘录平衡膳食八条准则的要点

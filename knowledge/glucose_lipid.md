@@ -7,6 +7,7 @@ version: "2020"
 publish_date: 2021-04-01
 effective_status: active
 applicable_population: adult
+target_condition: "糖尿病与糖代谢异常人群"
 dimensions: [metabolic]
 original_url: null
 license_note: 仅摘录筛检与生活方式要点，诊断须由医疗机构完成

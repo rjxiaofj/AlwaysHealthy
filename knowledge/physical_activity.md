@@ -7,6 +7,7 @@ version: "2021"
 publish_date: 2021-12-01
 effective_status: active
 applicable_population: adult
+target_condition: "成人"
 dimensions: [lifestyle]
 original_url: null
 license_note: 仅摘录成年人活动建议

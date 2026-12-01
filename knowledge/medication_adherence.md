@@ -7,6 +7,7 @@ version: "2022"
 publish_date: 2022-09-01
 effective_status: active
 applicable_population: adult
+target_condition: "慢性病患者"
 dimensions: [common]
 original_url: null
 license_note: 仅摘录用药依从性通用要点，具体用药方案由医生制定

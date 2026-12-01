@@ -7,6 +7,7 @@ version: "2023"
 publish_date: 2023-06-01
 effective_status: active
 applicable_population: adult
+target_condition: "血脂异常人群"
 dimensions: [metabolic]
 original_url: null
 license_note: 仅摘录管理要点供检索演示，具体目标值由医生根据个体风险设定

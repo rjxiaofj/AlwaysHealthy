@@ -7,6 +7,7 @@ version: "2023"
 publish_date: 2023-01-01
 effective_status: active
 applicable_population: adult
+target_condition: "成人"
 dimensions: [lifestyle]
 original_url: null
 license_note: 仅摘录戒烟限酒通用要点

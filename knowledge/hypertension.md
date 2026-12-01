@@ -7,6 +7,7 @@ version: "2024"
 publish_date: 2024-08-01
 effective_status: active
 applicable_population: adult
+target_condition: "高血压患者"
 dimensions: [cardiovascular]
 original_url: null
 license_note: 仅摘录公开要点供毕业设计检索演示，正式引用请核对原文

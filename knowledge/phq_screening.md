@@ -7,6 +7,7 @@ version: "1.0"
 publish_date: 2020-01-01
 effective_status: active
 applicable_population: adult
+target_condition: "成人"
 dimensions: [mental]
 original_url: null
 license_note: 量表使用需核实中文验证版本与授权条件，此处仅说明筛查解释

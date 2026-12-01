@@ -7,6 +7,7 @@ version: "2023"
 publish_date: 2023-10-10
 effective_status: active
 applicable_population: adult
+target_condition: "成人"
 dimensions: [mental]
 original_url: null
 license_note: 摘录公开健康科普要点
