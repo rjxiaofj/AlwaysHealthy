@@ -208,19 +208,24 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-/* 浮窗挂在侧栏头像上方。侧栏内宽只有 236px（减去左右内边距约 204px），
-   浮窗必须比它窄，否则会被侧栏的圆角裁掉右侧——实测 248px 会把「保存昵称」
-   按钮和关闭按钮切掉一半。这里取 208px 并在窄屏时按容器收缩，保证完整可见 */
+/* 浮窗挂在触发按钮上方。之前用 right:0 + 固定宽度往左展开，而侧栏底栏里
+   头像按钮那格只有约 110px 宽，208px 的浮窗向左一冲就顶出侧边栏、被浏览器
+   视口切掉——截图里「更换头像」「保存昵称」左半边全丢就是这个原因。
+   现在改用固定宽度 + left:0 向右展开，浮窗从侧栏内容左缘起算，
+   最右落在侧栏的右侧内边距里，整块都留在侧栏内，不再出界。
+   background 原来写 --color-bg-elevated，tokens.css 里没有这个变量，
+   浮窗根本是透明底，内容直接叠在侧栏菜单上；改用真实卡片面 */
 .account-pop {
   position: absolute;
-  right: 0;
+  left: 0;
   bottom: calc(100% + 8px);
   z-index: 50;
-  width: min(208px, calc(100vw - 3rem));
+  width: 200px;
+  max-width: calc(100vw - 3rem);
   padding: 12px;
   border-radius: 16px;
-  background: var(--color-bg-elevated);
+  background: var(--color-card-surface);
   border: 1px solid var(--color-border);
-  box-shadow: 0 12px 32px rgb(0 0 0 / 12%);
+  box-shadow: 0 12px 32px var(--color-shadow);
 }
 </style>
