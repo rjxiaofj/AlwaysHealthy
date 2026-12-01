@@ -3,12 +3,17 @@
   --color-bg: #f2f3f6;
   --color-bg-secondary: #e9ebf0;
   --color-surface: #ffffff;
+  /* 卡片纯白，不做半透明。之前 62% 白叠在灰底上合成 #fafafc，
+     和卡片间隙几乎同色，整片发灰；直接给白色就干净了 */
+  --color-card-surface: #ffffff;
   --color-surface-glass: rgba(255, 255, 255, 0.62);
   --color-surface-glass-strong: rgba(255, 255, 255, 0.84);
   --color-text-primary: #17191d;
   --color-text-secondary: #626873;
   --color-text-tertiary: #858b96;
   --color-border: rgba(35, 40, 50, 0.08);
+  /* 白卡的描边，比原来的 78% 白实一点，卡边在浅灰底上才看得见 */
+  --color-card-border: rgba(35, 40, 50, 0.06);
   --color-glass-border: rgba(255, 255, 255, 0.78);
   --color-shadow: rgba(25, 31, 43, 0.08);
   --color-surface-active: rgba(23, 25, 29, 0.06);
@@ -31,12 +36,15 @@
   --color-bg: #17191e;
   --color-bg-secondary: #20242b;
   --color-surface: #252a32;
+  /* 深色主题卡片用深灰面，比页面底色亮一档，同样靠明度差拉开层次 */
+  --color-card-surface: #252a32;
   --color-surface-glass: rgba(38, 43, 52, 0.7);
   --color-surface-glass-strong: rgba(43, 49, 59, 0.9);
   --color-text-primary: #f4f5f7;
   --color-text-secondary: #c0c5ce;
   --color-text-tertiary: #969eaa;
   --color-border: rgba(255, 255, 255, 0.1);
+  --color-card-border: rgba(255, 255, 255, 0.1);
   --color-glass-border: rgba(255, 255, 255, 0.16);
   --color-shadow: rgba(0, 0, 0, 0.24);
   --color-surface-active: rgba(255, 255, 255, 0.1);
@@ -81,13 +89,14 @@ body::before {
     radial-gradient(700px 480px at 92% 8%, rgba(43, 49, 59, 0.7), transparent 62%);
 }
 
+/* 卡片：白色实底。之前是 62% 白叠在灰底上，合成出来接近 #fafafc，
+   和卡片间隙几乎同色，所以整片看着发灰。给白色实底后卡片自己就是白的。
+   .glass-strong 仍是半透明白，浮窗、弹窗、登录卡需要更压得住内容 */
 .glass {
-  background: var(--color-surface-glass);
-  border: 1px solid var(--color-glass-border);
+  background: var(--color-card-surface);
+  border: 1px solid var(--color-card-border);
   border-radius: var(--radius-card);
-  box-shadow: 0 10px 30px var(--color-shadow);
-  -webkit-backdrop-filter: blur(var(--glass-blur-card)) saturate(135%);
-  backdrop-filter: blur(var(--glass-blur-card)) saturate(135%);
+  box-shadow: 0 8px 24px var(--color-shadow);
 }
 
 .glass-strong {
