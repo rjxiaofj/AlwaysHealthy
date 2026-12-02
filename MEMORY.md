@@ -888,6 +888,34 @@ CI 上一向是绿的、只要 25 秒，因为 `.env` 不入库、密钥为空�
 | KB-EDIT-02 | 后台打开并改标题保存导入的 md | 无「资料不存在」，保存后回显新标题 | 通过 | 无 |
 | BASE-10 | 前端 vitest / type-check / build / size | 通过且在预算内 | 272 passed；52.3/58、113.7/115、46.8/60 | 无 |
 
+## 2026-12-02 全平台验收后的五个缺陷修复
+
+功能级验收报了五处真缺陷，逐个定位到源码后修掉。影响分析见 `docs/impact/2026-12-02-plan-revise-and-checkin.md`。
+
+- 画像确认点选「需要补充」不回采集：`route_after_profile_review` 缺 `modify → collect` 这条边，条件映射里也没有目标。补边并加两种落点——补充文字为空留在原确认点重弹卡片，有内容才回采集重抽。
+- 口语纠错抽不出数值：`data_collector` 的正则不容忍「体重其实是92公斤」这种插入语，也不排除「不是88公斤」的否定句。加 `_FILLER` 容许词、改 `finditer` 逐段匹配、加 `_NEGATION_BEFORE` 跳过被否定的数字。
+- 计划修改不改结构：`plan.build` 完全没消费修改意见，改「每天两项」只换了理由文案。新增 `daily_task_limit()` 解析中文数字与阿拉伯数字的每日上限，`plan_node`/`adjust_node` 都传进生成器；反馈消费后立刻清空，否则同一 thread 下一轮会把它当画像补充再吃一遍。
+- 待确认版本取到旧草稿：`plan_service.detail()` 取第一个 `draft`。改成取 `version_no` 最大的；同时新增 `_cancel_old_drafts`，把上一版草稿置 `cancelled`、对应的调整记录置 `rejected`，`adjust`/`revise_draft` 在 `pending_review` 计划上把 `current_version_id` 指到新版本。
+- 修改轮次用尽还谎报已确认：`finish_plan_node` 一律写「计划已生效」。改为按 `approval_status` 分支，`modify` 进来只写「已按最近一版生成，还需要你确认」且 `workflow_status` 留 `waiting_user`。`route_after_plan_review` 的轮次判断从 `< 2` 改 `<= 2`，第一次与第二次修改都真的重新生成，第三次才收口。
+- 连带修 `reject_version` 的出口判据：原来按「有没有调整记录」判，改过多版的 `pending_review` 计划会误判成已生效过的分支。改按计划本身有没有生效过判。
+- 连带修 checkpointer state 残留：`start_run` 的初始 state 显式清 `human_feedback`/`profile_note`/`approval_status`，否则上一轮的修改意见会渗进新一轮采集。
+
+| 编号 | 输入 | 期望 | 实际 | 失败日志位置 |
+|---|---|---|---|---|
+| BASE-11 | 后端全量 pytest | 通过 | 515 passed（新增 12 条：生成器 5、画像补充 3、改版与打卡 4） | 首轮 `test_limit_one_keeps_single_template` 断言标题写成「监测血压」，实为「测量并记录血压」；`test_plan_modify_twice` 报 `assert 2 == 3`，暴露出 `retry_count < 2` 的真缺陷，改 `<= 2` 并把用例改成连改三次 |
+| BASE-12 | 前端 vitest / type-check / build / size | 通过且在预算内 | 293 passed（33 文件）；firstLoad 52.6/58、totalJs 119.7/122、totalCss 8.5/9.0 | 无 |
+| BASE-13 | 契约测试 | 通过 | 106 passed | 无 |
+| FIXA-01 | 健康助手首轮画像摘要 | 显示体重 88.0 与身高 175.0 | 通过 | 无 |
+| FIXA-02 | 确认点选补充「我体重其实是92公斤」 | 档案体重 92.0、BMI 30.0、重新弹确认 | 通过，`profile_version` 4 | 无 |
+| FIXA-03 | 首次生成计划 | 任务 35 项 | 通过 | 无 |
+| FIXA-04 | 计划页改「每天两项」 | 28 项、每日最多 2、待确认轮到 v2、旧草稿作废 | 通过，版本状态 `['cancelled','draft']` | 无 |
+| FIXA-05 | 再改「每天一项」 | 14 项、待确认 v3、前两版均作废 | 通过，`[(1,'cancelled'),(2,'cancelled'),(3,'draft')]` | 无 |
+| FIXA-06 | 第三次改 | 不弹确认、回复说明还需确认、计划仍 `pending_review` | 通过，无 `confirmation_required` | 无 |
+| FIXA-07 | 确认 v3 | 计划 `active` 且 `current_version_id` 指向 v3 | 通过 | 无 |
+| FIXA-08 | 同一任务并发打卡 5 次 | 全部 200、只落一行 | 通过，`[200,200,200,200,200]`、去重 1 条 | 无 |
+
+演示库遗留的脏数据一并收敛：`2026-12-01` 手工演示留下 v2、v3 两个 `draft` 与两条 `pending` 调整记录，按新规则 v2 置 `cancelled`、记录置 `rejected` 并补 `confirmed_at`，v3 保留待确认。
+
 ## 已知取舍
 
 
