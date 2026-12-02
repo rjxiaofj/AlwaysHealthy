@@ -32,6 +32,8 @@ class HealthState(TypedDict, total=False):
     pending_review: dict[str, Any]
     approval_status: str
     human_feedback: str
+    # 画像补充里无法结构化的部分，只在评估结论的局限说明里引用，不参与计划修改
+    profile_note: str
 
     emergency_triggered: bool
     emergency_reason: str

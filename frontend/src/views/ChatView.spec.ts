@@ -347,6 +347,35 @@ describe('确认卡片', () => {
     expect(wrapper.text()).toContain('信息正确，继续')
   })
 
+  it('画像摘要要列出身高体重腰围，用户才能核对系统识别得对不对', async () => {
+    mocks.streamMessage.mockImplementation(async (_id: string, _content: string, onEvent: (event: string, data: Record<string, unknown>) => void) => {
+      onEvent('confirmation_required', {
+        run_id: 'r1',
+        approval_type: 'profile',
+        message: '请确认以下信息是否正确',
+        summary: {
+          age: 39,
+          sex: 'male',
+          height_cm: 175,
+          weight_kg: 92,
+          waist_cm: 100,
+          bmi: 30,
+          missing_fields: [],
+        },
+        assessment_id: null,
+        plan_id: null,
+        plan_version_id: null,
+      })
+    })
+
+    const { wrapper } = await mountChat()
+    await sendMessage(wrapper, '我 39 岁，体重 92 公斤')
+
+    expect(wrapper.text()).toContain('身高 175 cm')
+    expect(wrapper.text()).toContain('体重 92 kg')
+    expect(wrapper.text()).toContain('腰围 100 cm')
+  })
+
   it('发送失败把用户刚打的描述放回输入框，不让整段重打', async () => {
     mocks.streamMessage.mockRejectedValue(new Error('网络断了'))
 

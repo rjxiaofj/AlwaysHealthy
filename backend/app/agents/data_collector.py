@@ -4,11 +4,13 @@ from typing import Any
 from app.tools.risk_engine.engine import INDICATOR_LABELS
 
 # 只抽取能落到结构化字段的表达，抽不到就问，不猜
+# 连接词容许口语插入：用户纠错时会说「体重其实是92」「身高其实178」「腰围是100」
+_FILLER = r"(?:是|其实|现在|目前|大概|大约|有|为|约|改成|改为|调整到|：|:)*"
 _RULES: list[tuple[str, re.Pattern[str], Any]] = [
     ("age", re.compile(r"(\d{1,2})\s*岁"), int),
-    ("height_cm", re.compile(r"身高\s*(\d{2,3}(?:\.\d)?)\s*(?:cm|厘米|公分)?"), float),
-    ("weight_kg", re.compile(r"体重\s*(\d{2,3}(?:\.\d)?)(?!\d)\s*(?!斤)(?:kg|公斤|千克)?"), float),
-    ("waist_cm", re.compile(r"腰围\s*(\d{2,3}(?:\.\d)?)\s*(?:cm|厘米)?"), float),
+    ("height_cm", re.compile(rf"身高\s*{_FILLER}\s*(\d{{2,3}}(?:\.\d)?)\s*(?:cm|厘米|公分)?"), float),
+    ("weight_kg", re.compile(rf"体重\s*{_FILLER}\s*(\d{{2,3}}(?:\.\d)?)(?!\d)\s*(?!斤)(?:kg|公斤|千克)?"), float),
+    ("waist_cm", re.compile(rf"腰围\s*{_FILLER}\s*(\d{{2,3}}(?:\.\d)?)\s*(?:cm|厘米)?"), float),
     ("sleep_hours", re.compile(r"(?:睡|睡眠)\s*(\d{1,2}(?:\.\d)?)\s*(?:个)?小时"), float),
     ("sleep_latency_min", re.compile(r"入睡\s*(?:要|需要)?\s*(\d{1,3})\s*分钟"), int),
     ("exercise_days", re.compile(r"每周\s*(?:运动|锻炼)\s*(\d)\s*天"), int),
@@ -22,6 +24,12 @@ _RULES: list[tuple[str, re.Pattern[str], Any]] = [
 _BP = re.compile(r"(?:血压|高压)\s*(\d{2,3})\s*[/／]\s*(\d{2,3})")
 _GLUCOSE = re.compile(r"(?:空腹血糖|血糖)\s*(\d{1,2}(?:\.\d)?)")
 
+# 没写「体重」二字时的兜底：「我92公斤」
+_WEIGHT_BARE = re.compile(r"(\d{2,3}(?:\.\d)?)\s*(?:kg|公斤|千克)")
+
+# 「不是88」「并没有88」这类否定值不能当纠错结果
+_NEGATION_BEFORE = re.compile(r"(?:不是|不对|并没有|没有|并非|不)\s*$")
+
 _SEX = re.compile(r"(?:^|[，,、；;\s])(男|女)(?:[，,、；;\s。]|$)")
 
 TRUE_WORDS = {
@@ -33,13 +41,21 @@ TRUE_WORDS = {
 }
 
 
+def _negated(text: str, start: int) -> bool:
+    """判断匹配位置前面紧跟的是不是否定词，避免把「不是88公斤」当成 88。"""
+    window = text[max(0, start - 4) : start]
+    return bool(_NEGATION_BEFORE.search(window))
+
+
 def extract(text: str) -> dict[str, Any]:
     found: dict[str, Any] = {}
 
     for key, pattern, caster in _RULES:
-        match = pattern.search(text)
-        if match:
+        for match in pattern.finditer(text):
+            if _negated(text, match.start()):
+                continue
             found[key] = caster(match.group(1))
+            break
 
     bp = _BP.search(text)
     if bp:
@@ -52,9 +68,17 @@ def extract(text: str) -> dict[str, Any]:
         found["glucose_fasting_confirmed"] = "空腹" in text
 
     if "斤" in text and "weight_kg" not in found:
-        jin = re.search(r"体重\s*(\d{2,3})\s*斤", text)
+        jin = re.search(rf"体重\s*{_FILLER}\s*(\d{{2,3}})\s*斤", text)
         if jin:
             found["weight_kg"] = round(int(jin.group(1)) / 2, 1)
+
+    if "weight_kg" not in found:
+        # 口语里常常省略「体重」二字，只说「我92公斤」
+        for match in _WEIGHT_BARE.finditer(text):
+            if _negated(text, match.start()):
+                continue
+            found["weight_kg"] = float(match.group(1))
+            break
 
     sex = _SEX.search(text)
     if sex:

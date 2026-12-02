@@ -222,8 +222,11 @@ function summaryLines(): string[] {
     const lines = [
       `年龄 ${summary.age ?? '未提供'}`,
       `性别 ${summary.sex === 'male' ? '男' : summary.sex === 'female' ? '女' : '未提供'}`,
+      `身高 ${summary.height_cm ? `${summary.height_cm} cm` : '未提供'}`,
+      `体重 ${summary.weight_kg ? `${summary.weight_kg} kg` : '未提供'}`,
       `BMI ${summary.bmi ?? '未计算'}`,
     ]
+    if (summary.waist_cm) lines.push(`腰围 ${summary.waist_cm} cm`)
     if (summary.systolic_bp) lines.push(`血压 ${summary.systolic_bp}/${summary.diastolic_bp} mmHg`)
     const missing = (summary.missing_fields as string[]) || []
     if (missing.length) lines.push(`仍缺少 ${missing.join('、')}`)

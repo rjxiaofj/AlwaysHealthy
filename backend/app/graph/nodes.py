@@ -57,10 +57,22 @@ async def collect_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
     async with deps.session_factory() as session:
         snapshot, version = await profile_service.build_snapshot(session, user_id)
 
+    # 画像确认点选「需要补充」时，补充的文字就是这一轮唯一的新输入。它与原始描述
+    # 走同一套抽取，否则用户填的纠错值只进 human_feedback、碰不到快照，评估还是旧数据。
+    # 两段分开抽再让补充覆盖原文：原文里「体重88」在补充「体重其实是92」前面，
+    # 合在一起检索只会取到第一个匹配，纠错值永远盖不过旧值
     extracted = data_collector.extract(_last_text(state))
+    supplement = state.get("human_feedback") or ""
+    corrected: dict[str, Any] = {}
+    if supplement:
+        corrected = data_collector.extract(supplement)
+        extracted = {**extracted, **corrected}
+        reply = data_collector.describe_captured(corrected) if corrected else "这段补充没有识别出可结构化的数值，已按原描述继续。"
+    else:
+        reply = data_collector.describe_captured(extracted)
+
     merged = data_collector.merge_into(snapshot, extracted)
     questions = data_collector.follow_up_questions(merged)
-    reply = data_collector.describe_captured(extracted)
     if questions:
         reply += "还需要确认：" + "；".join(f"{q}" for q in questions) + "。"
 
@@ -68,6 +80,10 @@ async def collect_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
         "profile_snapshot": merged,
         "profile_version": version,
         "collect_round": int(state.get("collect_round", 0)) + 1,
+        # 补充值已经吃进快照，再留着会让下一次 plan_node 误以为是计划修改意见
+        "human_feedback": "",
+        # 抽不出字段的补充仍要在评估局限里留一句，不能因为结构化为空就整段丢掉
+        "profile_note": supplement if supplement and not corrected else "",
         "reply": reply,
         "current_stage": "data_collector",
     }
@@ -109,6 +125,9 @@ async def review_profile_node(state: HealthState, deps: GraphDeps) -> dict[str, 
             "summary": {
                 "age": snapshot.get("age"),
                 "sex": snapshot.get("sex"),
+                "height_cm": snapshot.get("height_cm"),
+                "weight_kg": snapshot.get("weight_kg"),
+                "waist_cm": snapshot.get("waist_cm"),
                 "bmi": snapshot.get("bmi"),
                 "systolic_bp": snapshot.get("systolic_bp"),
                 "diastolic_bp": snapshot.get("diastolic_bp"),
@@ -127,6 +146,22 @@ async def review_profile_node(state: HealthState, deps: GraphDeps) -> dict[str, 
             "current_stage": "human_review",
             "reply": "已取消本次评估，没有生成评估记录。你可以补充信息后重新发起。",
         }
+    if action == "modify":
+        feedback = (payload.get("feedback") or "").strip()
+        if not feedback:
+            # 补充为空时留在原地重新弹确认，不能带着旧快照往下跑
+            return {
+                "approval_status": "modify",
+                "human_feedback": "",
+                "current_stage": "human_review",
+                "reply": "没有收到要补充的内容，请写出要修改的数值，例如「体重其实是92公斤」。",
+            }
+        # 回采集重抽：这条分支由 route_after_profile_review 送回 collect
+        return {
+            "approval_status": "modify",
+            "human_feedback": feedback,
+            "current_stage": "human_review",
+        }
     return {
         "approval_status": action,
         "human_feedback": payload.get("feedback", ""),
@@ -136,14 +171,16 @@ async def review_profile_node(state: HealthState, deps: GraphDeps) -> dict[str, 
 
 async def assess_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
     snapshot = dict(state.get("profile_snapshot", {}))
-    feedback = state.get("human_feedback")
+    note = state.get("profile_note") or ""
     result = await risk_assessment.assess(snapshot, deps.retriever, deps.llm, use_llm=deps.llm.ready)
-    if feedback:
+    if note:
         for data in result["dimensions"].values():
-            data.setdefault("limitations", []).append(f"用户补充说明：{feedback}")
+            data.setdefault("limitations", []).append(f"用户补充说明：{note}")
     return {
         "risk_result": result,
         "urgency": result["urgency"],
+        # 只在本次评估里引用一次，留着会被同 thread 的下一轮评估重复追加
+        "profile_note": "",
         "current_stage": "risk_assessment",
     }
 

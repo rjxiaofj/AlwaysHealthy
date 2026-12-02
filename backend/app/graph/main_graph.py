@@ -54,7 +54,13 @@ def route_after_validate(state: HealthState) -> str:
 
 
 def route_after_profile_review(state: HealthState) -> str:
-    return "blocked" if state.get("approval_status") == "reject" else "assess"
+    status = state.get("approval_status")
+    if status == "reject":
+        return "blocked"
+    if status == "modify":
+        # 补充内容为空时留在原确认点重新弹卡片；有内容才回采集重抽
+        return "collect" if (state.get("human_feedback") or "").strip() else "review_profile"
+    return "assess"
 
 
 def route_after_adjust(state: HealthState) -> str:
@@ -127,7 +133,7 @@ def build_main_graph(deps: GraphDeps, checkpointer=None):
     graph.add_conditional_edges(
         "review_profile",
         route_after_profile_review,
-        {"blocked": END, "assess": "assess"},
+        {"blocked": END, "collect": "collect", "review_profile": "review_profile", "assess": "assess"},
     )
     graph.add_edge("assess", "intervene")
     graph.add_edge("intervene", "plan")

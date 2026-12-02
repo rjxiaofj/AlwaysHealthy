@@ -12,6 +12,8 @@ safety -> supervisor -> collect -> validate -> review_profile -> assess
        -> intervene -> plan -> validate_plan -> review_plan -> final_check -> report
 ```
 
+画像确认点选「需要补充」时要回到 collect：补充内容与原始描述走同一套抽取，合并进快照后重新校验、重新弹确认。不回采集就直接进评估，用户填的纠错值等于没填。
+
 咨询、跟踪、报告查询、计划调整、闲聊是旁路，直接进对应节点后结束。
 高危消息在 safety 节点拦下，进入 emergency 节点，不经过任何普通节点。
 
