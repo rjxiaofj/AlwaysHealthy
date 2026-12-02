@@ -3,6 +3,7 @@ from typing import Any
 from uuid import UUID
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.timeutil import business_today
@@ -404,18 +405,36 @@ async def checkin(session: AsyncSession, user_id: UUID, task_id: UUID, payload) 
         record.status = payload.status
         record.feedback = payload.feedback
         record.checkin_at = datetime.now(UTC)
-    else:
-        record = TaskCheckin(
-            task_id=task_id,
-            user_id=user_id,
-            status=payload.status,
-            feedback=payload.feedback,
-            checkin_date=checkin_date,
-            idempotency_key=payload.idempotency_key,
-        )
-        session.add(record)
+        task.status = payload.status
+        await session.commit()
+        return record
+
+    record = TaskCheckin(
+        task_id=task_id,
+        user_id=user_id,
+        status=payload.status,
+        feedback=payload.feedback,
+        checkin_date=checkin_date,
+        idempotency_key=payload.idempotency_key,
+    )
+    session.add(record)
     task.status = payload.status
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError:
+        # 并发点两次会同时查到没有记录、同时插入，后到的撞 uq_checkin_per_day。
+        # 回滚后回查已经落库的那行，按更新处理，不能把唯一键错误漏成 500
+        await session.rollback()
+        record = await repo.checkin_of(session, task_id, checkin_date)
+        if record is None:
+            raise
+        record.status = payload.status
+        record.feedback = payload.feedback
+        record.checkin_at = datetime.now(UTC)
+        current = await repo.task_of(session, user_id, task_id)
+        if current is not None:
+            current.status = payload.status
+        await session.commit()
     return record
 
 
