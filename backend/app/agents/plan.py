@@ -1,4 +1,5 @@
 from datetime import date, timedelta
+import re
 from typing import Any
 
 from app.core.timeutil import business_today
@@ -117,12 +118,49 @@ def _should_schedule(frequency: str, index: int) -> bool:
     return False
 
 
+# 只有明确带数字的表述才改任务量。「少一点」「太累」这类没有数字的说法保留原结构，
+# 交给用户在待确认版本里逐条删，避免模型把模糊诉求猜成具体数字
+_CN_DIGITS = {"一": 1, "两": 2, "二": 2, "三": 3}
+_DAILY_LIMIT_PATTERNS = (
+    re.compile(
+        r"(?:每天|每日|一天|1天)\s*(?:最多|只|就|要)?\s*(?:安排|做|完成|保留)?\s*"
+        r"([1-3一二两三])\s*(?:项|个|件)"
+    ),
+    re.compile(
+        r"(?:任务|任务量|工作量).*?(?:减|降|少|控制|限制)(?:到|成|为|至)?\s*"
+        r"(?:每天|每日)?\s*([1-3一二两三])\s*(?:项|个|件)"
+    ),
+    re.compile(r"(?:减|降|少)(?:到|成|为|至)?\s*(?:每天|每日)?\s*([1-3一二两三])\s*(?:项|个|件)"),
+)
+
+
+def daily_task_limit(feedback: str | None) -> int | None:
+    """从修改意见里解析每日任务上限，解析不到返回 None。
+
+    返回 1 到 3 之间的整数；超出这个范围的说法（「每天五项」）不接受，
+    上限已经写死在模板里，每天最多三项。
+    """
+    text = (feedback or "").strip()
+    if not text:
+        return None
+    for pattern in _DAILY_LIMIT_PATTERNS:
+        match = pattern.search(text)
+        if not match:
+            continue
+        token = match.group(1)
+        value = _CN_DIGITS.get(token) or (int(token) if token.isdigit() else None)
+        if value and 1 <= value <= 3:
+            return value
+    return None
+
+
 def build(
     recommendations: list[dict[str, Any]],
     duration_days: int,
     start_date: date | None = None,
     goal: str | None = None,
     change_reason: str = "首次生成",
+    max_daily_tasks: int | None = None,
 ) -> dict[str, Any]:
     start = start_date or business_today()
     end = start + timedelta(days=duration_days - 1)
@@ -133,11 +171,12 @@ def build(
         if dimension in TASK_TEMPLATES and dimension not in dimensions:
             dimensions.append(dimension)
 
-    # 每天最多三项，先保证能执行再谈覆盖度
+    # 每天最多三项，先保证能执行再谈覆盖度；用户明确要求更少时按反馈收紧
+    limit = max_daily_tasks if max_daily_tasks and 1 <= max_daily_tasks <= 3 else 3
     templates: list[dict[str, Any]] = []
     for dimension in dimensions:
         for template in TASK_TEMPLATES[dimension]:
-            if len(templates) >= 3:
+            if len(templates) >= limit:
                 break
             templates.append({**template, "dimension": dimension})
 

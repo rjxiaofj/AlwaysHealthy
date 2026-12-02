@@ -131,6 +131,22 @@ describe('计划页首屏', () => {
     expect(mocks.detail).not.toHaveBeenCalled()
     expect(useToastStore(pinia).items).toHaveLength(0)
   })
+
+  it('被收敛的旧草稿显示「已作废」，不显示原始状态值', async () => {
+    mocks.detail.mockResolvedValue({
+      ...planDetail,
+      versions: [
+        { id: 'v1', version_no: 1, status: 'cancelled', change_reason: '用户要求修改', created_at: '2026-11-01T08:00:00Z', content: {} },
+        { id: 'v2', version_no: 2, status: 'draft', change_reason: '任务太多，每天两项', created_at: '2026-11-01T09:00:00Z', content: {} },
+      ],
+      pending_version: { id: 'v2', version_no: 2, change_reason: '任务太多，每天两项', tasks: [] },
+    })
+    const { wrapper } = mountPlans()
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('已作废')
+    expect(wrapper.text()).not.toContain('cancelled')
+  })
 })
 
 /**

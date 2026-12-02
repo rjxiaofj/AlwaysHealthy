@@ -82,6 +82,7 @@ const versionStatusLabels: Record<string, string> = {
   draft: '待确认',
   active: '生效中',
   superseded: '已归档',
+  cancelled: '已作废',
   rejected: '已作废',
 }
 

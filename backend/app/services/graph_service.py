@@ -38,7 +38,7 @@ NODE_LABELS = {
     "track": "正在分析执行情况",
     "report_query": "正在查询历史评估",
     "adjust": "正在调整计划",
-    "finish_plan": "计划已确认",
+    "finish_plan": "计划处理完成",
     "emergency": "紧急响应",
 }
 
@@ -109,6 +109,11 @@ class GraphService:
             "workflow_status": "running",
             "retry_count": 0,
             "emergency_triggered": False,
+            # 同一 thread 的 state 会被下一轮复用，这两个字段是上一轮确认动作的残留。
+            # 不清掉的话新一轮 collect 会把旧修改意见当成画像补充再吃一遍
+            "human_feedback": "",
+            "profile_note": "",
+            "approval_status": "",
         }
         yield ("run_started", {"run_id": str(ctx.run_id), "conversation_id": str(conversation_id)})
         async for event in self._stream(state_in, ctx, resume=False, budget=_budget_for(self.settings, content)):

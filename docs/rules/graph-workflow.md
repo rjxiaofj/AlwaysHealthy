@@ -33,6 +33,8 @@ safety -> supervisor -> collect -> validate -> review_profile -> assess
 - 计划确认在恢复前先落库，status 由 pending_review 改 active，旧版本置 superseded。
 - 确认 paylaod 必须带 business_id 与 version_id，不允许只按 plan_id 确认，否则并发下会确认错版本。
 - 修改计划走 revise_draft，生成新版本，不覆盖旧版本。修改轮次上限 2，超过后直接出结果，避免死循环。
+- 修改请求要真正作用到草稿：反馈里有明确的每日任务上限时，`plan.build` 按上限重算任务结构；做不到的口径（例如「换个时间段」）写进 `change_reason` 并在回复里说明只调整了哪些部分，不假装改过。
+- 修改轮次用尽后停在待确认，不冒充已生效。回复要说清楚「已按最近一版生成，还需要你确认」，不能写「计划已确认」。
 
 ## SSE
 

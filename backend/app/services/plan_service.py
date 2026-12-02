@@ -156,13 +156,39 @@ async def reject_version(session: AsyncSession, user_id: UUID, plan_id: UUID, ve
     if pending_adjust:
         pending_adjust.approval_status = "rejected"
         pending_adjust.confirmed_at = datetime.now(UTC)
-        await session.commit()
-        return "调整已作废，计划仍是原来的版本"
 
+    # 判断依据是计划有没有生效过，不是有没有调整记录：pending_review 的计划
+    # 可能被改过好几版，每版都会留调整记录，但一直没有生效版本可退回
     if plan.status == "pending_review":
         plan.status = "cancelled"
+        await session.commit()
+        return "计划已取消"
+
     await session.commit()
-    return "计划已取消"
+    return "调整已作废，计划仍是原来的版本"
+
+
+async def _cancel_old_drafts(session: AsyncSession, plan_id: UUID) -> None:
+    """作废同一计划下所有旧草稿，连带把它对应的调整记录置 rejected。
+
+    同一计划同一时间只允许一个待确认草稿。旧草稿留着会一直挂在计划页，
+    用户点一下就能把刚改出来的新版本顶回旧版。
+    """
+    now = datetime.now(UTC)
+    for old in await repo.versions_of(session, plan_id):
+        if old.status != "draft":
+            continue
+        old.status = "cancelled"
+        pending = await session.scalar(
+            select(PlanAdjustmentRecord).where(
+                PlanAdjustmentRecord.plan_id == plan_id,
+                PlanAdjustmentRecord.new_version_id == old.id,
+                PlanAdjustmentRecord.approval_status == "pending",
+            )
+        )
+        if pending:
+            pending.approval_status = "rejected"
+            pending.confirmed_at = now
 
 
 async def adjust(session: AsyncSession, user_id: UUID, plan_id: UUID, reason: str) -> HealthPlanVersion:
@@ -172,6 +198,7 @@ async def adjust(session: AsyncSession, user_id: UUID, plan_id: UUID, reason: st
     if plan.status not in ("active", "pending_review"):
         raise Conflict("当前计划状态不允许调整")
 
+    await _cancel_old_drafts(session, plan.id)
     base = await repo.version_of(session, plan.id, plan.current_version_id) if plan.current_version_id else None
     version_no = await repo.next_version_no(session, plan.id)
     version = HealthPlanVersion(
@@ -213,6 +240,10 @@ async def adjust(session: AsyncSession, user_id: UUID, plan_id: UUID, reason: st
             approval_status="pending",
         )
     )
+    if plan.status == "pending_review":
+        # 初次计划还没确认时再调整，current_version_id 原来指向旧草稿，
+        # 旧草稿被作废后要让计划指向新草稿，否则详情页读的是一个已作废版本
+        plan.current_version_id = version.id
     await session.commit()
     return version
 
@@ -302,10 +333,14 @@ async def revise_draft(
     draft: dict[str, Any],
     reason: str,
 ) -> HealthPlanVersion:
-    """用户要求修改时生成新版本草稿，旧版本保持原状态，不覆盖历史。"""
+    """用户要求修改时生成新版本草稿，旧草稿作废，不覆盖历史。"""
     plan = await repo.plan_of(session, user_id, plan_id)
     if plan is None:
         raise NotFound("计划不存在")
+
+    # 同一计划只能有一个待确认草稿。旧草稿不收敛会一直挂在计划页，
+    # 用户点一下就能把刚改出来的新版本顶回去。
+    await _cancel_old_drafts(session, plan.id)
 
     version_no = await repo.next_version_no(session, plan.id)
     version = HealthPlanVersion(
@@ -338,6 +373,10 @@ async def revise_draft(
                 reminder_enabled=True,
             )
         )
+    if plan.status == "pending_review":
+        # 初次计划还没确认时连续修改，current_version_id 原来指向刚被作废的旧草稿。
+        # 计划还没生效，不存在「正在用的版本」，跟着指向最新草稿才读得到任务
+        plan.current_version_id = version.id
     await session.commit()
     return version
 
@@ -519,7 +558,10 @@ async def detail(session: AsyncSession, user_id: UUID, plan_id: UUID) -> dict[st
 
     versions = await repo.versions_of(session, plan.id)
     tasks = await repo.tasks_of(session, plan.current_version_id) if plan.current_version_id else []
-    draft = next((item for item in versions if item.status == "draft"), None)
+    # 改一次计划就多一版草稿，取第一个会把用户已经看过的那版当待确认，
+    # 确认后等于把刚做的修改作废，所以取 version_no 最大的
+    drafts = [item for item in versions if item.status == "draft"]
+    draft = max(drafts, key=lambda item: item.version_no) if drafts else None
     draft_tasks = await repo.tasks_of(session, draft.id) if draft else []
     checkins = await repo.checkins_between(session, user_id, plan.start_date, plan.end_date)
     status_map = {item.task_id: item.status for item in checkins}

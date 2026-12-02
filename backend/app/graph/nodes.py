@@ -192,15 +192,19 @@ async def intervene_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
 
 async def plan_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
     duration = int(state.get("plan_duration_days", 14))
-    reason = state.get("human_feedback") or "首次生成"
+    feedback = state.get("human_feedback") or ""
+    reason = feedback or "首次生成"
     draft = plan.build(
         state.get("recommendations", []),
         duration,
         start_date=business_today(),
         goal=state.get("validation_result", {}).get("goal"),
         change_reason=reason,
+        # 修改意见里带明确每日任务上限时才动结构，模糊表述不猜数字
+        max_daily_tasks=plan.daily_task_limit(feedback),
     )
-    return {"plan_draft": draft, "current_stage": "plan"}
+    # 反馈已被这一版消费，留着会被同一 thread 的下一次采集当成画像补充
+    return {"plan_draft": draft, "human_feedback": "", "current_stage": "plan"}
 
 
 async def validate_plan_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
@@ -346,11 +350,14 @@ async def adjust_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
         {**item, "evidence_sources": [], "cautions": item.get("cautions", [])}
         for item in latest["recommendations"]
     ]
+    feedback = _last_text(state)
     draft = plan.build(
         recommendations,
         int(state.get("plan_duration_days", 14)),
         start_date=business_today(),
-        change_reason=_last_text(state)[:120] or "用户要求调整",
+        change_reason=feedback[:120] or "用户要求调整",
+        # 与 plan_node 口径一致：只有明确带数字的每日上限才动结构
+        max_daily_tasks=plan.daily_task_limit(feedback),
     )
     return {
         "recommendations": recommendations,
@@ -364,8 +371,19 @@ async def emergency_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
 
 
 async def finish_plan_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
+    """计划确认之后的收口节点。两种入口的结论不同，不能写同一句。
+
+    approve 进来时 resume_run 已经落库生效了版本；modify 进来时是修改轮次用尽，
+    版本还停在待确认，不能写「已确认」。
+    """
+    if state.get("approval_status") == "modify":
+        return {
+            "reply": "已按最近一版生成计划，还需要你在计划页确认后才会生效。也可以在计划页逐条删掉不想做的任务再确认。",
+            "workflow_status": "waiting_user",
+            "current_stage": "plan_pending_review",
+        }
     return {
-        "reply": "计划已确认，可以在计划页查看每日任务并打卡。",
+        "reply": "计划已生效，可以在计划页查看每日任务并打卡。",
         "workflow_status": "completed",
         "current_stage": "plan_confirmed",
     }

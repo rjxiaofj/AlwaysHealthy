@@ -76,8 +76,8 @@ def route_after_plan_review(state: HealthState) -> str:
     if status == "reject":
         return "blocked"
     if status == "modify":
-        # 修改多轮仍不通过时不再循环，让用户先看到当前结果
-        return "plan" if int(state.get("retry_count", 0)) < 2 else "finish_plan"
+        # 修改轮次上限 2：第一次、第二次都重新生成，第三次才收口到待确认
+        return "plan" if int(state.get("retry_count", 0)) <= 2 else "finish_plan"
     if not state.get("risk_result"):
         return "finish_plan"
     return "final_check"
