@@ -146,6 +146,38 @@ async def save_upload(session: AsyncSession, user_id: UUID, upload: UploadFile) 
     return asset
 
 
+# 聊天里直接贴图走这条：只收图片，限量大一点（聊天截图常见几 MB）
+CHAT_IMAGE_MAX_BYTES = 8 * 1024 * 1024
+CHAT_IMAGE_ALLOWED = {
+    "jpg": "image/jpeg",
+    "jpeg": "image/jpeg",
+    "png": "image/png",
+    "webp": "image/webp",
+}
+
+
+async def save_chat_image(upload: UploadFile) -> tuple[Path, str]:
+    """保存聊天里贴的一张图到临时目录，返回 (路径, mime)。只做准入校验，不落库。
+
+    聊天图片是「一次性输入」：识别后正文并进对话，图片本身不必长期留存，
+    所以不进 file_assets，写到 storage/chat_images 下，调用方用完即可。
+    """
+    suffix = Path(upload.filename or "").suffix.lower().lstrip(".")
+    if suffix not in CHAT_IMAGE_ALLOWED:
+        raise FileRejected("聊天图片只支持 JPG、PNG、WEBP")
+    mime = CHAT_IMAGE_ALLOWED[suffix]
+    content = await upload.read(CHAT_IMAGE_MAX_BYTES + 1)
+    if len(content) > CHAT_IMAGE_MAX_BYTES:
+        raise FileRejected("图片超过 8MB 限制")
+    if not _avatar_signature_matches(suffix, content):
+        raise FileRejected("图片内容与扩展名不匹配")
+    directory = Path(get_settings().storage_dir) / "chat_images"
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"{secrets.token_hex(16)}.{suffix}"
+    path.write_bytes(content)
+    return path, mime
+
+
 async def resolve_download(session: AsyncSession, user_id: UUID, file_id: UUID) -> Path:
     asset = await chat_repo.file_of(session, user_id, file_id)
     if asset is None:

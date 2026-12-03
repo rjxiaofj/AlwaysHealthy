@@ -53,8 +53,10 @@ class Settings(BaseSettings):
     workflow_timeout_long: float = 150.0
     workflow_timeout_short: float = 60.0
 
-    # keyword 走本地关键词检索，bge 走 BGE-M3 + Chroma
-    embedding_backend: str = "keyword"
+    # keyword 走本地关键词检索，bge 走 BGE-M3 + Chroma。
+    # 产品要求检索默认用 BGE-M3 + Chroma，所以默认值设为 bge；
+    # 镜像没装向量依赖时 get_retriever() 会自动回落 keyword 并收敛配置，不会崩。
+    embedding_backend: str = "bge"
     bge_model_path: str = "BAAI/bge-m3"
     chroma_dir: str = "storage/chroma"
     knowledge_dir: str = "knowledge"

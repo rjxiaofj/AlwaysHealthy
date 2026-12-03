@@ -7,6 +7,21 @@ KEYWORDS = {
     "tracking": ("打卡", "任务", "执行情况", "跟踪", "完成情况", "今天要做什么"),
     "report": ("报告", "历史记录", "上次评估"),
     "assessment": ("评估", "体检", "风险", "检查一下", "帮我看看", "分析一下"),
+    # 维护档案：改过敏源、更正基本资料。放在最后，命中「评估/风险」时优先评估，
+    # 纯说「我对花生过敏」「更新我的档案」才落到这里，由采集节点写库后收口。
+    "profile_update": (
+        "过敏",
+        "过敏源",
+        "过敏原",
+        "我的档案",
+        "修改档案",
+        "更新档案",
+        "维护档案",
+        "更正档案",
+        "档案改",
+        "改一下档案",
+        "改档案",
+    ),
 }
 
 INTENT_STAGE = {
@@ -14,6 +29,7 @@ INTENT_STAGE = {
     "tracking": "health_tracking",
     "report": "report_query",
     "plan_adjust": "plan_adjust",
+    "profile_update": "profile_maintenance",
     "consult": "consult",
     "small_talk": "small_talk",
 }
@@ -121,12 +137,21 @@ def _is_greeting(text: str) -> bool:
 
 
 def detect(text: str) -> str:
-    for intent, words in KEYWORDS.items():
-        if any(word in text for word in words):
+    # 明确的行为意图优先：用户说「评估/调整计划/打卡/报告」时不必再猜
+    for intent in ("plan_adjust", "tracking", "report", "assessment"):
+        if any(word in text for word in KEYWORDS[intent]):
             return intent
-    # 用户直接报了一串身体数据时按评估处理，不必等他说出评估两个字
+    # 用户直接报了一串身体数据时按评估处理，不必等他说出评估两个字。
+    # 这一步要早于档案维护：一句话里既有完整评估数据又提到「过敏」时，
+    # 用户显然是想做评估，顺带一句过敏不能把整轮降级成只改档案。
     if len(data_collector.extract(text)) >= 2:
         return "assessment"
+    # 维护档案：纯说「我对花生过敏」「更新我的档案」，没有成串指标。
+    # 但如果是在提问（「过敏了怎么办」），那是咨询，不能只悄悄改档案不回答。
+    if any(word in text for word in KEYWORDS["profile_update"]):
+        if any(mark in text for mark in ("怎么办", "怎么", "如何", "能不能", "可以吗", "吗", "呢", "？", "?")):
+            return "consult"
+        return "profile_update"
     if _is_greeting(text):
         return "small_talk"
     return "consult"

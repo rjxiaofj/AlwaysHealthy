@@ -7,6 +7,12 @@
 
 改 `llm_api_key` / `llm_model` 由 LLMClient 直接读这里的新值；改 `embedding_backend` 则让
 retriever 单例重建（关键词 <-> 向量是两套索引，不能混用）。
+
+除了那三个全局字段，本模块还托管「按 Agent 独立模型端点」的覆盖（`agents` 子字典）。
+它和 `RUNTIME_KEYS` 是两条独立路径：
+- `RUNTIME_KEYS` 只有一个全局模型，`snapshot()` 恒返回三字段，接口契约不变；
+- Agent 覆盖走 `agent_override()` / `set_agent()`，只覆盖填了的字段，空字段一律回退全局。
+这样管理端能对单个 Agent 配 base_url / 模型名 / key / 温度 / 超时，又不会破坏既有运行时接口。
 """
 
 import importlib.util
@@ -22,9 +28,14 @@ log = get_logger(__name__)
 # 只允许后台在线改这三个字段，其余配置仍只读，避免把整份 Settings 变成可写面
 RUNTIME_KEYS = ("llm_model", "llm_api_key", "embedding_backend")
 
+# 单个 Agent 可独立覆盖的字段。顺序即表单顺序；temperature / timeout 用字符串存，
+# 读出来再转型，和全局字段保持同样的「一律字符串落盘」风格。
+AGENT_OVERRIDE_FIELDS = ("base_url", "model", "api_key", "temperature", "timeout")
+
 _RUNTIME_FILE = Path(__file__).resolve().parents[2] / "runtime_config.json"
 _lock = threading.Lock()
-_overrides: dict[str, str] = {}
+# 标量字段(str) + 一个 "agents" 子字典 {agent_name: {field: str}}，读写都在同一把锁下
+_overrides: dict = {}
 
 
 def vector_deps_available() -> bool:
@@ -35,19 +46,40 @@ def vector_deps_available() -> bool:
     )
 
 
-def _persist(snapshot: dict[str, str]) -> None:
+def _persist(snapshot: dict) -> None:
     try:
         _RUNTIME_FILE.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8")
     except OSError as exc:
         log.warning("runtime_config.json 写不了，当前进程内仍生效: %s", exc)
 
 
-def _load_from_disk() -> dict[str, str]:
+def _normalize_agents(raw) -> dict[str, dict[str, str]]:
+    """把磁盘上的 agents 子字典洗成干净的结构：只留已知字段、值一律转字符串、空值丢弃。"""
+    if not isinstance(raw, dict):
+        return {}
+    clean: dict[str, dict[str, str]] = {}
+    for name, patch in raw.items():
+        if not isinstance(patch, dict):
+            continue
+        fields = {}
+        for field in AGENT_OVERRIDE_FIELDS:
+            if field in patch and patch[field] is not None and str(patch[field]).strip() != "":
+                fields[field] = str(patch[field]).strip()
+        if fields:
+            clean[str(name)] = fields
+    return clean
+
+
+def _load_from_disk() -> dict:
     if not _RUNTIME_FILE.exists():
         return {}
     try:
         data = json.loads(_RUNTIME_FILE.read_text(encoding="utf-8"))
-        return {k: str(v) for k, v in data.items() if k in RUNTIME_KEYS}
+        result: dict = {k: str(v) for k, v in data.items() if k in RUNTIME_KEYS}
+        agents = _normalize_agents(data.get("agents"))
+        if agents:
+            result["agents"] = agents
+        return result
     except (json.JSONDecodeError, OSError) as exc:
         log.warning("runtime_config.json 读不了，按未覆盖处理: %s", exc)
         return {}
@@ -73,7 +105,8 @@ def load_overrides() -> None:
 
 def get(key: str, fallback: str = "") -> str:
     with _lock:
-        return _overrides.get(key, fallback)
+        value = _overrides.get(key)
+        return value if isinstance(value, str) else fallback
 
 
 def validate_value(key: str, value: str) -> None:
@@ -97,7 +130,11 @@ def set_and_persist(key: str, value: str) -> None:
 
 def snapshot() -> dict[str, str]:
     """返回当前生效的运行时配置。llm_api_key 明文回显给管理员（需求明确要求），
-    但不允许把这份快照写进日志或审计。"""
+    但不允许把这份快照写进日志或审计。
+
+    只返回三个全局字段——既有的 `GET /admin/runtime` 契约保持不变；
+    Agent 覆盖走 `agents_overview()`，不要混进这里。
+    """
     settings = get_settings()
     with _lock:
         return {
@@ -105,3 +142,81 @@ def snapshot() -> dict[str, str]:
             "llm_api_key": _overrides.get("llm_api_key", settings.llm_api_key),
             "embedding_backend": _overrides.get("embedding_backend", settings.embedding_backend),
         }
+
+
+# --- 按 Agent 独立模型端点 ---------------------------------------------------
+
+
+def agents_overview() -> dict[str, dict[str, str]]:
+    """返回所有 Agent 的原始覆盖（未填的字段就不出现），供管理端表单回填。"""
+    with _lock:
+        raw = _overrides.get("agents", {})
+        return {name: dict(fields) for name, fields in raw.items()}
+
+
+def agent_override(name: str) -> dict[str, str]:
+    """取单个 Agent 的覆盖字段；没有就返回空字典，调用方按字段回退全局。"""
+    with _lock:
+        raw = _overrides.get("agents", {})
+        return dict(raw.get(name, {}))
+
+
+def validate_agent_patch(patch: dict) -> dict[str, str]:
+    """校验并清洗单个 Agent 的覆盖补丁，返回可落盘的结构。
+
+    - 未知字段直接拒，避免把拼错的字段名静默写进配置。
+    - 空字符串视为「清除该字段」（回退全局），不保留空值。
+    - temperature 必须能转 float 且在 [0, 2]；timeout 必须能转 float 且 > 0。
+    """
+    if not isinstance(patch, dict):
+        raise ValueError("Agent 配置必须是对象")
+    clean: dict[str, str] = {}
+    for field, value in patch.items():
+        if field not in AGENT_OVERRIDE_FIELDS:
+            raise ValueError(f"不支持的 Agent 配置项: {field}")
+        if value is None:
+            continue
+        text = str(value).strip()
+        if text == "":
+            continue
+        if field == "temperature":
+            try:
+                temp = float(text)
+            except ValueError:
+                raise ValueError("temperature 必须是数字")
+            if not (0.0 <= temp <= 2.0):
+                raise ValueError("temperature 必须在 0 到 2 之间")
+            clean[field] = str(temp)
+        elif field == "timeout":
+            try:
+                timeout = float(text)
+            except ValueError:
+                raise ValueError("timeout 必须是数字")
+            if timeout <= 0:
+                raise ValueError("timeout 必须大于 0")
+            clean[field] = str(timeout)
+        elif field == "base_url":
+            if not (text.startswith("http://") or text.startswith("https://")):
+                raise ValueError("base_url 必须以 http:// 或 https:// 开头")
+            clean[field] = text
+        else:  # model / api_key
+            clean[field] = text
+    return clean
+
+
+def set_agent(name: str, patch: dict) -> dict[str, str]:
+    """整体替换某个 Agent 的覆盖（不是合并）：传什么就是什么，空补丁等于恢复全局。
+
+    先校验再落盘，任一项不合法则整单拒绝，避免留下半截配置。
+    """
+    clean = validate_agent_patch(patch)
+    with _lock:
+        agents = dict(_overrides.get("agents", {}))
+        if clean:
+            agents[name] = clean
+        else:
+            agents.pop(name, None)
+        _overrides["agents"] = agents
+        snapshot = dict(_overrides)
+    _persist(snapshot)
+    return clean

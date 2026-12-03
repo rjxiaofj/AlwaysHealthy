@@ -7,7 +7,14 @@ from app.api.deps import admin_user, db_session, request_id
 from app.core.response import ok, paged
 from app.db.models import User
 from app.repositories import chat as chat_repo
-from app.schemas.admin import KnowledgeSourceIn, KnowledgeSourcePatchIn, RolePatchIn, RuntimePatchIn, StatusPatchIn
+from app.schemas.admin import (
+    AgentConfigPatchIn,
+    KnowledgeSourceIn,
+    KnowledgeSourcePatchIn,
+    RolePatchIn,
+    RuntimePatchIn,
+    StatusPatchIn,
+)
 from app.services import admin_service, knowledge_service
 from app.tools.knowledge_base.retriever import reload_retriever
 
@@ -204,6 +211,22 @@ async def list_agents(
 ):
     graph_service = getattr(request.app.state, "graph_service", None)
     return ok(request, admin_service.agent_status(graph_service))
+
+
+@router.patch("/agents/{name}")
+async def update_agent_config(
+    name: str,
+    payload: AgentConfigPatchIn,
+    request: Request,
+    user: User = Depends(admin_user),
+    session: AsyncSession = Depends(db_session),
+):
+    """改单个 Agent 的独立模型端点（base_url / model / api_key / temperature / timeout）。"""
+    data = admin_service.set_agent_config(
+        actor=user, session=session, name=name, payload=payload, request_id=request_id(request)
+    )
+    await session.commit()
+    return ok(request, data, "Agent 配置已更新")
 
 
 @router.get("/workflow-stats")

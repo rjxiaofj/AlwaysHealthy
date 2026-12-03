@@ -132,6 +132,62 @@ export function streamMessage(conversationId: string, content: string, onEvent: 
   return postStream(`/conversations/${conversationId}/messages/stream`, { content }, onEvent, signal)
 }
 
+/** 带图片的消息走 multipart，不能复用 JSON 那套 sendStream。 */
+async function sendMultipart(path: string, form: FormData, signal?: AbortSignal) {
+  return fetch(apiUrl(path), {
+    method: 'POST',
+    headers: {
+      Accept: 'text/event-stream',
+      Authorization: `Bearer ${tokens.access}`,
+    },
+    body: form,
+    signal,
+  })
+}
+
+async function postMultipart(path: string, form: FormData, onEvent: StreamHandler, signal?: AbortSignal) {
+  const controller = new AbortController()
+  const relayAbort = () => controller.abort()
+  if (signal) {
+    if (signal.aborted) controller.abort()
+    else signal.addEventListener('abort', relayAbort, { once: true })
+  }
+
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, TOTAL_TIMEOUT_MS)
+
+  try {
+    let response = await sendMultipart(path, form, controller.signal)
+    if (response.status === 401) {
+      const refreshed = await refreshSession()
+      if (refreshed) response = await sendMultipart(path, form, controller.signal)
+    }
+    await readStream(response, onEvent)
+  } catch (error) {
+    if (timedOut) throw new Error(`回复超过 ${Math.round(TOTAL_TIMEOUT_MS / 1000)} 秒还没结束，已停止等待`)
+    throw error
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', relayAbort)
+  }
+}
+
+export function streamMessageWithImages(
+  conversationId: string,
+  content: string,
+  images: File[],
+  onEvent: StreamHandler,
+  signal?: AbortSignal,
+) {
+  const form = new FormData()
+  form.append('content', content)
+  for (const file of images) form.append('images', file)
+  return postMultipart(`/conversations/${conversationId}/messages/stream-with-images`, form, onEvent, signal)
+}
+
 export function streamResume(
   runId: string,
   payload: {

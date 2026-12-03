@@ -2,8 +2,9 @@
   "_comment": "gzip 后的 kB 上限。改这里等于改标准，提交信息里要写清为什么。实测基线见 npm run size -- --report",
   "_reason_2026_12_01": "新增报告中心、指标明细、资料与病史管理，实测 totalJs 111.7；105 调到 115，其余预算不动",
   "_reason_2026_12_01_b": "管理端审计改折线图、安全事件加可视化、指标趋势批量录入，实测 totalJs 119.4 / totalCss 8.5；totalJs 115→122、totalCss 8→9，均为业务功能增长，无新依赖",
+  "_reason_2026_12_03": "首页五维风险改手写 SVG 雷达图（RadarChart + radarGeometry，未引 echarts）、计划页加目标/任务构成/注意事项/依据总览卡、管理端 Agent 独立端点配置表单、智能助手图片附件；实测 totalJs 124.2 / totalCss 9.1，totalJs 122→128、totalCss 9→10，纯业务功能增长，无新依赖",
   "firstLoad": 58,
-  "totalJs": 122,
-  "totalCss": 9,
+  "totalJs": 128,
+  "totalCss": 10,
   "singleChunk": 60
 }

@@ -116,6 +116,53 @@ async def delete_history(session: AsyncSession, user_id: UUID, history_id: UUID)
     await session.commit()
 
 
+async def allergy_names(session: AsyncSession, user_id: UUID) -> list[str]:
+    """返回用户当前登记的过敏源名称（既往史里 history_type=allergy 的条目）。
+
+    过敏源既用于计划生成时排除食材，也用于对话里增删的长期记忆，所以单独给一个读取口。
+    condition_code 存的是食材/过敏名称，description 可留空。
+    """
+    histories = await repo.histories_of(session, user_id)
+    names: list[str] = []
+    for item in histories:
+        if item.history_type != "allergy":
+            continue
+        name = (item.condition_code or "").strip()
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+async def add_allergy(session: AsyncSession, user_id: UUID, name: str) -> bool:
+    """追加一条过敏源。已存在同名则不重复。返回是否真的新增。"""
+    name = (name or "").strip()
+    if not name:
+        return False
+    histories = await repo.histories_of(session, user_id)
+    for item in histories:
+        if item.history_type == "allergy" and (item.condition_code or "").strip() == name:
+            return False
+    session.add(MedicalHistory(user_id=user_id, history_type="allergy", condition_code=name))
+    await session.flush()
+    return True
+
+
+async def remove_allergy(session: AsyncSession, user_id: UUID, name: str) -> bool:
+    """删除匹配的过敏源条目（按名称精确匹配）。返回是否删到了东西。"""
+    name = (name or "").strip()
+    if not name:
+        return False
+    histories = await repo.histories_of(session, user_id)
+    removed = False
+    for item in histories:
+        if item.history_type == "allergy" and (item.condition_code or "").strip() == name:
+            await session.delete(item)
+            removed = True
+    if removed:
+        await session.flush()
+    return removed
+
+
 async def get_profile(session: AsyncSession, user_id: UUID) -> ProfileOut:
     profile = await ensure_profile(session, user_id)
     histories = await repo.histories_of(session, user_id)
@@ -168,6 +215,8 @@ async def build_snapshot(session: AsyncSession, user_id: UUID) -> tuple[dict[str
     family = {h.condition_code for h in histories if h.history_type == "family"}
     snapshot["cvd_history"] = bool(personal & {"chd", "stroke", "cvd"})
     snapshot["cvd_family_history"] = "cvd" in family or "chd" in family
+    # 过敏源透出到快照，计划生成时据此排除食材
+    snapshot["allergies"] = [h.condition_code for h in histories if h.history_type == "allergy" and h.condition_code]
 
     keys = (
         "sleep_hours",

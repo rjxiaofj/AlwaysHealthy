@@ -52,6 +52,7 @@ async def persist_draft(
             "goal": draft.get("goal", ""),
             "cautions": draft.get("cautions", []),
             "basis": draft.get("basis", []),
+            "dimensions": draft.get("dimensions", []),
         },
         status="draft",
     )
@@ -352,6 +353,7 @@ async def revise_draft(
             "goal": draft.get("goal", ""),
             "cautions": draft.get("cautions", []),
             "basis": draft.get("basis", []),
+            "dimensions": draft.get("dimensions", []),
         },
         status="draft",
     )
@@ -398,6 +400,12 @@ async def checkin(session: AsyncSession, user_id: UUID, task_id: UUID, payload) 
     checkin_date = payload.checkin_date or business_today()
     if not plan.start_date <= checkin_date <= plan.end_date:
         raise IllegalPlan("打卡日期不在计划周期内")
+    # 不能提前给还没到的日子打卡：完成是一个发生在过去或当下的动作，
+    # 允许打未来的卡等于伪造执行记录，完成率与报告都会失真。
+    # 两个都要拦：checkin_date 是这次打卡声明的日期，scheduled_date 是任务本身排到的日子。
+    # 前端给未来任务提交时不传 checkin_date，默认就成了今天，只看 checkin_date 会漏掉。
+    if checkin_date > business_today() or task.scheduled_date > business_today():
+        raise Conflict("还没到这一天，不能提前打卡")
 
     record = await repo.checkin_of(session, task_id, checkin_date)
     if record:
@@ -597,6 +605,11 @@ async def detail(session: AsyncSession, user_id: UUID, plan_id: UUID) -> dict[st
         else None
     )
 
+    # 当前生效版本的内容里有目标 / 注意事项 / 依据 / 覆盖维度，原先只藏在 versions[].content 里，
+    # 前端要把整段版本内容翻一遍才能拼出概览。这里提到顶层，计划页就能直接画总览卡。
+    current_version = next((v for v in versions if v.id == plan.current_version_id), None)
+    content = (current_version.plan_content if current_version else {}) or {}
+
     return {
         "id": plan.id,
         "title": plan.title,
@@ -607,6 +620,10 @@ async def detail(session: AsyncSession, user_id: UUID, plan_id: UUID) -> dict[st
         "current_version_id": plan.current_version_id,
         "assessment_id": plan.assessment_id,
         "created_at": plan.created_at,
+        "goal": content.get("goal", "") or "",
+        "cautions": content.get("cautions", []) or [],
+        "basis": content.get("basis", []) or [],
+        "dimensions": content.get("dimensions", []) or [],
         "adjustment": adjustment,
         "pending_version": (
             {
@@ -617,6 +634,7 @@ async def detail(session: AsyncSession, user_id: UUID, plan_id: UUID) -> dict[st
                     {
                         "id": task.id,
                         "title": task.title,
+                        "category": task.category,
                         "scheduled_date": task.scheduled_date,
                         "scheduled_time": task.scheduled_time,
                         "duration_minutes": task.duration_minutes,

@@ -154,6 +154,7 @@ NO_MODEL: dict[str, str] = {
     "SecurityIncident": "security_repo.as_dict 拼 dict，运行时见 test_security_incident_keys",
     "RuntimeConfig": "runtime_config.snapshot 拼 dict，运行时见 test_admin_runtime_keys",
     "AgentStatus": "admin_service.agent_status 拼 dict，运行时见 test_admin_agent_keys",
+    "AgentModelConfig": "AgentStatus.model_config 的内嵌结构，runtime_config 原样回填，无独立模型",
     "AdminOverview": "admin_repo.overview_counts 拼 dict，运行时见 test_admin_overview_keys",
     "AuditLog": "admin_service._audit_dict 拼 dict，运行时见 test_admin_audit_keys",
     "AdminAnalytics": "admin_service.analytics 拼 dict，运行时见 test_admin_analytics_keys",

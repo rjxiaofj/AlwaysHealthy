@@ -4,7 +4,7 @@ from uuid import UUID
 from langgraph.types import interrupt
 
 from app.core.timeutil import business_today
-from app.agents import data_collector, health_tracking, intervention, plan, report, risk_assessment, supervisor
+from app.agents import data_collector, health_tracking, intervention, meal_plan, plan, report, risk_assessment, supervisor
 from app.agents.emergency_response import render_emergency
 from app.agents.emergency_router import get_router
 from app.agents.profile_validator import validate as validate_profile
@@ -72,9 +72,41 @@ async def collect_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
         reply = data_collector.describe_captured(extracted)
 
     merged = data_collector.merge_into(snapshot, extracted)
+
+    # 过敏源走独立的抽取口径：它既不是数值指标也不进快照，而是既往史的一条记录。
+    # 「我对花生过敏」新增、「我现在对花生不过敏了」移除，两者按句序合并，后说的算。
+    # 补充文本一并扫描，用户在画像确认点补一句过敏也能落库。
+    allergy_text = _last_text(state) + "。" + (supplement or "")
+    allergy_updates = data_collector.extract_allergens(allergy_text)
+
+    # 档案维护轮（比如只说了「我对花生过敏」）：只落过敏源，不追问问卷，也不进评估。
+    maintenance = state.get("user_intent") == "profile_maintenance"
+    if maintenance:
+        lines: list[str] = []
+        if allergy_updates["add"]:
+            lines.append("已记录过敏源：" + "、".join(allergy_updates["add"]) + "。")
+        if allergy_updates["remove"]:
+            lines.append("已移除过敏源：" + "、".join(allergy_updates["remove"]) + "。")
+        reply = "".join(lines) or "没有识别到需要更新的档案内容，可以告诉我具体要改什么。"
+        return {
+            "profile_snapshot": merged,
+            "profile_version": version,
+            "collect_round": int(state.get("collect_round", 0)) + 1,
+            "human_feedback": "",
+            "profile_note": "",
+            "allergy_updates": allergy_updates,
+            "reply": reply,
+            "current_stage": "data_collector",
+        }
+
     questions = data_collector.follow_up_questions(merged)
     if questions:
         reply += "还需要确认：" + "；".join(f"{q}" for q in questions) + "。"
+
+    if allergy_updates["add"]:
+        reply += "已记录过敏源：" + "、".join(allergy_updates["add"]) + "。"
+    if allergy_updates["remove"]:
+        reply += "已移除过敏源：" + "、".join(allergy_updates["remove"]) + "。"
 
     return {
         "profile_snapshot": merged,
@@ -84,6 +116,7 @@ async def collect_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
         "human_feedback": "",
         # 抽不出字段的补充仍要在评估局限里留一句，不能因为结构化为空就整段丢掉
         "profile_note": supplement if supplement and not corrected else "",
+        "allergy_updates": allergy_updates,
         "reply": reply,
         "current_stage": "data_collector",
     }
@@ -194,14 +227,25 @@ async def plan_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
     duration = int(state.get("plan_duration_days", 14))
     feedback = state.get("human_feedback") or ""
     reason = feedback or "首次生成"
+    snapshot = state.get("profile_snapshot", {})
+    recommendations = state.get("recommendations", [])
+    # 逐日三餐：按过敏源与风险维度让模型给具体菜名，模型不可用回落到内置轮换
+    meals = await meal_plan.generate_meals(
+        duration,
+        business_today(),
+        allergies=snapshot.get("allergies") or [],
+        dimensions=[item["dimension"] for item in recommendations if item.get("dimension")],
+        llm=getattr(deps, "llm", None),
+    )
     draft = plan.build(
-        state.get("recommendations", []),
+        recommendations,
         duration,
         start_date=business_today(),
         goal=state.get("validation_result", {}).get("goal"),
         change_reason=reason,
         # 修改意见里带明确每日任务上限时才动结构，模糊表述不猜数字
         max_daily_tasks=plan.daily_task_limit(feedback),
+        meal_tasks=meals,
     )
     # 反馈已被这一版消费，留着会被同一 thread 的下一次采集当成画像补充
     return {"plan_draft": draft, "human_feedback": "", "current_stage": "plan"}
@@ -338,6 +382,8 @@ async def adjust_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
     user_id = UUID(state["user_id"])
     async with deps.session_factory() as session:
         latest = await assessment_service.latest_full(session, user_id)
+        # 调整也带三餐，过敏源从当前档案读，保证新版本不把用户过敏的东西排进去
+        allergies = await profile_service.allergy_names(session, user_id)
 
     if not latest or not latest.get("recommendations"):
         return {
@@ -351,13 +397,22 @@ async def adjust_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
         for item in latest["recommendations"]
     ]
     feedback = _last_text(state)
+    duration = int(state.get("plan_duration_days", 14))
+    meals = await meal_plan.generate_meals(
+        duration,
+        business_today(),
+        allergies=allergies,
+        dimensions=[item["dimension"] for item in recommendations if item.get("dimension")],
+        llm=getattr(deps, "llm", None),
+    )
     draft = plan.build(
         recommendations,
-        int(state.get("plan_duration_days", 14)),
+        duration,
         start_date=business_today(),
         change_reason=feedback[:120] or "用户要求调整",
         # 与 plan_node 口径一致：只有明确带数字的每日上限才动结构
         max_daily_tasks=plan.daily_task_limit(feedback),
+        meal_tasks=meals,
     )
     return {
         "recommendations": recommendations,

@@ -15,17 +15,28 @@ const mocks = vi.hoisted(() => ({
   create: vi.fn(),
   messages: vi.fn(),
   detail: vi.fn(),
+  remove: vi.fn(),
+  clear: vi.fn(),
   streamMessage: vi.fn(),
+  streamMessageWithImages: vi.fn(),
   streamResume: vi.fn(),
 }))
 
 vi.mock('@/api', () => ({
-  chatApi: { list: mocks.list, create: mocks.create, messages: mocks.messages, detail: mocks.detail },
+  chatApi: {
+    list: mocks.list,
+    create: mocks.create,
+    messages: mocks.messages,
+    detail: mocks.detail,
+    remove: mocks.remove,
+    clear: mocks.clear,
+  },
   authApi: { avatar: vi.fn(), me: vi.fn(), login: vi.fn(), logout: vi.fn() },
 }))
 
 vi.mock('@/api/stream', () => ({
   streamMessage: mocks.streamMessage,
+  streamMessageWithImages: mocks.streamMessageWithImages,
   streamResume: mocks.streamResume,
 }))
 
@@ -50,7 +61,7 @@ async function mountChat() {
 
 async function sendMessage(wrapper: Awaited<ReturnType<typeof mountChat>>['wrapper'], text: string) {
   await wrapper.find('footer textarea').setValue(text)
-  await wrapper.find('footer button').trigger('click')
+  await wrapper.find('footer [data-testid="send-button"]').trigger('click')
   await flushPromises()
 }
 
@@ -59,10 +70,20 @@ beforeEach(() => {
   mocks.create.mockReset().mockResolvedValue({ id: 'c1', title: '新的健康对话', last_message: '', created_at: '' })
   mocks.messages.mockReset().mockResolvedValue([])
   mocks.detail.mockReset().mockResolvedValue({ id: 'c1', title: '第一次对话', status: 'active', runs: [], pending: null })
+  mocks.remove.mockReset().mockResolvedValue({ deleted: 'c1' })
+  mocks.clear.mockReset().mockResolvedValue({ deleted: 0 })
   mocks.streamMessage.mockReset()
+  mocks.streamMessageWithImages.mockReset()
   mocks.streamResume.mockReset()
   // happy-dom 没有实现元素滚动，组件里会调 scrollTo
   Element.prototype.scrollTo = (() => undefined) as never
+  // happy-dom 没实现 createObjectURL/revokeObjectURL，图片预览会用到
+  if (!URL.createObjectURL) {
+    URL.createObjectURL = vi.fn(() => 'blob:mock')
+    URL.revokeObjectURL = vi.fn()
+  }
+  // happy-dom 也没实现 window.confirm，删除确认会调它
+  window.confirm = vi.fn(() => false)
 })
 
 describe('聊天页渲染', () => {
@@ -191,6 +212,43 @@ describe('聊天页渲染', () => {
     await sendMessage(wrapper, '随便问问')
 
     expect(useToastStore(pinia).items.map((item) => item.text)).toContain('请求失败 502')
+  })
+
+  it('只选图片不写字也能发送，并走带图片的接口', async () => {
+    mocks.streamMessageWithImages.mockResolvedValue(undefined)
+    const { wrapper } = await mountChat()
+
+    // 用户「点击图片按钮 → 选中一张图」：直接往隐藏 input 里塞一个 File 再触发 change
+    const file = new File([new Uint8Array([1, 2, 3])], 'photo.png', { type: 'image/png' })
+    const input = wrapper.find('input[type="file"]')
+    Object.defineProperty(input.element, 'files', { value: [file], configurable: true })
+    await input.trigger('change')
+    await flushPromises()
+
+    // 输入框为空、仅有图片，发送按钮也应可用
+    const sendBtn = wrapper.find('footer [data-testid="send-button"]')
+    expect((sendBtn.element as HTMLButtonElement).disabled).toBe(false)
+    await sendBtn.trigger('click')
+    await flushPromises()
+
+    expect(mocks.streamMessageWithImages).toHaveBeenCalledTimes(1)
+    const args = mocks.streamMessageWithImages.mock.calls[0]
+    expect(args[0]).toBe('c1')
+    expect(args[1]).toBe('')
+    expect(args[2]).toHaveLength(1)
+  })
+
+  it('非图片文件被拒，不进入待发送列表', async () => {
+    const { wrapper, pinia } = await mountChat()
+    const file = new File([new Uint8Array([1])], 'note.txt', { type: 'text/plain' })
+    const input = wrapper.find('input[type="file"]')
+    Object.defineProperty(input.element, 'files', { value: [file], configurable: true })
+    await input.trigger('change')
+    await flushPromises()
+
+    // 没有预览缩略图（待发送区是空的），且给了提示
+    expect(wrapper.find('img[alt="待发送图片"]').exists()).toBe(false)
+    expect(useToastStore(pinia).items.some((item) => item.text.includes('图片'))).toBe(true)
   })
 })
 
@@ -385,5 +443,61 @@ describe('确认卡片', () => {
     const textarea = wrapper.find('footer textarea')
     expect((textarea.element as HTMLTextAreaElement).value).toBe('我 39 岁，男，血压 150/95')
     expect(useToastStore(pinia).items.map((item) => item.text)).toContain('网络断了')
+  })
+})
+
+describe('会话管理', () => {
+  it('新建对话清空上一轮残留的待发图片', async () => {
+    const { wrapper } = await mountChat()
+
+    // 先选一张图，让待发送区出现缩略图
+    const file = new File([new Uint8Array([1, 2, 3])], 'photo.png', { type: 'image/png' })
+    const input = wrapper.find('input[type="file"]')
+    Object.defineProperty(input.element, 'files', { value: [file], configurable: true })
+    await input.trigger('change')
+    await flushPromises()
+    expect(wrapper.find('img[alt="待发送图片"]').exists()).toBe(true)
+
+    // 新建对话：残留图片与草稿都要清掉，否则会飘到新对话的发送窗口
+    mocks.create.mockResolvedValue({ id: 'c2', title: '新的健康对话', last_message: '', created_at: '' })
+    await wrapper.find('aside button.btn-primary').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('img[alt="待发送图片"]').exists()).toBe(false)
+  })
+
+  it('删除单个对话会调用 remove 并从列表移除', async () => {
+    const { wrapper } = await mountChat()
+    const del = wrapper.find('button[aria-label="删除对话 第一次对话"]')
+    expect(del.exists()).toBe(true)
+
+    // window.confirm 在 happy-dom 里默认返回 false，这里强制确认
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await del.trigger('click')
+    await flushPromises()
+
+    expect(confirmSpy).toHaveBeenCalled()
+    expect(mocks.remove).toHaveBeenCalledWith('c1')
+    confirmSpy.mockRestore()
+  })
+
+  it('取消确认时不删对话', async () => {
+    const { wrapper } = await mountChat()
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    await wrapper.find('button[aria-label="删除对话 第一次对话"]').trigger('click')
+    await flushPromises()
+
+    expect(mocks.remove).not.toHaveBeenCalled()
+    confirmSpy.mockRestore()
+  })
+
+  it('清空全部对话调用 clear', async () => {
+    const { wrapper } = await mountChat()
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await wrapper.find('button[aria-label="清空全部对话"]').trigger('click')
+    await flushPromises()
+
+    expect(mocks.clear).toHaveBeenCalledTimes(1)
+    confirmSpy.mockRestore()
   })
 })

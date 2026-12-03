@@ -15,10 +15,47 @@ from app.graph.deps import GraphDeps
 from app.graph.main_graph import build_main_graph
 from app.repositories import chat as chat_repo
 from app.repositories import plan as plan_repo
-from app.services import assessment_service, conversation_service, plan_service, report_service
+from app.services import assessment_service, conversation_service, plan_service, profile_service, report_service
 from app.agents import supervisor
+from app.integrations.vision_client import get_vision
 
 log = get_logger(__name__)
+
+_IMAGE_PROMPT = (
+    "请把这张图片里的健康相关信息完整读出来：如果是体检单/化验单，逐项列出指标名、数值、单位、"
+    "参考范围；如果是身体部位或药盒照片，描述能看到的客观信息；如果与健康无关，简短说明图片内容。"
+    "只描述你看得到的，不要推测或编造看不到的数值。"
+)
+
+
+async def _describe_images(image_paths: list[tuple[str, str]]) -> str:
+    """把若干张图读成一段文字，拼进用户正文。
+
+    识别通道未配置或失败时，返回「有图但没读出」的说明，让模型和用户都知道这里缺了东西，
+    而不是静默当成纯文本继续。
+    """
+    if not image_paths:
+        return ""
+    vision = get_vision()
+    if not vision.ready:
+        return f"（用户附带 {len(image_paths)} 张图片，但当前未配置图片识别通道，无法读取图片内容）"
+    lines: list[str] = []
+    for index, (path, mime) in enumerate(image_paths, start=1):
+        try:
+            with open(path, "rb") as fh:
+                image_bytes = fh.read()
+        except OSError as exc:
+            log.warning("chat image read failed path=%s err=%s", path, exc)
+            lines.append(f"第 {index} 张图片读取失败。")
+            continue
+        text = await vision.try_read_image(image_bytes, mime, _IMAGE_PROMPT)
+        if text:
+            lines.append(f"第 {index} 张图片内容：{text}")
+        else:
+            lines.append(f"第 {index} 张图片未能识别。")
+    if not lines:
+        return ""
+    return "（用户附带的图片识别结果如下）\n" + "\n".join(lines)
 
 NODE_LABELS = {
     "safety": "正在进行安全检查",
@@ -76,15 +113,48 @@ def _budget_for(settings, content: str | None) -> float:
 class GraphService:
     def __init__(self, deps: GraphDeps, checkpointer=None):
         self.graph = build_main_graph(deps, checkpointer)
+        self.checkpointer = checkpointer
         self.settings = get_settings()
+
+    async def drop_thread(self, thread_id: str) -> None:
+        """删除某个 thread 的 checkpointer 断点。删会话后清理孤儿断点用，失败不影响主流程。
+
+        checkpointer 的断点不在业务库里，删掉会话行不会带走它们；不清就会一直累加。
+        不同版本方法名不一，探测着来，没有就算了——孤儿断点只是占空间，不会串数据。
+        """
+        if self.checkpointer is None:
+            return
+        try:
+            deleter = getattr(self.checkpointer, "adelete_thread", None) or getattr(
+                self.checkpointer, "delete_thread", None
+            )
+            if deleter is not None:
+                result = deleter(thread_id)
+                if asyncio.iscoroutine(result):
+                    await result
+        except Exception as exc:  # noqa: BLE001 清理是尽力而为，不因它挡住用户操作
+            log.warning("drop thread checkpoint failed thread_id=%s err=%s", thread_id, exc)
+
 
     def _config(self, thread_id: str) -> dict[str, Any]:
         return {"configurable": {"thread_id": thread_id}, "recursion_limit": 30}
 
-    async def start_run(self, user_id: UUID, conversation_id: UUID, content: str):
+    async def start_run(
+        self,
+        user_id: UUID,
+        conversation_id: UUID,
+        content: str,
+        image_paths: list[tuple[str, str]] | None = None,
+    ):
+        # 图片先转成文字描述再当成用户正文的一部分。识别不出就明说「图片没认出」，
+        # 绝不假装读过——健康场景里编造一张检查单的数值比不回答伤害更大。
+        image_note = await _describe_images(image_paths or [])
+        effective_content = content if not image_note else f"{content}\n\n{image_note}" if content else image_note
         async with SessionLocal() as session:
             conversation = await conversation_service.get_conversation(session, user_id, conversation_id)
-            await conversation_service.add_message(session, conversation, "user", content)
+            # 第一轮就用用户原话给会话命名，避免列表里全是「新的健康对话」
+            await conversation_service.ensure_auto_title(session, conversation, content or image_note)
+            await conversation_service.add_message(session, conversation, "user", effective_content)
             # 用户又发了一条新消息：同会话所有活 run 就此作废。checkpointer 按会话
             # 存一份断点，不按 run 存，留着任何一条旧 run 都可能把新断点接错
             superseded = await chat_repo.cancel_live_runs(session, conversation.id)
@@ -103,7 +173,7 @@ class GraphService:
             ctx = RunContext(run_id=run.id, conversation=conversation)
 
         state_in = {
-            "messages": [HumanMessage(content=content)],
+            "messages": [HumanMessage(content=effective_content)],
             "user_id": str(user_id),
             "conversation_id": str(conversation_id),
             "workflow_status": "running",
@@ -342,6 +412,14 @@ class GraphService:
         profile.lifestyle = lifestyle
         if changed:
             profile.profile_version = (profile.profile_version or 1) + 1
+
+        # 过敏源：collect_node 抽出的增删在这里落成既往史 allergy 记录。
+        # 先删后加，保证「对花生过敏，现在不过敏了」这种同句翻转最终只留移除。
+        allergy_updates = update.get("allergy_updates") or {}
+        for name in allergy_updates.get("remove", []):
+            await profile_service.remove_allergy(session, ctx.conversation.user_id, name)
+        for name in allergy_updates.get("add", []):
+            await profile_service.add_allergy(session, ctx.conversation.user_id, name)
 
     async def _save_plan(self, session, ctx: RunContext, draft: dict[str, Any]) -> None:
         if not draft:

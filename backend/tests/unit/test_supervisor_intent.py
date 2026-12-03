@@ -55,3 +55,30 @@ def test_explicit_keywords_win() -> None:
     assert supervisor.detect("帮我调整计划") == "plan_adjust"
     assert supervisor.detect("我今天的打卡") == "tracking"
     assert supervisor.detect("帮我做一次评估") == "assessment"
+
+
+# ---------------------------- 档案维护意图 ----------------------------
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "我对花生过敏",
+        "我现在对花生不过敏了",
+        "更新一下我的档案",
+        "牛奶和鸡蛋都过敏",
+        "帮我改档案里的过敏源",
+    ],
+)
+def test_profile_maintenance_intent(text: str) -> None:
+    assert supervisor.detect(text) == "profile_update"
+
+
+def test_allergy_question_is_consult_not_maintenance() -> None:
+    # 「过敏了怎么办」是求建议，不能只悄悄改档案而不回答
+    assert supervisor.detect("我对花生过敏怎么办") == "consult"
+
+
+def test_assessment_data_with_allergy_stays_assessment() -> None:
+    # 一句话里既有成串指标又提到过敏，仍按评估走，不能降级成只改档案
+    text = "我39岁，男，身高175，体重88公斤，血压150/95，我对花生过敏"
+    assert supervisor.detect(text) == "assessment"

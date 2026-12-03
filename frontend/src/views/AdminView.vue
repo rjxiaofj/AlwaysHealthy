@@ -9,6 +9,7 @@ import type {
   AdminOverview,
   AdminUser,
   AgentStatus,
+  AgentModelConfig,
   AuditLog,
   AuditTimeline,
   IncidentOverview,
@@ -63,6 +64,9 @@ const incidentsFailed = ref(false)
 const runtime = ref<RuntimeConfig | null>(null)
 const runtimeForm = ref<Partial<RuntimeConfig>>({})
 const agents = ref<AgentStatus[]>([])
+// 当前正在编辑端点配置的 Agent 名（空串表示没展开任何配置表单）
+const editingAgent = ref('')
+const agentForm = ref<AgentModelConfig>({})
 const workflowStats = ref<Record<string, number>>({})
 const knowledge = ref<{ chunks: number; sources: number; synced_at: string | null }>({
   chunks: 0,
@@ -299,6 +303,42 @@ async function saveRuntime() {
     runtime.value = updated
     runtimeForm.value = { ...updated }
     toast.success('运行配置已更新')
+    void loadActive()
+  } catch (error) {
+    toast.error(msg(error))
+  }
+}
+
+function agentOverrideCount(item: AgentStatus): number {
+  return Object.values(item.model_config ?? {}).filter((v) => v !== undefined && v !== '').length
+}
+
+function toggleAgentConfig(item: AgentStatus) {
+  if (editingAgent.value === item.name) {
+    closeAgentConfig()
+    return
+  }
+  editingAgent.value = item.name
+  agentForm.value = { ...(item.model_config ?? {}) }
+}
+
+function closeAgentConfig() {
+  editingAgent.value = ''
+  agentForm.value = {}
+}
+
+async function saveAgentConfig(name: string) {
+  // 只把填了的字段发出去；留空的字段后端视为「继承全局」
+  const payload: AgentModelConfig = {}
+  const keys: (keyof AgentModelConfig)[] = ['base_url', 'model', 'api_key', 'temperature', 'timeout']
+  for (const key of keys) {
+    const value = (agentForm.value[key] ?? '').trim()
+    if (value) payload[key] = value
+  }
+  try {
+    await adminApi.setAgentConfig(name, payload)
+    toast.success('Agent 配置已更新')
+    closeAgentConfig()
     void loadActive()
   } catch (error) {
     toast.error(msg(error))
@@ -788,17 +828,61 @@ function severityClass(value: string | null): string {
         </section>
 
         <section class="glass card-pad">
-          <h2 class="card-title">Agent 清单</h2>
-          <div v-if="agents.length" class="grid gap-2 sm:grid-cols-2">
-            <div
-              v-for="item in agents"
-              :key="item.name"
-              class="tile tile-card flex items-center justify-between"
-            >
-              <span class="text-[13px]">{{ item.name }}</span>
-              <span class="chip" :class="item.loaded ? 'chip-active' : 'chip-muted'">{{ item.loaded ? '已加载' : '未加载' }}</span>
+          <div class="card-head">
+            <h2 class="card-title">Agent 清单</h2>
+            <span class="text-[12px]" :style="{ color: 'var(--color-text-tertiary)' }">
+              每个 Agent 可单独配模型端点，留空即继承全局
+            </span>
+          </div>
+          <div v-if="agents.length" class="flex flex-col gap-2">
+            <div v-for="item in agents" :key="item.name" class="tile tile-card">
+              <div class="flex items-start justify-between gap-3">
+                <div class="min-w-0">
+                  <div class="flex items-center gap-2">
+                    <span class="text-[13px] font-medium">{{ item.label }}</span>
+                    <span class="chip chip-muted">{{ item.group }}</span>
+                    <span class="chip" :class="item.loaded ? 'chip-active' : 'chip-muted'">{{ item.loaded ? '已加载' : '未加载' }}</span>
+                    <span v-if="agentOverrideCount(item) > 0" class="chip chip-active">自定义端点 {{ agentOverrideCount(item) }} 项</span>
+                  </div>
+                  <p class="mt-1 text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">{{ item.description }}</p>
+                  <p class="mt-1 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">内部代号 {{ item.name }}</p>
+                </div>
+                <button class="btn btn-ghost shrink-0" type="button" @click="toggleAgentConfig(item)">
+                  {{ editingAgent === item.name ? '收起' : '配置' }}
+                </button>
+              </div>
+
+              <div v-if="editingAgent === item.name" class="mt-3 flex flex-col gap-3 border-t pt-3" :style="{ borderColor: 'var(--color-border-subtle)' }">
+                <div class="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label class="label">模型端点 base_url</label>
+                    <input v-model="agentForm.base_url" class="field" :placeholder="'继承全局'" />
+                  </div>
+                  <div>
+                    <label class="label">模型名</label>
+                    <input v-model="agentForm.model" class="field" :placeholder="runtime ? runtime.llm_model : '继承全局'" />
+                  </div>
+                  <div>
+                    <label class="label">密钥（留空继承全局）</label>
+                    <input v-model="agentForm.api_key" class="field" type="text" placeholder="继承全局" />
+                  </div>
+                  <div>
+                    <label class="label">温度（0-2）</label>
+                    <input v-model="agentForm.temperature" class="field" placeholder="继承全局" />
+                  </div>
+                  <div>
+                    <label class="label">超时秒数</label>
+                    <input v-model="agentForm.timeout" class="field" placeholder="继承全局" />
+                  </div>
+                </div>
+                <div class="flex gap-2">
+                  <button class="btn btn-primary" type="button" @click="saveAgentConfig(item.name)">保存</button>
+                  <button class="btn btn-ghost" type="button" @click="closeAgentConfig">取消</button>
+                </div>
+              </div>
             </div>
           </div>
+          <EmptyState v-else title="暂无 Agent" description="工作流未加载时列表为空" />
         </section>
 
         <section class="glass card-pad">

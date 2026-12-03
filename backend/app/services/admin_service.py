@@ -15,20 +15,38 @@ from app.repositories import knowledge as knowledge_repo
 from app.repositories import security as security_repo
 from app.schemas.admin import AdminUserOut
 
-# 后台可管理的 Agent 清单：名字取自 app/agents/ 与 app/graph/main_graph.py 的节点注册，
-# 这里只做状态展示，不加载或执行任何 agent 逻辑
-AGENT_NAMES = [
-    "supervisor",
-    "emergency_router",
-    "emergency_response",
-    "data_collector",
-    "profile_validator",
-    "risk_assessment",
-    "intervention",
-    "plan",
-    "health_tracking",
-    "report",
+# 后台可管理的 Agent 清单：名字取自 app/agents/ 与 app/graph/main_graph.py 的节点注册。
+# 除了展示加载状态，管理端还允许对单个 Agent 配「独立模型端点」（base_url / model / api_key /
+# temperature / timeout）。中文名与职责说明是给管理员看的——「supervisor」这种内部代号
+# 对非工程人员没有意义，必须显示成「总调度」并说明它干什么，否则「修改 Agent」无从下手。
+#
+# 注意：system prompt / 规则引擎不在这里开放编辑。高危识别、规则引擎、计划校验属于
+# AGENTS.md 里的大动脉，提示词一旦被在线改坏，安全边界当场失守。这里只放模型接入层参数。
+AGENT_CATALOG: list[dict[str, str]] = [
+    {"name": "supervisor", "label": "总调度", "group": "编排",
+     "description": "识别用户意图，决定这一次请求走哪条链路（评估 / 咨询 / 寒暄 / 计划 / 打卡 / 报告 / 档案维护）。"},
+    {"name": "emergency_router", "label": "急症分流", "group": "安全",
+     "description": "判断输入是否命中急症信号（胸痛、意识不清、大出血等），命中即转急症应答。"},
+    {"name": "emergency_response", "label": "急症应答", "group": "安全",
+     "description": "对急症输入给出固定的就医指引，不进入正常评估流程，也不给用药建议。"},
+    {"name": "data_collector", "label": "信息采集", "group": "评估",
+     "description": "从对话里抽取身体指标与病史，整理成结构化画像供后续评估使用；同时承担档案维护（识别「对某种食物过敏 / 不再过敏」并增删既往史过敏记录）。"},
+    {"name": "profile_validator", "label": "画像校验", "group": "评估",
+     "description": "检查采集到的画像是否够完整、单位是否合理，缺关键项时追问用户。"},
+    {"name": "risk_assessment", "label": "风险评估", "group": "评估",
+     "description": "对五个维度（心血管 / 代谢 / 睡眠 / 心理 / 生活方式）做风险等级判定与解释。"},
+    {"name": "intervention", "label": "干预建议", "group": "计划",
+     "description": "按评估结论生成分维度的干预方向，作为计划生成的输入。"},
+    {"name": "plan", "label": "计划生成", "group": "计划",
+     "description": "把干预建议拆成可执行的每日任务、周期目标与注意事项。"},
+    {"name": "health_tracking", "label": "打卡跟踪", "group": "跟踪",
+     "description": "处理打卡记录与指标趋势，统计完成情况并给出进度反馈。"},
+    {"name": "report", "label": "报告汇总", "group": "跟踪",
+     "description": "把评估、计划、打卡数据汇总成健康报告，供报告页与周期总结使用。"},
 ]
+
+AGENT_NAMES = [item["name"] for item in AGENT_CATALOG]
+_AGENT_BY_NAME = {item["name"]: item for item in AGENT_CATALOG}
 
 
 def _audit_dict(row) -> dict:
@@ -480,12 +498,49 @@ def set_runtime(*, actor: User, session: AsyncSession, payload, request_id: str)
 
 
 def agent_status(graph_service) -> list[dict]:
-    """返回 Agent 清单的加载状态。graph_service 是运行时实例，存在即视为工作流已加载。"""
+    """返回 Agent 清单：中文名、职责、分组、加载状态、以及当前的独立模型端点覆盖。
+
+    graph_service 是运行时实例，存在即视为工作流已加载。模型端点回填的是
+    runtime_config 里该 Agent 的原始覆盖（没配的字段不出现），前端据此显示「继承全局」。
+    """
     loaded = graph_service is not None
-    return [
-        {"name": name, "loaded": loaded}
-        for name in AGENT_NAMES
-    ]
+    overrides = runtime_config.agents_overview()
+    result = []
+    for item in AGENT_CATALOG:
+        result.append({
+            "name": item["name"],
+            "label": item["label"],
+            "group": item["group"],
+            "description": item["description"],
+            "loaded": loaded,
+            "model_config": overrides.get(item["name"], {}),
+        })
+    return result
+
+
+def set_agent_config(*, actor: User, session: AsyncSession, name: str, payload, request_id: str) -> dict:
+    """改单个 Agent 的独立模型端点。校验失败抛 Conflict，成功写审计（不记 key 明文）。"""
+    if name not in _AGENT_BY_NAME:
+        raise NotFound("Agent 不存在")
+    patch = {k: v for k, v in payload.model_dump().items() if v is not None}
+    try:
+        runtime_config.set_agent(name, patch)
+    except ValueError as exc:
+        raise Conflict(str(exc)) from exc
+    chat_repo.audit(
+        session,
+        actor_user_id=actor.id,
+        action="update_agent_config",
+        resource_type="agent_config",
+        resource_id=name,
+        result="success",
+        request_id=request_id,
+    )
+    return {
+        "name": name,
+        "label": _AGENT_BY_NAME[name]["label"],
+        "model_config": runtime_config.agent_override(name),
+    }
 
 
 async def workflow_stats(session: AsyncSession) -> dict:

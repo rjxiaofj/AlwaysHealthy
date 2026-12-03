@@ -63,10 +63,19 @@ def test_forbidden_medical_wording_rejected():
 
 
 def test_too_many_tasks_warns():
-    draft = build_draft(days=7, tasks_per_day=6)
+    # 每日上限放宽到 8（三餐 + 监测/运动），超过 8 项才提示负担偏高
+    draft = build_draft(days=7, tasks_per_day=9)
     result = plan_validator.validate(draft)
     assert result["ok"] is True
     assert result["warnings"]
+
+
+def test_three_meals_plus_two_not_warned():
+    # 一日三餐 + 两项监测/运动属于正常量，不该触发负担警告
+    draft = build_draft(days=7, tasks_per_day=5)
+    result = plan_validator.validate(draft)
+    assert result["ok"] is True
+    assert not result["warnings"]
 
 
 def test_empty_tasks_rejected():

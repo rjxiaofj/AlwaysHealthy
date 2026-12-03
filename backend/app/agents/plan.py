@@ -161,6 +161,7 @@ def build(
     goal: str | None = None,
     change_reason: str = "首次生成",
     max_daily_tasks: int | None = None,
+    meal_tasks: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     start = start_date or business_today()
     end = start + timedelta(days=duration_days - 1)
@@ -200,6 +201,27 @@ def build(
                 }
             )
 
+    # 逐日三餐由 meal_plan 模块生成（已在生成端做过过敏过滤），这里直接并入。
+    # 三餐和监测/运动任务分开看：每日饮食上限由 meal_plan 自身控制（固定 3 餐），
+    # 不受 max_daily_tasks 影响——用户说「每天少一点」缩的是监测/运动任务，不是一日三餐。
+    if meal_tasks:
+        for item in meal_tasks:
+            if not start <= item["scheduled_date"] <= end:
+                continue
+            tasks.append(
+                {
+                    "title": item["title"],
+                    "category": item.get("category", "meal"),
+                    "description": item.get("description"),
+                    "scheduled_date": item["scheduled_date"],
+                    "scheduled_time": item.get("scheduled_time"),
+                    "frequency": item.get("frequency", "daily"),
+                    "duration_minutes": item.get("duration_minutes"),
+                    "completion_criteria": item["completion_criteria"],
+                    "checkin_type": item.get("checkin_type", "boolean"),
+                }
+            )
+
     cautions = ["未完成的任务不等于健康变差，先记录原因", "症状加重时停止计划并就医"]
     for item in recommendations:
         for caution in item.get("cautions", []):
@@ -212,6 +234,7 @@ def build(
         "duration_days": duration_days,
         "start_date": start,
         "end_date": end,
+        "dimensions": dimensions,
         "tasks": tasks,
         "cautions": cautions,
         "basis": [

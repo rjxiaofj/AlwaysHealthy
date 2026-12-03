@@ -2,14 +2,17 @@ import { describe, expect, it } from 'vitest'
 
 import type { Plan, Task } from '@/api/types'
 import {
+  buildPlanOverview,
   buildTaskPatch,
   canCancelPlan,
   canCheckinPlan,
   canReassessPlan,
   canShiftPlan,
+  categoryLabel,
   daysUntil,
   groupTasksByDate,
   isAdjustmentPending,
+  isFutureTask,
 } from '@/views/planLogic'
 
 function task(overrides: Partial<Task> = {}): Task {
@@ -42,6 +45,10 @@ function plan(overrides: Partial<Plan> = {}): Plan {
     current_version_id: 'v1',
     assessment_id: null,
     created_at: '2026-11-05T00:00:00Z',
+    goal: '',
+    cautions: [],
+    basis: [],
+    dimensions: [],
     adjustment: null,
     pending_version: null,
     tasks: [],
@@ -165,6 +172,13 @@ describe('打卡与取消的入口', () => {
     expect(canCheckinPlan(null)).toBe(false)
   })
 
+  it('未来日期判为未到，今天与过去不算未来', () => {
+    const today = '2026-12-03'
+    expect(isFutureTask('2026-12-04', today)).toBe(true)
+    expect(isFutureTask('2026-12-03', today)).toBe(false)
+    expect(isFutureTask('2026-12-02', today)).toBe(false)
+  })
+
   it('执行中与待确认的计划能取消', () => {
     expect(canCancelPlan(plan({ status: 'active' }))).toBe(true)
     expect(canCancelPlan(plan({ status: 'pending_review' }))).toBe(true)
@@ -269,5 +283,33 @@ describe('任务改期的请求体', () => {
       scheduled_time: '21:00',
       reminder_enabled: false,
     })
+  })
+})
+
+describe('计划概览汇总', () => {
+  it('同类任务只算一种，分类计数按实际任务数累加', () => {
+    const overview = buildPlanOverview([
+      task({ id: 'a', title: '测量并记录血压', category: 'monitoring', scheduled_date: '2026-11-05' }),
+      task({ id: 'b', title: '测量并记录血压', category: 'monitoring', scheduled_date: '2026-11-06' }),
+      task({ id: 'c', title: '快走二十分钟', category: 'exercise', scheduled_date: '2026-11-05' }),
+    ])
+    // 两种不同标题
+    expect(overview.taskKinds.map((k) => k.title)).toEqual(['测量并记录血压', '快走二十分钟'])
+    const byCat = Object.fromEntries(overview.byCategory.map((b) => [b.category, b.count]))
+    expect(byCat.monitoring).toBe(2)
+    expect(byCat.exercise).toBe(1)
+  })
+
+  it('空任务返回空的种类与分类', () => {
+    const overview = buildPlanOverview([])
+    expect(overview.taskKinds).toEqual([])
+    expect(overview.byCategory).toEqual([])
+  })
+
+  it('categoryLabel 把分类翻成中文，未知分类原样返回', () => {
+    expect(categoryLabel('diet')).toBe('饮食')
+    expect(categoryLabel('sleep')).toBe('睡眠')
+    expect(categoryLabel('unknown-x')).toBe('unknown-x')
+    expect(categoryLabel(null)).toBe('任务')
   })
 })

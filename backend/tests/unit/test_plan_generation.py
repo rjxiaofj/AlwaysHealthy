@@ -52,7 +52,10 @@ def test_plan_node_consumes_feedback():
 
     assert update["human_feedback"] == ""
     assert update["plan_draft"]["change_reason"] == "任务太多，每天两项"
+    # 「每天两项」收紧的是监测/运动这类可调任务；一日三餐（category=meal）是固定项，不受此限
     per_day: dict[object, int] = {}
     for task in update["plan_draft"]["tasks"]:
+        if task.get("category") == "meal":
+            continue
         per_day[task["scheduled_date"]] = per_day.get(task["scheduled_date"], 0) + 1
     assert max(per_day.values()) <= 2

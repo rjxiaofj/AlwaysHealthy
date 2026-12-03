@@ -38,7 +38,8 @@ services:
       retries: 12
     logging: *default-logging
 
-  # 只有切换到 EMBEDDING_BACKEND=bge 时才需要，默认演示走本地关键词检索
+  # 检索默认走 BGE-M3 + Chroma（后端内嵌 PersistentClient，不依赖这个 chroma 服务）；
+  # 这个服务只在需要独立 chroma http 端点时按 profile=vector 起，平时不用。
   chroma:
     image: chromadb/chroma:0.5.23
     profiles: ["vector"]
@@ -73,7 +74,7 @@ services:
       VISION_BASE_URL: ${VISION_BASE_URL:-}
       VISION_API_KEY: ${VISION_API_KEY:-}
       VISION_MODEL: ${VISION_MODEL:-qwen-vl-max}
-      EMBEDDING_BACKEND: ${EMBEDDING_BACKEND:-keyword}
+      EMBEDDING_BACKEND: ${EMBEDDING_BACKEND:-bge}
       KNOWLEDGE_DIR: /srv/knowledge
       STORAGE_DIR: /srv/storage
       # 前端两块入口：8085 用户端、8086 管理员端，都要放行

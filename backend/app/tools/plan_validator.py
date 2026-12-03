@@ -2,7 +2,9 @@ from datetime import date
 from typing import Any
 
 FORBIDDEN = ("确诊", "处方", "剂量", "毫克", "mg", "停药", "换药", "加量")
-MAX_TASKS_PER_DAY = 5
+# 每日三餐是固定项（早/中/晚），加上监测与运动任务，单日会到 6 项左右；
+# 这里只作负担提醒，把阈值放到 8，避免每天三餐一出就满屏警告
+MAX_TASKS_PER_DAY = 8
 MIN_DURATION = 7
 MAX_DURATION = 30
 

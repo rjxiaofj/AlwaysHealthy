@@ -7,6 +7,7 @@ import type {
   AdminOverview,
   AdminUser,
   AgentStatus,
+  AgentModelConfig,
   Assessment,
   AuditLog,
   AssessmentSummary,
@@ -108,6 +109,11 @@ export const adminApi = {
   setRuntime: (payload: Partial<RuntimeConfig>) =>
     api<RuntimeConfig>('/admin/runtime', { method: 'PATCH', body: payload }),
   agents: () => api<AgentStatus[]>('/admin/agents'),
+  setAgentConfig: (name: string, payload: AgentModelConfig) =>
+    api<{ name: string; label: string; model_config: AgentModelConfig }>(
+      `/admin/agents/${encodeURIComponent(name)}`,
+      { method: 'PATCH', body: payload },
+    ),
   workflowStats: () => api<Record<string, number>>('/admin/workflow-stats'),
   knowledge: () => api<{ chunks: number; sources: number; synced_at: string | null }>('/admin/knowledge'),
   knowledgeSources: (filters?: { keyword?: string; effective_status?: string }) =>
@@ -177,6 +183,8 @@ export const chatApi = {
   list: () => api<Conversation[]>('/conversations'),
   detail: (id: string) => api<ConversationDetail>(`/conversations/${id}`),
   messages: (id: string) => api<ChatMessage[]>(`/conversations/${id}/messages`),
+  remove: (id: string) => api<{ deleted: string }>(`/conversations/${id}`, { method: 'DELETE' }),
+  clear: () => api<{ deleted: number }>('/conversations', { method: 'DELETE' }),
 }
 
 export const assessmentApi = {

@@ -636,9 +636,52 @@ async def test_agent_list_returns_names(client, monkeypatch) -> None:
     tokens, _ = await _admin(client, monkeypatch)
     response = await client.get("/api/v1/admin/agents", headers=_headers(tokens))
     assert response.status_code == 200
-    names = [item["name"] for item in response.json()["data"]]
+    data = response.json()["data"]
+    names = [item["name"] for item in data]
     assert "supervisor" in names
     assert "risk_assessment" in names
+    # 中文名与职责必须下发，否则管理员看不懂「supervisor」是什么
+    first = data[0]
+    assert first["label"] and first["group"] and first["description"]
+    assert isinstance(first["model_config"], dict)
+
+
+async def test_update_agent_config(client, monkeypatch) -> None:
+    from app.core import runtime_config
+
+    tokens, _ = await _admin(client, monkeypatch)
+    response = await client.patch(
+        "/api/v1/admin/agents/plan",
+        headers=_headers(tokens),
+        json={"model": "doubao-x", "temperature": "0.4", "base_url": "https://ark.cn-beijing.volces.com/api/v3"},
+    )
+    assert response.status_code == 200
+    body = response.json()["data"]
+    assert body["name"] == "plan"
+    assert body["model_config"]["model"] == "doubao-x"
+    assert runtime_config.agent_override("plan")["model"] == "doubao-x"
+
+    # 传空补丁恢复全局
+    cleared = await client.patch("/api/v1/admin/agents/plan", headers=_headers(tokens), json={})
+    assert cleared.status_code == 200
+    assert cleared.json()["data"]["model_config"] == {}
+    runtime_config.set_agent("plan", {})
+
+
+async def test_update_agent_config_rejects_bad_temperature(client, monkeypatch) -> None:
+    tokens, _ = await _admin(client, monkeypatch)
+    response = await client.patch(
+        "/api/v1/admin/agents/plan", headers=_headers(tokens), json={"temperature": "9"}
+    )
+    assert response.status_code == 409
+
+
+async def test_update_agent_config_unknown_agent(client, monkeypatch) -> None:
+    tokens, _ = await _admin(client, monkeypatch)
+    response = await client.patch(
+        "/api/v1/admin/agents/nope", headers=_headers(tokens), json={"model": "x"}
+    )
+    assert response.status_code == 404
 
 
 async def test_workflow_stats_returns_counts(client, monkeypatch) -> None:

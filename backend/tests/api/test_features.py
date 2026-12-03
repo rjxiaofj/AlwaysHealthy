@@ -91,6 +91,11 @@ async def test_nh_04_plan_generate_approve_checkin_adjust(client, auth):
     detail = await approve_plan(client, auth, plan_confirm)
     assert detail["status"] == "active"
     assert 7 <= detail["duration_days"] <= 30
+    # 计划页总览卡要用的字段：目标、注意事项、依据、覆盖维度都要在顶层，不必翻 versions
+    assert isinstance(detail.get("goal"), str)
+    assert isinstance(detail.get("cautions"), list)
+    assert isinstance(detail.get("basis"), list)
+    assert isinstance(detail.get("dimensions"), list)
 
     task_id = today_task_id(detail)
     checkin = await client.post(

@@ -70,6 +70,11 @@ class PlanOut(BaseModel):
     current_version_id: UUID | None
     assessment_id: UUID | None
     created_at: datetime
+    # 当前生效版本的内容概览：计划页总览卡直接用，不必翻 versions[].content
+    goal: str = ""
+    cautions: list[str] = []
+    basis: list[dict[str, Any]] = []
+    dimensions: list[str] = []
     adjustment: AdjustmentOut | None = None
     pending_version: PendingVersionOut | None = None
     tasks: list[TaskOut] = []

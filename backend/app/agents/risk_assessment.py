@@ -79,7 +79,7 @@ async def chat(text: str, llm: LLMClient | None = None) -> str:
     """
     if llm is None or not llm.ready:
         return CHAT_FALLBACK
-    answer = await llm.try_complete(CHAT_PROMPT, f"用户说：{text[:200]}", temperature=0.6)
+    answer = await llm.try_complete(CHAT_PROMPT, f"用户说：{text[:200]}", temperature=0.6, agent="risk_assessment")
     return answer or CHAT_FALLBACK
 
 
@@ -257,6 +257,7 @@ async def consult(question: str, retriever, llm: LLMClient | None = None) -> dic
                 "如果是可以随口解释的常识或寒暄，简短回答；如果涉及具体症状或个人指标，"
                 "说明需要更多信息并建议就医。",
                 temperature=0.4,
+                agent="risk_assessment",
             )
         return {
             "answer": general
@@ -276,7 +277,7 @@ async def consult(question: str, retriever, llm: LLMClient | None = None) -> dic
         user_prompt = f"{warning}\n\n{user_prompt}"
     answer = None
     if llm is not None:
-        answer = await llm.try_complete(CONSULT_PROMPT, user_prompt, temperature=0.3)
+        answer = await llm.try_complete(CONSULT_PROMPT, user_prompt, temperature=0.3, agent="risk_assessment")
     # 模型回答过闸：出现剂量、越界诊断或急症缺急救指引时，改用片段的原样摘要。
     # 摘要里可能也带数字，所以回落到摘要前再跑一次同样的检查，仍不通过就用纯提示
     if answer:
@@ -347,7 +348,7 @@ async def assess(
                 f"缺失数据：{'、'.join(data.get('missing_data', [])) or '无'}\n"
                 f"检索片段：{context}"
             )
-            refined = await llm.try_complete(SYSTEM_PROMPT, prompt, temperature=0.2)
+            refined = await llm.try_complete(SYSTEM_PROMPT, prompt, temperature=0.2, agent="risk_assessment")
             if refined:
                 explanation = refined.strip()
         data["explanation"] = explanation

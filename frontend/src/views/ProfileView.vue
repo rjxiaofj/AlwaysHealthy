@@ -613,7 +613,7 @@ onMounted(async () => {
           <ul class="mt-3 flex flex-col gap-1">
             <li v-for="item in profile?.medical_histories || []" :key="item.id" class="flex items-center justify-between gap-2 text-[12px]">
               <span>
-                {{ item.history_type === 'family' ? '家族' : '本人' }} ·
+                {{ item.history_type === 'family' ? '家族' : item.history_type === 'allergy' ? '过敏' : '本人' }} ·
                 {{ conditions.find((c) => c.code === item.condition_code)?.label || item.condition_code }}
                 <span v-if="item.description" :style="{ color: 'var(--color-text-tertiary)' }"> · {{ item.description }}</span>
               </span>

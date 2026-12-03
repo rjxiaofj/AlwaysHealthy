@@ -18,6 +18,10 @@ os.environ["JWT_SECRET"] = "test-secret-key-that-is-long-enough-for-hs256"
 # DeepSeek：一轮从三十秒变成九分钟、每次烧掉几毛额度，断言还随模型输出飘。CI 上 .env
 # 不入库所以密钥本来就是空的，这里显式清掉，两边跑的是同一条「模型不可用」的确定路径
 os.environ["LLM_API_KEY"] = ""
+# 多模态通道同理：图片识别会打外部豆包接口，测试必须走「未配置」的确定路径，
+# 否则每次文档解析用例都真的发一张图去云端，既慢又烧额度、断言还随识别结果飘
+os.environ["VISION_API_KEY"] = ""
+os.environ["VISION_BASE_URL"] = ""
 os.environ["ADMIN_REGISTRATION_CODE"] = ""
 os.environ["CORS_ORIGINS"] = "http://localhost:5174,http://127.0.0.1:5174"
 

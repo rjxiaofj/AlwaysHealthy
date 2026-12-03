@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 
 import { chatApi } from '@/api'
-import { streamMessage, streamResume } from '@/api/stream'
+import { streamMessage, streamMessageWithImages, streamResume } from '@/api/stream'
 import type { ChatMessage, ConfirmationPayload, Conversation, PendingRun } from '@/api/types'
 import AppIcon from '@/components/AppIcon.vue'
 import AppLogo from '@/components/AppLogo.vue'
@@ -26,9 +26,14 @@ const feedbackOpen = ref(false)
 const scroller = ref<HTMLDivElement | null>(null)
 const conversationDrawer = ref(false)
 const conversationsCollapsed = ref(false)
+// 待发送的图片。选中的是本地 File，预览用 createObjectURL，提交后要 revoke 防内存泄漏
+const imageFiles = ref<File[]>([])
+const imagePreviews = ref<string[]>([])
+const imageInput = ref<HTMLInputElement | null>(null)
 
 const activeTitle = computed(() => conversations.value.find((item) => item.id === activeId.value)?.title || '新的健康对话')
-const canSend = computed(() => input.value.trim().length > 0 && !sending.value)
+// 有文字或有图片就能发；只有图片、没文字也允许
+const canSend = computed(() => (input.value.trim().length > 0 || imageFiles.value.length > 0) && !sending.value)
 
 // 一次只有一个流在跑。切页、重发都要把上一个掐掉，否则晚到的 token 会拼进新消息里
 let controller: AbortController | null = null
@@ -92,7 +97,53 @@ async function newConversation() {
   messages.value = []
   confirmation.value = null
   conversationDrawer.value = false
+  // 新建对话要把输入区的残留状态清干净：待发图片、输入草稿、进度与流式残留。
+  // 之前不清，上一轮选好的图会跟着飘到新对话的发送窗口里。
+  clearImages()
+  input.value = ''
+  progress.value = ''
+  streamingText.value = ''
   await loadConversations()
+}
+
+async function deleteConversation(id: string) {
+  if (!window.confirm('删除这个对话？对话内容不可恢复。')) return
+  try {
+    await chatApi.remove(id)
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : '删除失败')
+    return
+  }
+  toast.success('已删除对话')
+  // 删的是当前打开的这条：清空右侧，避免继续停在一条已经不存在的会话上
+  if (id === activeId.value) {
+    activeId.value = ''
+    messages.value = []
+    confirmation.value = null
+    clearImages()
+    input.value = ''
+  }
+  await loadConversations()
+  if (!activeId.value && conversations.value.length) await openConversation(conversations.value[0].id)
+  else if (!conversations.value.length) await newConversation()
+}
+
+async function clearAllConversations() {
+  if (!window.confirm('清空全部对话？所有历史记录都会删除，不可恢复。')) return
+  try {
+    await chatApi.clear()
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : '清空失败')
+    return
+  }
+  toast.success('已清空全部对话')
+  activeId.value = ''
+  messages.value = []
+  confirmation.value = null
+  clearImages()
+  input.value = ''
+  await loadConversations()
+  await newConversation()
 }
 
 function handleEvent(event: string, data: Record<string, unknown>) {
@@ -129,10 +180,48 @@ async function refreshMessages() {
   await scrollToBottom()
 }
 
+function pickImages() {
+  imageInput.value?.click()
+}
+
+function onImagesPicked(event: Event) {
+  const target = event.target as HTMLInputElement
+  const picked = Array.from(target.files || [])
+  for (const file of picked) {
+    if (!file.type.startsWith('image/')) {
+      toast.error('只能选图片文件')
+      continue
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      toast.error(`${file.name} 超过 8MB 限制`)
+      continue
+    }
+    imageFiles.value.push(file)
+    imagePreviews.value.push(URL.createObjectURL(file))
+  }
+  // 清空 input，否则同一张图再选一次不触发 change
+  target.value = ''
+}
+
+function removeImage(index: number) {
+  const url = imagePreviews.value[index]
+  if (url) URL.revokeObjectURL(url)
+  imageFiles.value.splice(index, 1)
+  imagePreviews.value.splice(index, 1)
+}
+
+function clearImages() {
+  for (const url of imagePreviews.value) URL.revokeObjectURL(url)
+  imageFiles.value = []
+  imagePreviews.value = []
+}
+
 async function send() {
   if (!canSend.value) return
   if (!activeId.value) await newConversation()
   const content = input.value.trim()
+  const files = imageFiles.value.slice()
+  const previews = imagePreviews.value.slice()
   input.value = ''
   sending.value = true
   // 待确认时又发了新消息：旧卡片作废。后端会把那条 waiting_user run 标成 cancelled，
@@ -145,15 +234,22 @@ async function send() {
   messages.value.push({
     id: `local-${Date.now()}`,
     role: 'user',
-    content,
+    content: content || `（已发送 ${files.length} 张图片）`,
     message_type: 'text',
-    meta: {},
+    meta: files.length ? { images: previews } : {},
     created_at: new Date().toISOString(),
   })
+  // 预览图已交给消息气泡显示，清掉输入区的图片与 objectURL 之外的引用
+  imageFiles.value = []
+  imagePreviews.value = []
   await scrollToBottom()
 
   try {
-    await streamMessage(activeId.value, content, handleEvent, startStream())
+    if (files.length) {
+      await streamMessageWithImages(activeId.value, content, files, handleEvent, startStream())
+    } else {
+      await streamMessage(activeId.value, content, handleEvent, startStream())
+    }
   } catch (error) {
     // 主动取消（离开页面、又发了一条）不弹提示，那是用户自己的动作
     if (!isAbortError(error)) {
@@ -216,6 +312,12 @@ function sourcesOf(item: ChatMessage): string[] {
   return sources.map((source) => String((source as Record<string, unknown>).title || '')).filter(Boolean)
 }
 
+function imagesOf(item: ChatMessage): string[] {
+  const images = item.meta?.images
+  if (!Array.isArray(images)) return []
+  return images.map((src) => String(src || '')).filter(Boolean)
+}
+
 function summaryLines(): string[] {
   const summary = confirmation.value?.summary || {}
   if (confirmation.value?.approval_type === 'profile') {
@@ -263,30 +365,56 @@ onBeforeUnmount(() => {
       <div class="flex h-full min-w-0 flex-col">
         <div class="mb-3 flex items-center justify-between gap-2">
           <span class="truncate text-[12px] font-medium" :style="{ color: 'var(--color-text-secondary)' }">会话列表</span>
-          <button
-            class="rail-toggle btn btn-ghost !px-1.5"
-            type="button"
-            title="收起会话列表"
-            aria-label="收起会话列表"
-            @click="conversationsCollapsed = true"
-          >
-            <AppIcon name="chevron-left" :size="16" />
-          </button>
+          <div class="flex items-center gap-1">
+            <button
+              v-if="conversations.length"
+              class="btn btn-ghost !px-1.5 text-[11px]"
+              type="button"
+              title="清空全部对话"
+              aria-label="清空全部对话"
+              @click="clearAllConversations"
+            >
+              <AppIcon name="trash" :size="15" />
+            </button>
+            <button
+              class="rail-toggle btn btn-ghost !px-1.5"
+              type="button"
+              title="收起会话列表"
+              aria-label="收起会话列表"
+              @click="conversationsCollapsed = true"
+            >
+              <AppIcon name="chevron-left" :size="16" />
+            </button>
+          </div>
         </div>
         <button class="btn btn-primary mb-3 w-full" @click="newConversation">新建对话</button>
         <div class="conversation-list scroll-thin flex-1 overflow-y-auto">
-          <button
+          <div
             v-for="item in conversations"
             :key="item.id"
-            class="conversation-item mb-1 w-full rounded-[14px] px-3 py-2 text-left text-[12px]"
+            class="conversation-item group mb-1 flex w-full items-center gap-1 rounded-[14px] px-3 py-2 text-[12px]"
             :class="{ 'is-selected': item.id === activeId }"
+            role="button"
+            tabindex="0"
             @click="openConversation(item.id)"
+            @keydown.enter="openConversation(item.id)"
           >
-            <p class="truncate font-medium">{{ item.title }}</p>
-            <p class="truncate text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-              {{ item.last_message || '暂无消息' }}
-            </p>
-          </button>
+            <div class="min-w-0 flex-1 text-left">
+              <p class="truncate font-medium">{{ item.title }}</p>
+              <p class="truncate text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+                {{ item.last_message || '暂无消息' }}
+              </p>
+            </div>
+            <button
+              class="conversation-del btn btn-ghost shrink-0 !px-1.5"
+              type="button"
+              title="删除对话"
+              :aria-label="`删除对话 ${item.title}`"
+              @click.stop="deleteConversation(item.id)"
+            >
+              <AppIcon name="trash" :size="14" />
+            </button>
+          </div>
         </div>
       </div>
     </aside>
@@ -344,6 +472,15 @@ onBeforeUnmount(() => {
             "
           >
             {{ item.content }}
+            <div v-if="imagesOf(item).length" class="mt-2 flex flex-wrap gap-2">
+              <img
+                v-for="(src, i) in imagesOf(item)"
+                :key="i"
+                :src="src"
+                alt="用户上传的图片"
+                class="h-24 w-24 rounded-[10px] object-cover"
+              />
+            </div>
             <div v-if="sourcesOf(item).length" class="mt-2 border-t pt-2 text-[11px]" :style="{ borderColor: 'var(--color-border)', color: 'var(--color-text-tertiary)' }">
               依据：{{ sourcesOf(item).join('、') }}
             </div>
@@ -394,16 +531,48 @@ onBeforeUnmount(() => {
       </div>
 
       <footer class="border-t px-4 py-3" :style="{ borderColor: 'var(--color-border)' }">
+        <div v-if="imagePreviews.length" class="mb-2 flex flex-wrap gap-2">
+          <div v-for="(src, i) in imagePreviews" :key="src" class="relative">
+            <img :src="src" alt="待发送图片" class="h-16 w-16 rounded-[10px] object-cover" />
+            <button
+              class="absolute -right-1 -top-1 flex h-5 w-5 items-center justify-center rounded-full text-[11px]"
+              type="button"
+              aria-label="移除图片"
+              :style="{ background: 'var(--color-danger)', color: '#fff' }"
+              @click="removeImage(i)"
+            >
+              ×
+            </button>
+          </div>
+        </div>
         <div class="flex items-end gap-2">
+          <input
+            ref="imageInput"
+            type="file"
+            accept="image/jpeg,image/png,image/webp"
+            multiple
+            class="hidden"
+            @change="onImagesPicked"
+          />
+          <button
+            class="btn btn-ghost shrink-0 !px-2"
+            type="button"
+            :disabled="sending"
+            aria-label="添加图片"
+            title="添加图片"
+            @click="pickImages"
+          >
+            <AppIcon name="image" :size="18" />
+          </button>
           <textarea
             v-model="input"
             rows="1"
             class="field max-h-[120px] resize-none"
-            placeholder="输入健康描述或问题，Enter 发送，Shift + Enter 换行"
+            placeholder="输入健康描述或问题，可附带图片；Enter 发送，Shift + Enter 换行"
             :disabled="sending"
             @keydown="onKeydown"
           />
-          <button class="btn btn-primary" :disabled="!canSend" @click="send">
+          <button class="btn btn-primary" data-testid="send-button" :disabled="!canSend" @click="send">
             {{ sending ? '处理中' : '发送' }}
           </button>
         </div>
@@ -416,24 +585,48 @@ onBeforeUnmount(() => {
         <div class="glass-strong card-pad-sm absolute bottom-3 left-3 top-3 flex w-[250px] flex-col">
           <div class="mb-3 flex items-center justify-between">
             <span class="text-[13px] font-semibold">会话列表</span>
-            <button class="btn btn-ghost !px-2" aria-label="关闭会话列表" @click="conversationDrawer = false">
-              <AppIcon name="close" />
-            </button>
+            <div class="flex items-center gap-1">
+              <button
+                v-if="conversations.length"
+                class="btn btn-ghost !px-2 text-[11px]"
+                aria-label="清空全部对话"
+                @click="clearAllConversations"
+              >
+                <AppIcon name="trash" :size="15" />
+              </button>
+              <button class="btn btn-ghost !px-2" aria-label="关闭会话列表" @click="conversationDrawer = false">
+                <AppIcon name="close" />
+              </button>
+            </div>
           </div>
           <button class="btn btn-primary mb-3 w-full" @click="newConversation">新建对话</button>
           <div class="scroll-thin flex-1 overflow-y-auto">
-            <button
+            <div
               v-for="item in conversations"
               :key="item.id"
-              class="conversation-item mb-1 w-full rounded-[14px] px-3 py-2 text-left text-[12px]"
+              class="conversation-item mb-1 flex w-full items-center gap-1 rounded-[14px] px-3 py-2 text-[12px]"
               :class="{ 'is-selected': item.id === activeId }"
+              role="button"
+              tabindex="0"
               @click="openConversation(item.id)"
+              @keydown.enter="openConversation(item.id)"
             >
-              <p class="truncate font-medium">{{ item.title }}</p>
-              <p class="truncate text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-                {{ item.last_message || '暂无消息' }}
-              </p>
-            </button>
+              <div class="min-w-0 flex-1 text-left">
+                <p class="truncate font-medium">{{ item.title }}</p>
+                <p class="truncate text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+                  {{ item.last_message || '暂无消息' }}
+                </p>
+              </div>
+              <button
+                class="conversation-del btn btn-ghost shrink-0 !px-1.5"
+                type="button"
+                title="删除对话"
+                :aria-label="`删除对话 ${item.title}`"
+                @click.stop="deleteConversation(item.id)"
+              >
+                <AppIcon name="trash" :size="14" />
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -487,6 +680,17 @@ onBeforeUnmount(() => {
 .conversation-list .conversation-item.is-selected {
   background: var(--color-surface-active);
   border-color: var(--color-border);
+}
+
+/* 删除按钮平时藏起来，悬停或键盘聚焦时才露出，避免列表看着全是垃圾桶 */
+.conversation-del {
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.conversation-item:hover .conversation-del,
+.conversation-item:focus-within .conversation-del {
+  opacity: 1;
 }
 
 .typing-dots {

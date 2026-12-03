@@ -1,17 +1,17 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import current_user, db_session
-from app.core.exceptions import NotFound
+from app.core.exceptions import FileRejected, NotFound
 from app.core.response import ok
 from app.core.sse import SSEEventMapper
 from app.db.models import User
 from app.repositories import chat as chat_repo
 from app.schemas.chat import ConversationIn, MessageIn, ResumeIn
-from app.services import conversation_service
+from app.services import conversation_service, file_service
 
 router = APIRouter(tags=["conversation"])
 
@@ -40,6 +40,30 @@ async def list_conversations(
     session: AsyncSession = Depends(db_session),
 ):
     return ok(request, await conversation_service.list_conversations(session, user.id))
+
+
+@router.delete("/conversations/{conversation_id}")
+async def delete_conversation(
+    conversation_id: UUID,
+    request: Request,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(db_session),
+):
+    thread_id = await conversation_service.delete_conversation(session, user.id, conversation_id)
+    await request.app.state.graph_service.drop_thread(thread_id)
+    return ok(request, {"deleted": str(conversation_id)})
+
+
+@router.delete("/conversations")
+async def clear_conversations(
+    request: Request,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(db_session),
+):
+    thread_ids = await conversation_service.clear_conversations(session, user.id)
+    for thread_id in thread_ids:
+        await request.app.state.graph_service.drop_thread(thread_id)
+    return ok(request, {"deleted": len(thread_ids)})
 
 
 @router.get("/conversations/{conversation_id}")
@@ -104,6 +128,35 @@ async def stream_message(
     async def event_stream():
         yield SSEEventMapper.heartbeat()
         async for event, data in graph_service.start_run(user.id, conversation_id, payload.content):
+            yield SSEEventMapper.format(event, data)
+
+    return StreamingResponse(event_stream(), media_type="text/event-stream", headers=SSE_HEADERS)
+
+
+@router.post("/conversations/{conversation_id}/messages/stream-with-images")
+async def stream_message_with_images(
+    conversation_id: UUID,
+    request: Request,
+    content: str = Form(default=""),
+    images: list[UploadFile] = File(default=[]),
+    user: User = Depends(current_user),
+):
+    """带图片的消息走这条多部分接口：图片先落临时目录，识别成文字后并进正文。
+
+    纯文本仍可走上面的 JSON 端点，两条分开是为了不破坏已有的 JSON 请求契约。
+    """
+    graph_service = request.app.state.graph_service
+    text = content.strip()
+    if not text and not images:
+        raise FileRejected("消息正文和图片不能都为空")
+
+    saved: list[tuple[str, str]] = []
+    for upload in images:
+        saved.append(await file_service.save_chat_image(upload))
+
+    async def event_stream():
+        yield SSEEventMapper.heartbeat()
+        async for event, data in graph_service.start_run(user.id, conversation_id, text, saved):
             yield SSEEventMapper.format(event, data)
 
     return StreamingResponse(event_stream(), media_type="text/event-stream", headers=SSE_HEADERS)

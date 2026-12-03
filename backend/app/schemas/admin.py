@@ -33,6 +33,20 @@ class RuntimePatchIn(BaseModel):
     embedding_backend: Literal["keyword", "bge"] | None = None
 
 
+class AgentConfigPatchIn(BaseModel):
+    """单个 Agent 的独立模型端点覆盖。
+
+    提交的是该 Agent 的完整端点配置：填了的字段覆盖全局，留空（或不传）的字段一律回退全局。
+    temperature / timeout 用字符串收，交给 runtime_config 做数值校验，错误统一转 409。
+    """
+
+    base_url: str | None = None
+    model: str | None = None
+    api_key: str | None = None
+    temperature: str | None = None
+    timeout: str | None = None
+
+
 class KnowledgeSourceIn(BaseModel):
     """后台新建资料。source_id 同时是文件名与台账主键，建完不允许改。"""
 

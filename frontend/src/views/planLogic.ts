@@ -32,6 +32,60 @@ export function groupTasksByDate(tasks: Task[]): TaskGroup[] {
     .map(([date, rows]) => ({ date, tasks: rows }))
 }
 
+/** 任务分类的中文名与图标色，计划卡上给每个任务一个可识别的分类标签。 */
+export const CATEGORY_LABELS: Record<string, string> = {
+  monitoring: '监测',
+  diet: '饮食',
+  meal: '三餐',
+  sleep: '睡眠',
+  mental: '心理',
+  exercise: '运动',
+  lifestyle: '生活方式',
+}
+
+export function categoryLabel(category: string | null): string {
+  if (!category) return '任务'
+  return CATEGORY_LABELS[category] || category
+}
+
+export interface PlanOverview {
+  /** 计划覆盖的维度（去重、保序） */
+  dimensions: string[]
+  /** 任务去重后的「事项清单」（同一标题只算一次），让人一眼知道这份计划要做什么 */
+  taskKinds: { title: string; category: string; frequency: string | null; description: string | null }[]
+  /** 按分类计数，用来说明计划的构成 */
+  byCategory: { category: string; label: string; count: number }[]
+}
+
+/**
+ * 从任务列表汇总出「这份计划大概长什么样」：覆盖哪些维度、有几种任务、各分类各几项。
+ * 只做统计展示，不改任何任务内容；同类任务（同一标题）只算一种，避免 14 天重复任务把清单撑爆。
+ */
+export function buildPlanOverview(tasks: Task[]): PlanOverview {
+  const kinds = new Map<string, PlanOverview['taskKinds'][number]>()
+  const categoryCount = new Map<string, number>()
+  for (const task of tasks) {
+    if (!kinds.has(task.title)) {
+      kinds.set(task.title, {
+        title: task.title,
+        category: task.category,
+        frequency: task.frequency,
+        description: task.description,
+      })
+    }
+    categoryCount.set(task.category, (categoryCount.get(task.category) || 0) + 1)
+  }
+  return {
+    dimensions: [],
+    taskKinds: Array.from(kinds.values()),
+    byCategory: Array.from(categoryCount.entries()).map(([category, count]) => ({
+      category,
+      label: categoryLabel(category),
+      count,
+    })),
+  }
+}
+
 // 两端都按本地零点取时间戳，跨月跨年靠 Math.round 吸收夏令时造成的整点偏移
 export function daysUntil(endDate: string, today: string): number {
   const end = new Date(`${endDate}T00:00:00`).getTime()
@@ -57,6 +111,12 @@ export function canReassessPlan(plan: Plan | null, daysLeft: number): boolean {
 // 打卡只允许 active 计划的当前版本任务
 export function canCheckinPlan(plan: Plan | null): boolean {
   return plan?.status === 'active'
+}
+
+// 任务日期还没到（严格晚于今天）时不能打卡，也不该显示可点按钮。
+// 拿今天和任务日期都按本地零点比，避开时区导致的「同一天却判成未来」。
+export function isFutureTask(scheduledDate: string, today: string): boolean {
+  return scheduledDate > today
 }
 
 export function canCancelPlan(plan: Plan | null): boolean {

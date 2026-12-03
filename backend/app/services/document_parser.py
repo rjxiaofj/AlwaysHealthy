@@ -315,7 +315,7 @@ async def structure_text(text: str) -> tuple[list[ExtractedField], list[Extracte
     if not llm.ready:
         return [], []
     snippet = text[:8000]
-    payload = await llm.try_complete(STRUCTURE_SYSTEM, STRUCTURE_INSTRUCTION + snippet, temperature=0)
+    payload = await llm.try_complete(STRUCTURE_SYSTEM, STRUCTURE_INSTRUCTION + snippet, temperature=0, agent="data_collector")
     if not payload:
         return [], []
     data = _parse_model_json(payload)

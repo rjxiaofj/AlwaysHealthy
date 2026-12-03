@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.timeutil import business_today
-from app.agents import plan as plan_agent
+from app.agents import meal_plan, plan as plan_agent
 from app.api.deps import current_user, db_session
 from app.core.exceptions import Conflict, IllegalPlan
 from app.core.response import ok
@@ -18,7 +18,7 @@ from app.schemas.plan import (
     PlanShiftIn,
     TaskPatchIn,
 )
-from app.services import assessment_service, plan_service, tracking_service
+from app.services import assessment_service, plan_service, profile_service, tracking_service
 from app.tools import plan_validator
 
 router = APIRouter(tags=["plan"])
@@ -37,11 +37,21 @@ async def generate_plan(
     if not 7 <= payload.duration_days <= 30:
         raise IllegalPlan("计划周期必须在 7 到 30 天之间")
 
+    start = payload.start_date or business_today()
+    allergies = await profile_service.allergy_names(session, user.id)
+    meals = await meal_plan.generate_meals(
+        payload.duration_days,
+        start,
+        allergies=allergies,
+        dimensions=[item["dimension"] for item in latest["recommendations"] if item.get("dimension")],
+        llm=request.app.state.llm,
+    )
     draft = plan_agent.build(
         latest["recommendations"],
         payload.duration_days,
-        start_date=payload.start_date or business_today(),
+        start_date=start,
         goal=payload.goal,
+        meal_tasks=meals,
     )
     validation = plan_validator.validate(draft)
     if not validation["ok"]:

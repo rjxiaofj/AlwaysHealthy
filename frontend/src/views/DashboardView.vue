@@ -4,6 +4,7 @@ import { computed, onMounted, ref } from 'vue'
 import { assessmentApi, planApi, trackingApi } from '@/api'
 import type { Assessment, Plan, Task, Trend } from '@/api/types'
 import EmptyState from '@/components/EmptyState.vue'
+import RadarChart from '@/components/RadarChart.vue'
 import RiskBadge from '@/components/RiskBadge.vue'
 // 手写 SVG 之后这个组件只有几 kB，跟路由一起打进首屏比多一次请求划算，
 // 不再需要 defineAsyncComponent 与占位高度
@@ -30,6 +31,15 @@ const dimensionNames: Record<string, string> = {
 }
 
 const emptyDimensions = computed(() => !assessment.value || assessment.value.dimensions.length === 0)
+// 雷达图数据：维度中文名 + 等级 + 首条风险因素/解释，作为悬浮提示
+const radarDimensions = computed(() =>
+  (assessment.value?.dimensions ?? []).map((item) => ({
+    key: item.dimension,
+    label: dimensionNames[item.dimension] || item.dimension,
+    level: item.level,
+    detail: item.risk_factors[0]?.message || item.explanation || '',
+  })),
+)
 const selectedTrend = computed(() => trends.value.find((item) => item.metric_code === activeMetric.value) || trends.value[0])
 const unreadThree = computed(() => reminderStore.items.filter((item) => !item.read_at).slice(0, 3))
 const today = useToday()
@@ -94,22 +104,22 @@ onMounted(load)
           <RouterLink to="/assessment" class="text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">查看依据</RouterLink>
         </div>
         <EmptyState v-if="emptyDimensions" title="还没有评估结果" description="通过智能助手描述基本情况后生成五维评估" action="去评估" @action="$router.push('/chat')" />
-        <div v-else class="grid gap-3 sm:grid-cols-2">
-          <div
-            v-for="item in assessment?.dimensions"
-            :key="item.dimension"
-            class="tile"
-          >
-            <div class="flex items-center justify-between">
-              <span class="text-[13px] font-medium">{{ dimensionNames[item.dimension] || item.dimension }}</span>
-              <RiskBadge :level="item.level" />
-            </div>
-            <p class="mt-2 line-clamp-2 text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
-              {{ item.risk_factors[0]?.message || item.explanation || '当前数据未触发重点关注规则' }}
-            </p>
-            <p v-if="item.missing_data.length" class="mt-1 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-              缺少：{{ item.missing_data.join('、') }}
-            </p>
+        <div v-else class="flex flex-col gap-4">
+          <!-- 中等屏两栏：左图右图例，避免图被拉满一整张卡却在下方空一大块 -->
+          <div class="grid items-center gap-5 md:grid-cols-[1.15fr_0.85fr]">
+            <RadarChart :dimensions="radarDimensions" />
+            <!-- 图例：按维度逐行，右对齐等级，兼顾键盘/读屏用户，不依赖悬停也能看到等级 -->
+            <ul class="flex flex-col">
+              <li
+                v-for="(item, index) in assessment?.dimensions"
+                :key="item.dimension"
+                class="flex items-center justify-between gap-3 py-2.5"
+                :style="index ? { borderTop: '1px solid var(--color-border)' } : undefined"
+              >
+                <span class="min-w-0 truncate text-[13px]">{{ dimensionNames[item.dimension] || item.dimension }}</span>
+                <RiskBadge :level="item.level" />
+              </li>
+            </ul>
           </div>
         </div>
       </section>
@@ -148,7 +158,7 @@ onMounted(load)
           </ul>
         </section>
 
-        <section class="glass card-pad">
+        <section class="glass card-pad flex flex-1 flex-col">
           <div class="card-head">
             <h2 class="card-title">未读提醒</h2>
             <div class="flex items-center gap-2">
@@ -158,7 +168,7 @@ onMounted(load)
               <RouterLink to="/reminders" class="text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">全部</RouterLink>
             </div>
           </div>
-          <EmptyState v-if="!unreadThree.length" title="没有未读提醒" />
+          <EmptyState v-if="!unreadThree.length" title="没有未读提醒" class="flex-1" />
           <ul v-else class="flex flex-col gap-2">
             <li v-for="item in unreadThree" :key="item.id" class="flex items-start justify-between gap-2">
               <div class="min-w-0 text-[12px]">

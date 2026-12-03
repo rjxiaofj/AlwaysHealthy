@@ -115,5 +115,9 @@ async def test_plan_modify_applies_daily_limit(client, auth) -> None:
     pending = data["pending_version"]
     per_day: dict[str, int] = {}
     for task in pending["tasks"]:
+        # 每日三餐是固定项，不受「每天两项」的可调任务上限约束，统计时排除
+        if task.get("category") == "meal":
+            continue
         per_day[task["scheduled_date"]] = per_day.get(task["scheduled_date"], 0) + 1
+    assert per_day, "可调任务不应被清空"
     assert max(per_day.values()) <= 2

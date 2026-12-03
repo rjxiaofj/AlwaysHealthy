@@ -34,6 +34,8 @@ class HealthState(TypedDict, total=False):
     human_feedback: str
     # 画像补充里无法结构化的部分，只在评估结论的局限说明里引用，不参与计划修改
     profile_note: str
+    # 本轮对话里被说出的过敏源增删，由 collect_node 产出、_save_profile 落库
+    allergy_updates: dict[str, list[str]]
 
     emergency_triggered: bool
     emergency_reason: str

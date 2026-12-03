@@ -64,10 +64,24 @@ export interface RuntimeConfig {
   embedding_backend: string
 }
 
-/** GET /api/v1/admin/agents 的单个 Agent 状态 */
+/** GET /api/v1/admin/agents 的单个 Agent 条目 */
 export interface AgentStatus {
   name: string
+  label: string
+  group: string
+  description: string
   loaded: boolean
+  /** 该 Agent 已单独配置的模型端点字段，未出现的字段一律继承全局 */
+  model_config: AgentModelConfig
+}
+
+/** 单个 Agent 可独立覆盖的模型端点字段，全部可选 */
+export interface AgentModelConfig {
+  base_url?: string
+  model?: string
+  api_key?: string
+  temperature?: string
+  timeout?: string
 }
 
 /** GET /api/v1/admin/overview 的统计总览 */
@@ -312,6 +326,10 @@ export interface Plan {
   current_version_id: string | null
   assessment_id: string | null
   created_at: string
+  goal: string
+  cautions: string[]
+  basis: Array<{ title: string | null; version: string | null }>
+  dimensions: string[]
   adjustment: PlanAdjustment | null
   pending_version: PlanPendingVersion | null
   tasks: Task[]

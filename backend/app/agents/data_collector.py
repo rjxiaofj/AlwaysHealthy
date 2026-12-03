@@ -48,8 +48,8 @@ def _negated(text: str, start: int) -> bool:
 
 
 def extract(text: str) -> dict[str, Any]:
-    found: dict[str, Any] = {}
 
+    found: dict[str, Any] = {}
     for key, pattern, caster in _RULES:
         for match in pattern.finditer(text):
             if _negated(text, match.start()):
@@ -152,3 +152,131 @@ def describe_captured(extracted: dict[str, Any]) -> str:
             value = "是" if value else "否"
         parts.append(f"{label} {value}")
     return "已记录：" + "，".join(parts) + "。"
+
+
+# 过敏源：既要从对话里识别「我对花生过敏」，也要识别「我现在对花生不过敏了」把它移除。
+# 只处理明确表述，含糊说法（「不太能吃」）不猜，交给档案维护接口或医生判断。
+#
+# 做法不是「一个正则搞定增删」，而是先按「过敏」这枚标记定位，再回看否定词、
+# 向前截取名称。惰性正则很难区分「对花生不过敏」里的「不」到底是名称的一部分
+# 还是否定标记，容易抽出「花生不」这种脏词。
+_ALLERGEN_STOP = {
+    "了", "的", "这种", "那个", "东西", "食物", "以后",
+    "这", "那", "这些", "那些", "最近", "以前", "之前",
+    "我", "你", "他", "她", "您", "都", "也", "就", "过",
+}
+
+# 名称的前缀/后缀噪声，兜底再剥一次
+_ALLERGEN_PREFIXES = (
+    "我", "现在", "目前", "以前", "之前", "最近", "对", "吃", "碰",
+    "也", "和", "与", "及", "好像", "感觉", "可能", "似乎", "大概", "估计",
+)
+_ALLERGEN_SUFFIXES = ("过敏", "了", "的", "也", "都", "就", "和", "与", "及", "过", "我", "痒", "痛")
+
+# 往回扫名称时，遇到这些字符就认为名称到头（提前终止）
+_ALLERGEN_BREAK = set(
+    " \t\n　，,。.；;、！!？?的对了是在有很太比会不这那个些种东西食物说现已以后前完痒痛红肿"
+    "我你他她它们您都什么想觉另外还又再"
+)
+
+# 名称与「过敏」之间可能插的副词（注意不含「太」，「不太过敏」要留给否定判断）
+_ALLERGEN_ADVERB = re.compile(r"(?:怎么|特别|非常|有点|比较|容易|严重|会)\s*$")
+# 否定词（不再 / 不怎么 / 不）
+_ALLERGEN_NEG_TOKEN = re.compile(r"不再|不怎么|不")
+
+
+def _clean_allergen(token: str) -> str:
+    token = (token or "").strip()
+    changed = True
+    while changed and token:
+        changed = False
+        for prefix in _ALLERGEN_PREFIXES:
+            if token.startswith(prefix) and len(token) > len(prefix):
+                token = token[len(prefix):]
+                changed = True
+                break
+        if changed:
+            continue
+        for suffix in _ALLERGEN_SUFFIXES:
+            if token.endswith(suffix) and len(token) > len(suffix):
+                token = token[: -len(suffix)]
+                changed = True
+                break
+    token = token.strip()
+    if token in _ALLERGEN_STOP or len(token) < 1:
+        return ""
+    return token
+
+
+_ALLERGEN_TRAILING_NOISE = "我你他她它们您都也什么都就还又再着过"
+
+
+def _names_before(head: str) -> list[str]:
+    """从「过敏」之前的文本里截取过敏源名称。
+
+    只按「和/与/及/、/或」切并列项；逗号、句号这类分句符不切，否则
+    「身高175，体重88，我对花生过敏」会把前面整段数值当成一个候选名。
+    """
+    names: list[str] = []
+    for part in re.split(r"[和与及、/;；或]", head):
+        # 先剥掉句尾的语气/指代噪声（「花生我都」「我」）
+        while part and part[-1] in _ALLERGEN_TRAILING_NOISE:
+            part = part[:-1]
+        chars: list[str] = []
+        for ch in reversed(part):
+            if ch in _ALLERGEN_BREAK:
+                break
+            if "\u4e00" <= ch <= "\u9fa5" or ch.isalpha():
+                chars.append(ch)
+            else:
+                break
+        name = _clean_allergen("".join(reversed(chars)))
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def extract_allergens(text: str) -> dict[str, list[str]]:
+    """从一句话里抽出过敏源的新增与移除。
+
+    返回 {"add": [...], "remove": [...]}。移除优先：同一句里说「不过敏了」，
+    即使同名词也命中新增逻辑，也不该再被加回去。
+    """
+    text = text or ""
+    removed: list[str] = []
+    added: list[str] = []
+
+    for match in re.finditer(r"过敏", text):
+        head = text[: match.start()]
+        # 先剥掉紧贴「过敏」的副词（会/容易/有点……）
+        head = _ALLERGEN_ADVERB.sub("", head)
+
+        neg = _ALLERGEN_NEG_TOKEN.search(head)
+        if neg:
+            tail = head[neg.end():]
+            pre = head[: neg.start()]
+            # 「不太过敏」语气是减轻不是痊愈，不算移除
+            if tail.startswith("太"):
+                continue
+            # 名称多数在否定词之前（「对花生不过敏」），少数在其后（「不再对虾过敏」）；
+            # 「对花生过敏，现在不过敏了」这种分句回指，则取本句最近一次提到的过敏源
+            picked: list[str] = []
+            for src in (pre, re.sub(r"^(?:对|吃|碰|喝|用|接触|\s)+", "", tail)):
+                picked = _names_before(src)
+                if picked:
+                    break
+            if not picked and added:
+                picked = [added[-1]]
+            for name in picked:
+                if name not in removed:
+                    removed.append(name)
+            continue
+
+        for name in _names_before(head):
+            if name not in added:
+                added.append(name)
+
+    # 同句里「对花生过敏，现在不过敏了」自相矛盾时，以最终态（移除）为准
+    added = [name for name in added if name not in removed]
+
+    return {"add": added, "remove": removed}

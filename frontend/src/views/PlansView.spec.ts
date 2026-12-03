@@ -61,6 +61,10 @@ const planSummary = {
 const planDetail = {
   ...planSummary,
   assessment_id: null,
+  goal: '',
+  cautions: [],
+  basis: [],
+  dimensions: [],
   adjustment: null,
   pending_version: null,
   tasks: [],

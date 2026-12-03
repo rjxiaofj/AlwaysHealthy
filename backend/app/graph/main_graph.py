@@ -36,6 +36,7 @@ def route_intent(state: HealthState) -> str:
     intent = state.get("user_intent")
     mapping = {
         "health_assessment": "collect",
+        "profile_maintenance": "collect",
         "consult": "consult",
         "health_tracking": "track",
         "report_query": "report_query",
@@ -43,6 +44,13 @@ def route_intent(state: HealthState) -> str:
         "small_talk": "chat",
     }
     return mapping.get(intent, "consult")
+
+
+def route_after_collect(state: HealthState) -> str:
+    # 档案维护轮（改过敏源、更正资料）落库后直接收口，不追问问卷也不进评估。
+    if state.get("user_intent") == "profile_maintenance":
+        return "end"
+    return "validate"
 
 
 def route_after_validate(state: HealthState) -> str:
@@ -124,7 +132,11 @@ def build_main_graph(deps: GraphDeps, checkpointer=None):
             "adjust": "adjust",
         },
     )
-    graph.add_edge("collect", "validate")
+    graph.add_conditional_edges(
+        "collect",
+        route_after_collect,
+        {"end": END, "validate": "validate"},
+    )
     graph.add_conditional_edges(
         "validate",
         route_after_validate,

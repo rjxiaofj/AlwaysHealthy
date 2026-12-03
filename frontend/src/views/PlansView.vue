@@ -8,14 +8,17 @@ import EmptyState from '@/components/EmptyState.vue'
 import { useToastStore } from '@/stores/toast'
 import { useToday } from '@/utils/today'
 import {
+  buildPlanOverview,
   buildTaskPatch,
   canCancelPlan,
   canCheckinPlan,
   canReassessPlan,
   canShiftPlan,
+  categoryLabel,
   daysUntil,
   groupTasksByDate,
   isAdjustmentPending,
+  isFutureTask,
 } from '@/views/planLogic'
 
 const toast = useToastStore()
@@ -45,6 +48,22 @@ const reporting = ref(false)
 const today = useToday()
 
 const grouped = computed(() => (selected.value ? groupTasksByDate(selected.value.tasks) : []))
+
+// 计划概览：覆盖维度、任务种类、各分类计数，用于计划头下方的总览卡
+const overview = computed(() => {
+  const plan = selected.value
+  if (!plan) return null
+  const base = buildPlanOverview(plan.tasks)
+  return { ...base, dimensions: plan.dimensions || [] }
+})
+
+const dimensionNames: Record<string, string> = {
+  cardiovascular: '心血管',
+  metabolic: '代谢',
+  sleep: '睡眠与疲劳',
+  mental: '心理',
+  lifestyle: '生活方式',
+}
 
 // 调整产生的草稿不会动 current_version_id，待确认版本由后端单独返回
 const pendingVersion = computed(() => selected.value?.pending_version || null)
@@ -442,6 +461,65 @@ onMounted(() => load())
             </div>
           </div>
 
+          <div v-if="overview" class="mt-3 grid gap-3 lg:grid-cols-2">
+            <!-- 总览卡：这份计划想达成什么、覆盖哪些维度、一共要做什么 -->
+            <div class="tile flex flex-col gap-2">
+              <p class="text-[11px] font-medium" :style="{ color: 'var(--color-text-tertiary)' }">这份计划要做什么</p>
+              <p class="text-[13px] leading-relaxed">
+                {{ selected.goal || '这份计划围绕评估结论安排了每日可执行的记录与调整任务。' }}
+              </p>
+              <div v-if="overview.dimensions.length" class="flex flex-wrap gap-1.5">
+                <span v-for="dim in overview.dimensions" :key="dim" class="chip chip-muted">
+                  {{ dimensionNames[dim] || dim }}
+                </span>
+              </div>
+              <p class="mt-1 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+                共 {{ overview.taskKinds.length }} 类任务，{{ selected.tasks.length }} 项按日安排
+              </p>
+            </div>
+
+            <!-- 任务构成：按分类统计，让人知道计划的重心落在哪 -->
+            <div class="tile flex flex-col gap-2">
+              <p class="text-[11px] font-medium" :style="{ color: 'var(--color-text-tertiary)' }">任务构成</p>
+              <div class="flex flex-wrap gap-2">
+                <span v-for="bucket in overview.byCategory" :key="bucket.category" class="chip chip-muted">
+                  {{ bucket.label }} {{ bucket.count }}
+                </span>
+              </div>
+              <ul class="mt-1 flex flex-col gap-1.5">
+                <li v-for="kind in overview.taskKinds" :key="kind.title" class="text-[12px]">
+                  <span class="chip chip-muted mr-1.5 align-middle">{{ categoryLabel(kind.category) }}</span>
+                  <span class="font-medium">{{ kind.title }}</span>
+                  <span v-if="kind.frequency === 'every_other_day'" class="ml-1 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">隔天</span>
+                  <span v-if="kind.description" class="block text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">{{ kind.description }}</span>
+                </li>
+              </ul>
+            </div>
+          </div>
+
+          <!-- 注意事项与依据：安全边界与资料来源，不用再去版本记录里翻 -->
+          <div v-if="selected.cautions.length || selected.basis.length" class="mt-3 grid gap-3 lg:grid-cols-2">
+            <div v-if="selected.cautions.length" class="tile">
+              <p class="text-[11px] font-medium" :style="{ color: 'var(--color-text-tertiary)' }">注意事项</p>
+              <ul class="mt-1 flex flex-col gap-1">
+                <li v-for="line in selected.cautions" :key="line" class="text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">· {{ line }}</li>
+              </ul>
+            </div>
+            <div v-if="selected.basis.length" class="tile">
+              <p class="text-[11px] font-medium" :style="{ color: 'var(--color-text-tertiary)' }">依据资料</p>
+              <ul class="mt-1 flex flex-col gap-1">
+                <li
+                  v-for="(src, i) in selected.basis"
+                  :key="`${src.title}-${i}`"
+                  class="text-[12px]"
+                  :style="{ color: 'var(--color-text-secondary)' }"
+                >
+                  · {{ src.title || '资料' }}<span v-if="src.version" :style="{ color: 'var(--color-text-tertiary)' }">（{{ src.version }}）</span>
+                </li>
+              </ul>
+            </div>
+          </div>
+
           <div
             v-if="pendingVersion"
             class="tile mt-3"
@@ -612,12 +690,18 @@ onMounted(() => load())
                 >
                   <div class="flex flex-wrap items-start justify-between gap-2">
                     <div class="min-w-0">
-                      <p class="text-[13px] font-medium">{{ task.title }}</p>
-                      <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-                        {{ task.scheduled_time || '任意时间' }} · {{ task.completion_criteria }}
+                      <div class="flex items-center gap-2">
+                        <span class="chip chip-muted shrink-0">{{ categoryLabel(task.category) }}</span>
+                        <p class="text-[13px] font-medium">{{ task.title }}</p>
+                      </div>
+                      <p class="mt-1 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+                        {{ task.scheduled_time || '任意时间' }}<span v-if="task.duration_minutes"> · {{ task.duration_minutes }} 分钟</span>
+                      </p>
+                      <p class="mt-1 text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
+                        <span :style="{ color: 'var(--color-text-tertiary)' }">完成标准：</span>{{ task.completion_criteria }}
                       </p>
                       <p v-if="task.description" class="mt-1 text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
-                        {{ task.description }}
+                        <span :style="{ color: 'var(--color-text-tertiary)' }">做法：</span>{{ task.description }}
                       </p>
                     </div>
                     <div class="flex items-center gap-2">
@@ -625,16 +709,23 @@ onMounted(() => load())
                         {{ task.checkin_status === 'completed' ? '已完成' : task.checkin_status === 'partial' ? '部分完成' : task.checkin_status === 'skipped' ? '已跳过' : '待完成' }}
                       </span>
                       <template v-if="canCheckin">
-                        <button class="btn btn-ghost !px-2 !py-1 text-[11px]" @click="openFeedback(task)">未完成原因</button>
-                        <button
-                          v-if="!task.checkin_status"
-                          class="btn btn-ghost !px-2 !py-1 text-[11px]"
-                          @click="openReschedule(task)"
-                        >
-                          调整
-                        </button>
-                        <button class="btn btn-primary !px-3 !py-1 text-[11px]" :disabled="busy" @click="checkin(task, 'completed')">完成</button>
-                        <button class="btn btn-ghost !px-3 !py-1 text-[11px]" :disabled="busy" @click="checkin(task, 'skipped')">跳过</button>
+                        <span
+                          v-if="isFutureTask(task.scheduled_date, today)"
+                          class="text-[11px]"
+                          :style="{ color: 'var(--color-text-tertiary)' }"
+                        >未到日期</span>
+                        <template v-else>
+                          <button class="btn btn-ghost !px-2 !py-1 text-[11px]" @click="openFeedback(task)">未完成原因</button>
+                          <button
+                            v-if="!task.checkin_status"
+                            class="btn btn-ghost !px-2 !py-1 text-[11px]"
+                            @click="openReschedule(task)"
+                          >
+                            调整
+                          </button>
+                          <button class="btn btn-primary !px-3 !py-1 text-[11px]" :disabled="busy" @click="checkin(task, 'completed')">完成</button>
+                          <button class="btn btn-ghost !px-3 !py-1 text-[11px]" :disabled="busy" @click="checkin(task, 'skipped')">跳过</button>
+                        </template>
                       </template>
                       <span v-else class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">计划不在执行中，只读</span>
                     </div>
