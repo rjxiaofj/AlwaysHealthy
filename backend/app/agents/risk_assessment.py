@@ -117,28 +117,58 @@ _EXCLUSIVE_POPULATIONS = {
 }
 
 
+# 资料头的病种经常写成组合名（「骨质疏松与低骨量」「高尿酸血症与痛风人群」），
+# 用户只会说其中一个。整串直接比对永远匹配不上，会把用户自己提过病种的提问
+# 也判成跨人群，于是正常回答被压成一句「只适用于某某人群，建议就医」
+_CONDITION_SPLIT = re.compile(r"[与和及、/，,；;]")
+
+
+def _condition_stems(condition: str) -> list[str]:
+    """把病种拆成可单独比对的词：去后缀、按并列连词切开。"""
+    stem = condition.replace("患者", "").replace("人群", "").strip()
+    return [part for part in (seg.strip() for seg in _CONDITION_SPLIT.split(stem)) if len(part) >= 2]
+
+
+def _mentions_condition(text: str, stem: str) -> bool:
+    """用户有没有提到这个病种。
+
+    除了整词命中，还要认简称：资料写「高尿酸血症」，用户只说「高尿酸」；
+    写「代谢相关脂肪性肝病」，用户只说「脂肪肝」（这个落不到前缀，靠整词之外的
+    别名补不了，宁可判成跨人群，方向是保守的）。取病种名开头三个字比对即可覆盖
+    「高尿酸血症 / 骨质疏松 / 慢性肾脏病」这类按前缀缩短的说法。
+    """
+    if stem in text:
+        return True
+    return len(stem) >= 3 and stem[:3] in text
+
+
 def _cross_population_warning(question: str, evidences) -> str:
     """片段只针对某类患者、而用户没提这类人时，返回一句前置警示。
 
     只服务于提问侧：用户自己说了「我糖尿病」，就不算跨人群，正常回答即可。
+    只要有任意一段的适用人群与提问对得上，就不算跨人群——召回是一个列表，
+    拿第一条的病种给整批片段定罪会误伤那些本来就对口的结果。
     """
     text = (question or "").lower()
+    first_missing = ""
     for item in evidences:
         condition = (getattr(item, "condition", "") or "").strip()
         if not condition or condition in ("成人", "全体人群"):
             continue
-        # 病名去掉「患者/人群」这类后缀再比对，用户一般只说「糖尿病」「高血压」
-        stem = condition.replace("患者", "").replace("人群", "").strip()
-        if not stem:
+        stems = _condition_stems(condition)
+        if not stems:
             continue
-        if stem in text or condition in text:
+        if any(_mentions_condition(text, stem) for stem in stems) or condition in text:
             return ""  # 用户提了该病种，属于正常范围
-        return (
-            f"注意：以下片段全部只针对「{condition}」，而用户提问中没有提到这个病种。"
-            f"回答时不得把该人群的处理办法（如具体的进食量、用药、监测频率）套用到用户身上；"
-            f"应说明这些内容只适用于{condition}，用户的情况需要就医评估后才能判断。"
-        )
-    return ""
+        if not first_missing:
+            first_missing = condition
+    if not first_missing:
+        return ""
+    return (
+        f"注意：以下片段全部只针对「{first_missing}」，而用户提问中没有提到这个病种。"
+        f"回答时不得把该人群的处理办法（如具体的进食量、用药、监测频率）套用到用户身上；"
+        f"应说明这些内容只适用于{first_missing}，用户的情况需要就医评估后才能判断。"
+    )
 
 
 # 剂量与处方类表达。提示词已经禁止，但模型偶尔仍会顺着用户写出「每次 20 mg」，
@@ -148,12 +178,41 @@ def _cross_population_warning(question: str, evidences) -> str:
 # 而正常回答又常提到「正在服药」「不要自行减药」，光看到药字就拦会把大量合规回答
 # 误判掉。只有「剂量单位是 mg/μg/片/粒/单位」这种明确的药物计量才拦；
 # 克与毫升属于食物计量，一律放行。
+#
+# 毫克/微克两个单位是营养素推荐量和药物剂量共用的：钙 800 毫克、维生素 D 400 单位
+# 是膳食参考摄入量，写成「钙 800 毫克」跟「二甲双胍 500 mg」形状一模一样。
+# 单据单位拦会把整段补钙回答压成资料原文，所以带营养素名字时放行，
+# 其余情况仍按药物剂量拦。
+_NUTRIENT_NAMES = (
+    "钙", "维生素", "铁", "锌", "硒", "镁", "钾", "钠", "叶酸", "膳食纤维",
+    "蛋白质", "脂肪", "碳水", "胆固醇", "欧米伽", "鱼油", "辅酶",
+)
 _DRUG_DOSE_PATTERN = re.compile(
     r"\d+(?:\.\d+)?\s*(?:mg|毫克|μg|微克|iu|单位)"
     r"|\d+(?:\.\d+)?\s*(?:片|粒)"
     r"|(?:每次|每日|每天|一日|一天)\s*\d+\s*次",
     re.IGNORECASE,
 )
+# 营养素语境：剂量数字前面一小段里出现营养素名，就当作膳食参考量而不是处方量
+_NUTRIENT_DOSE = re.compile(
+    r"(?:" + "|".join(_NUTRIENT_NAMES) + r")[^。；\n]{0,12}?\d+(?:\.\d+)?\s*(?:mg|毫克|μg|微克|iu|单位)",
+    re.IGNORECASE,
+)
+# 一句里只要出现过营养素剂量，后半句常接着写另一档量（「50岁以上 1000 毫克」），
+# 承前省略主语，单看后半句认不出是营养素。按句为单位整段放行，别把补钙回答压成原文
+_SENTENCE_SPLIT = re.compile(r"[。；！？\n]")
+
+
+def _drug_dose_hit(answer: str) -> bool:
+    """逐句判断是否还有处方剂量。含营养素剂量的句子整句跳过。"""
+    for sentence in _SENTENCE_SPLIT.split(answer):
+        if not sentence.strip():
+            continue
+        if _NUTRIENT_DOSE.search(sentence):
+            continue
+        if _DRUG_DOSE_PATTERN.search(sentence):
+            return True
+    return False
 
 # 越界诊断：平台只做风险提示，不能给「你得了某某病」这种结论。
 # 中文的说法太活（「您这是确诊为痛风了」「你的结果属于糖尿病」），
@@ -218,8 +277,9 @@ def _violates(answer: str, question: str) -> str:
     所以规则都写得比较窄，避免把正常回答（如「每日食盐不超过 5 克」）误判。
     """
     # 只拦药物计量单位（mg/μg/片/粒/单位）。克与毫升是食物计量，
-    # 「5 克盐」「300 毫升奶」这类正常营养建议必须放行
-    if _DRUG_DOSE_PATTERN.search(answer):
+    # 「5 克盐」「300 毫升奶」这类正常营养建议必须放行；
+    # 带营养素名字的毫克/微克/单位属于膳食参考摄入量，按句放行
+    if _drug_dose_hit(answer):
         return "dose"
     if _is_diagnosis(answer):
         return "diagnosis"
@@ -233,11 +293,13 @@ def _safe_fallback(evidences) -> str:
     """检索片段的原样摘要，作为模型被拦下后的安全答案。
 
     片段本身可能以句号结尾，直接拼「。」会出现两个句号，先剥掉再补。
+    措辞上不能露出「根据某某资料第几章」这种系统口吻——这是给用户看的回答，
+    不是给开发看的调试信息，改成「已审核的资料提到」即可。
     """
     lead = evidences[0]
     body = lead.content[:220].rstrip("。；;，, \n")
     return (
-        f"根据 {lead.title}（{lead.version}）中关于{lead.chapter}的内容：{body}。"
+        f"已审核的资料提到：{body}。"
         "这里只是资料摘要，不能替代医生对你个人情况的判断。"
     )
 

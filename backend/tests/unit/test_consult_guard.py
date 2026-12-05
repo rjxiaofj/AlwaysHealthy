@@ -7,7 +7,12 @@
 
 import pytest
 
-from app.agents.risk_assessment import _audience_label, _cross_population_warning, _violates
+from app.agents.risk_assessment import (
+    _audience_label,
+    _cross_population_warning,
+    _safe_fallback,
+    _violates,
+)
 
 
 @pytest.mark.parametrize(
@@ -149,3 +154,79 @@ def test_cross_population_warning_names_the_condition() -> None:
     warning = _cross_population_warning("我心慌手抖", [_item("糖尿病患者")])
     assert "糖尿病" in warning
     assert "不得把该人群的处理办法" in warning
+
+
+@pytest.mark.parametrize(
+    "question,condition",
+    [
+        # 资料头写成组合病种名，用户只说了其中一半。整串比对永远匹配不上，
+        # 曾把「骨质疏松怎么补钙」判成跨人群，正常回答被压成资料原文
+        ("骨质疏松怎么补钙", "骨质疏松与低骨量"),
+        ("痛风能吃什么", "高尿酸血症与痛风人群"),
+        ("高尿酸怎么吃", "高尿酸血症与痛风人群"),
+        ("近视怎么预防", "近视"),
+    ],
+)
+def test_combined_condition_matches_partial_mention(question: str, condition: str) -> None:
+    """资料头的病种是组合名时，用户提到其中任一个都算对口，不该警示。"""
+    assert _cross_population_warning(question, [_item(condition)]) == ""
+
+
+def test_cross_population_warning_ignores_unrelated_lead_item() -> None:
+    """召回列表里第一条是别的病种，但后面有对口片段，不能拿第一条给整批定罪。
+
+    真实回归：问「儿童近视要多少户外活动」，排在首位的是儿童肥胖资料，
+    第二三条才是近视资料，结果整段回答被压成「只适用于儿童青少年肥胖」。
+    """
+    evidences = [_item("儿童青少年肥胖"), _item("近视"), _item("近视")]
+    assert _cross_population_warning("儿童近视要多少户外活动", evidences) == ""
+
+
+def test_cross_population_warning_still_fires_when_none_match() -> None:
+    """全部片段都不对口时仍然要警示，否则跨人群回答就没人管了。"""
+    evidences = [_item("糖尿病患者"), _item("高血压患者")]
+    warning = _cross_population_warning("最近总失眠", evidences)
+    assert "糖尿病" in warning
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        # 钙、维生素 D 的毫克与单位是膳食参考摄入量，不是处方剂量。
+        # 单按单位拦会把整段补钙回答压成资料原文，前面这条真实回答就被拦过两次
+        "成人每天钙摄入推荐量为800毫克，50岁以上1000毫克。",
+        "50岁以上人群每日钙推荐摄入量为1000毫克。",
+        "需要补充维生素D，每日400至800单位。",
+        "铁剂每日补充 60 毫克，同时多吃瘦肉。",
+        "每日膳食纤维推荐 25 至 30 克。",
+    ],
+)
+def test_nutrient_reference_intake_is_not_a_drug_dose(answer: str) -> None:
+    assert _violates(answer, "怎么补钙") == ""
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        # 同一段里既有营养素量又有处方量时，处方量仍要拦住
+        "钙剂每日不超过1000毫克。布洛芬 400 mg 每 6 小时一次。",
+        "维生素D 每日 800 单位。二甲双胍起始 500 mg，每日两次。",
+    ],
+)
+def test_drug_dose_still_flagged_alongside_nutrient(answer: str) -> None:
+    assert _violates(answer, "怎么补钙") == "dose"
+
+
+def test_safe_fallback_has_no_system_wording() -> None:
+    """模型回答被拦后的兜底摘要不能露出「根据某某资料第几章」这种系统口吻。"""
+
+    class Item:
+        title = "骨质疏松与低骨量防治要点（2024年科普资料摘录）"
+        version = "2024"
+        chapter = "骨量的自然变化"
+        content = "人体骨量在青年时期积累，约30至35岁达到峰值。"
+
+    text = _safe_fallback([Item()])
+    assert "根据" not in text
+    assert "中关于" not in text
+    assert "已审核的资料提到" in text

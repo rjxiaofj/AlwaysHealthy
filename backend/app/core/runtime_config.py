@@ -8,6 +8,13 @@
 改 `llm_api_key` / `llm_model` 由 LLMClient 直接读这里的新值；改 `embedding_backend` 则让
 retriever 单例重建（关键词 <-> 向量是两套索引，不能混用）。
 
+`embedding_backend` 有一个坑：这个 JSON 只是内存覆盖层，文件留在宿主机的
+`backend/runtime_config.json` 并挂进容器。只要哪次运行往这里写了一次值，
+它就会一直压过 compose 的 `EMBEDDING_BACKEND`，重建镜像后行为跟着这份陈旧文件走，
+而不是跟着 `.env` 走。所以部署环境请把检索通道定在 `.env`，这里的文件保持
+不含 `embedding_backend`（删掉这个键即可回落到 `.env`）；后台在线切换仍会写进来，
+那是明确的人为操作，可接受。
+
 除了那三个全局字段，本模块还托管「按 Agent 独立模型端点」的覆盖（`agents` 子字典）。
 它和 `RUNTIME_KEYS` 是两条独立路径：
 - `RUNTIME_KEYS` 只有一个全局模型，`snapshot()` 恒返回三字段，接口契约不变；
