@@ -148,7 +148,7 @@ const serviceRows = computed(() => {
   if (!data) return []
   return [
     { label: '断点存储', value: data.checkpointer === 'postgres' ? 'Postgres' : '内存（开发）' },
-    { label: '检索通道', value: data.embedding_backend === 'bge' ? 'BGE-M3 + Chroma' : '本地关键词' },
+    { label: '检索通道', value: data.embedding_backend === 'bge' ? 'BGE-M3 + BM25 混合' : '本地关键词' },
     { label: '模型接口', value: data.llm_configured ? `已配置（${data.llm_model}）` : '未配置（规则回答）' },
     { label: '工作流', value: data.graph_loaded ? '已加载' : '未加载' },
   ]
@@ -819,7 +819,7 @@ function severityClass(value: string | null): string {
               <label class="label" for="rt-embed">检索通道</label>
               <select id="rt-embed" v-model="runtimeForm.embedding_backend" class="field">
                 <option value="keyword">本地关键词</option>
-                <option value="bge">BGE-M3 + Chroma</option>
+                <option value="bge">BGE-M3 + BM25 混合</option>
               </select>
             </div>
             <button class="btn btn-primary w-full" type="button" @click="saveRuntime">保存配置</button>
