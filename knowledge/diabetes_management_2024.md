@@ -1,16 +1,16 @@
 ---
 source_id: KB_CN_DIABETES_2024
-title: 中国糖尿病健康管理规范要点摘录
-issuing_org: 国家卫生健康委员会
+title: 国家基层糖尿病防治管理指南（2022）要点摘录
+issuing_org: 中华医学会糖尿病学分会、国家基层糖尿病防治管理办公室
 document_type: guideline
-version: "2024"
-publish_date: 2024-06-01
+version: "2022"
+publish_date: 2022-03-01
 effective_status: active
 applicable_population: "成人"
 target_condition: "糖尿病"
 dimensions: [metabolic]
-original_url: https://www.nhc.gov.cn/
-license_note: 仅摘录公开要点供毕业设计检索演示，正式引用请核对原文
+original_url: https://cmab.yiigle.com/uploads/guide_html/4282.html
+license_note: 原文载《中华内科杂志》2022年第61卷第3期第249-262页，DOI 10.3760/cma.j.cn112138-20220120-000063；仅摘录公开要点供毕业设计检索演示，正式引用请核对原文
 page: null
 ---
 

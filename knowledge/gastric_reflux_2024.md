@@ -3,14 +3,14 @@ source_id: KB_CN_GASTRIC_2024
 title: 慢性胃炎与胃食管反流饮食生活要点摘录
 issuing_org: 中华医学会消化病学分会
 document_type: guideline
-version: "2024"
-publish_date: 2024-03-01
+version: "2022"
+publish_date: 2023-03-01
 effective_status: active
 applicable_population: "成人"
 target_condition: "慢性胃炎与胃食管反流"
 dimensions: [common, lifestyle]
-original_url: https://www.cma.org.cn/
-license_note: 仅摘录公开要点供毕业设计检索演示，正式引用请核对原文
+original_url: https://xadwyylib.yuntsg.com/ueditor/jsp/upload/file/20241211/1733917422248005850.pdf
+license_note: 慢性胃炎部分据《中国慢性胃炎诊治指南（2022年，上海）》，中华消化杂志2023年第43卷第3期第145-175页，DOI 10.3760/cma.j.cn311367-20230117-00023；胃食管反流部分据《中国胃食管反流病多学科诊疗共识（2022）》，中华消化杂志2022年第42卷第5期第309-316页；仅供检索演示，正式引用请核对原文
 page: null
 ---
 

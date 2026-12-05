@@ -1,16 +1,16 @@
 ---
 source_id: KB_CN_CKD_NUTRITION_2024
-title: 慢性肾脏病营养与日常管理要点摘录
-issuing_org: 中华医学会肾脏病学分会
+title: 中国慢性肾脏病营养治疗临床实践指南（2021版）要点摘录
+issuing_org: 中国慢性肾脏病营养治疗临床实践指南专家组
 document_type: guideline
-version: "2024"
-publish_date: 2024-04-01
+version: "2021"
+publish_date: 2021-03-01
 effective_status: active
 applicable_population: "成人"
 target_condition: "慢性肾脏病"
 dimensions: [metabolic]
-original_url: https://www.cma.org.cn/
-license_note: 仅摘录公开要点供毕业设计检索演示，正式引用请核对原文
+original_url: https://cmab.yiigle.com/uploads/guide_html/%E4%B8%AD%E5%9B%BD%E6%85%A2%E6%80%A7%E8%82%BE%E8%84%8F%E7%97%85%E8%90%A5%E5%85%BB%E6%B2%BB%E7%96%97%E4%B8%B4%E5%BA%8A%E5%AE%9E%E8%B7%B5%E6%8C%87%E5%8D%97%EF%BC%882021%E7%89%88%EF%BC%89%20-%20%E4%B8%AD%E5%8D%8E%E5%8C%BB%E5%AD%A6%E6%9D%82%E5%BF%97.html
+license_note: 原文载《中华医学杂志》2021年第101卷第8期第539-559页；仅摘录公开要点供毕业设计检索演示，正式引用请核对原文
 page: null
 ---
 

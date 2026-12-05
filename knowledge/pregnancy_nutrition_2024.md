@@ -3,14 +3,14 @@ source_id: KB_CN_PREGNANCY_2024
 title: 孕期营养与健康管理要点摘录
 issuing_org: 中国营养学会
 document_type: guideline
-version: "2024"
-publish_date: 2024-01-01
+version: "2022"
+publish_date: 2022-04-26
 effective_status: active
 applicable_population: "孕妇"
 target_condition: "妊娠期"
 dimensions: [lifestyle, common]
-original_url: https://www.cnsoc.org/
-license_note: 仅摘录公开要点供毕业设计检索演示，正式引用请核对原文
+original_url: https://dg.cnsoc.org/article/04/J4-AsD_DR3OLQMnHG0-jZA.html
+license_note: 据《中国居民膳食指南（2022）》（中国营养学会编著，人民卫生出版社2022年4月出版）孕期妇女膳食指南部分整理；仅摘录公开要点供毕业设计检索演示，正式引用请核对原文
 page: null
 ---
 

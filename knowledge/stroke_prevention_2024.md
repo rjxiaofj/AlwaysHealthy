@@ -1,16 +1,16 @@
 ---
 source_id: KB_CN_STROKE_2024
-title: 脑卒中识别与预防要点摘录
-issuing_org: 国家卫生健康委员会
+title: 中国脑卒中防治指导规范（2021年版）要点摘录
+issuing_org: 国家卫生健康委办公厅、脑卒中防治工程委员会
 document_type: guideline
-version: "2024"
-publish_date: 2024-05-01
+version: "2021"
+publish_date: 2021-08-27
 effective_status: active
 applicable_population: "成人"
 target_condition: "脑卒中"
 dimensions: [cardiovascular, common]
-original_url: https://www.nhc.gov.cn/
-license_note: 仅摘录公开要点供毕业设计检索演示，正式引用请核对原文
+original_url: https://www.nhc.gov.cn/wjw/c100175/202108/df1789a9ba174678b1979bc14117b58f/files/1645425839055_46009.pdf
+license_note: 国家卫生健康委办公厅2021年8月印发《中国脑卒中防治指导规范（2021年版）》；仅摘录公开要点供毕业设计检索演示，正式引用请核对原文
 page: null
 ---
 
@@ -26,7 +26,7 @@ page: null
 
 ## 主要危险因素
 
-高血压是脑卒中最重要的可控危险因素，控制血压能显著降低卒中风险。其他危险因素包括糖尿病、血脂异常、心房颤动、吸烟、大量饮酒、肥胖、缺乏运动和房颤。
+高血压是脑卒中最重要的可控危险因素，控制血压能显著降低卒中风险。其他危险因素包括糖尿病、血脂异常、心房颤动、吸烟、大量饮酒、肥胖和缺乏运动。
 
 心房颤动引起的血栓脱落是缺血性卒中的重要原因，房颤患者应在医生指导下评估抗凝治疗的必要性。
 

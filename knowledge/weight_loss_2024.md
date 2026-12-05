@@ -1,7 +1,7 @@
 ---
 source_id: KB_CN_WEIGHT_LOSS_2024
-title: 成人肥胖食养与体重管理要点摘录
-issuing_org: 国家卫生健康委员会
+title: 成人肥胖食养指南（2024年版）要点摘录
+issuing_org: 国家卫生健康委员会办公厅
 document_type: guideline
 version: "2024"
 publish_date: 2024-02-08
@@ -9,8 +9,8 @@ effective_status: active
 applicable_population: "成人"
 target_condition: "超重与肥胖人群"
 dimensions: [metabolic, lifestyle]
-original_url: https://www.nhc.gov.cn/wjw/c100378/202402/
-license_note: 仅摘录公开要点供毕业设计检索演示，正式引用请核对原文
+original_url: https://www.nhc.gov.cn/sps/c100088/202402/9ba512ba8e314a47a181db11d2fa188d/files/1743476136267_20714.pdf
+license_note: 国家卫生健康委办公厅2024年2月发布《成人肥胖食养指南（2024年版）》；仅摘录公开要点供毕业设计检索演示，正式引用请核对原文
 page: null
 ---
 

@@ -1,16 +1,16 @@
 ---
 source_id: KB_CN_ANEMIA_2023
-title: 缺铁性贫血营养防治要点摘录
-issuing_org: 中国营养学会
+title: 缺铁性贫血营养防治专家共识（2019）要点摘录
+issuing_org: 中国营养学会"缺铁性贫血营养防治专家共识"工作组
 document_type: guideline
-version: "2023"
-publish_date: 2023-09-01
+version: "2019"
+publish_date: 2019-09-01
 effective_status: active
 applicable_population: "全体人群"
 target_condition: "缺铁性贫血"
 dimensions: [common, lifestyle]
-original_url: https://www.cnsoc.org/
-license_note: 仅摘录公开要点供毕业设计检索演示，正式引用请核对原文
+original_url: http://medi-guide.meditool.cn/ymtpdf/60FAE2A3-B8F6-593C-5C3A-B19DB914B1D9.pdf
+license_note: 原文载《营养学报》2019年第41卷第5期第417-426页，DOI 10.13325/j.cnki.acta.nutr.sin.2019.05.001；仅摘录公开要点供毕业设计检索演示，正式引用请核对原文
 page: null
 ---
 
@@ -28,7 +28,7 @@ page: null
 
 ## 促进与抑制铁吸收的因素
 
-维生素C能显著促进非血红素铁的吸收，进食含铁食物时可搭配新鲜蔬菜水果。茶、咖啡中的鞣酸和多酚会抑制铁吸收，建议在两餐之间饮用，不要随餐大量喝茶或咖啡。
+维生素C能显著促进非血红素铁的吸收，进食含铁食物时可搭配新鲜蔬菜水果。茶中的鞣酸、咖啡中的多酚类物质会抑制铁吸收，建议在两餐之间饮用，不要随餐大量喝茶或咖啡。
 
 钙剂和高钙食物也会影响铁吸收，补铁与补钙宜分开进行。
 

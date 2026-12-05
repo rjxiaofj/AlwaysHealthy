@@ -9,8 +9,8 @@ effective_status: active
 applicable_population: "成人"
 target_condition: "血脂异常"
 dimensions: [metabolic, cardiovascular]
-original_url: https://www.nhc.gov.cn/
-license_note: 仅摘录公开要点供毕业设计检索演示，正式引用请核对原文
+original_url: https://csc.cma.org.cn/attach/0/96b4e603cee74b7fb208b278aa92bd8b.pdf
+license_note: 原文载《中华心血管病杂志》2023年第51卷第3期第221-255页，DOI 10.3760/cma.j.cn112148-20230119-00038；仅摘录公开要点供毕业设计检索演示，正式引用请核对原文
 page: null
 ---
 

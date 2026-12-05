@@ -1,16 +1,16 @@
 ---
 source_id: KB_CN_SMOKING_QUIT_2024
 title: 吸烟危害与科学戒烟要点摘录
-issuing_org: 中国疾病预防控制中心
+issuing_org: 国家卫生和计划生育委员会（现国家卫生健康委员会）
 document_type: guideline
-version: "2024"
-publish_date: 2024-05-31
+version: "2015"
+publish_date: 2015-04-28
 effective_status: active
 applicable_population: "全体人群"
 target_condition: "吸烟"
 dimensions: [lifestyle, cardiovascular]
-original_url: https://www.chinacdc.cn/
-license_note: 仅摘录公开要点供毕业设计检索演示，正式引用请核对原文
+original_url: https://www.nhc.gov.cn/xcs/c100123/201505/23c8d25282704a6c88c70c877f3b7688/files/1733196460372_76944.doc
+license_note: 原文为《中国临床戒烟指南（2015年版）》，国家卫生和计划生育委员会发布，全文载《中华健康管理学杂志》2016年第2期，DOI 10.3760/cma.j.issn.1674-0815.2016.02.003；仅摘录公开要点供毕业设计检索演示，正式引用请核对原文
 page: null
 ---
 

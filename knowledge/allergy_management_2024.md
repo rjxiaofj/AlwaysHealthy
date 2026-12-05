@@ -1,16 +1,16 @@
 ---
 source_id: KB_CN_ALLERGY_2024
 title: 食物过敏与过敏性鼻炎日常管理要点摘录
-issuing_org: 中国疾病预防控制中心慢病中心
+issuing_org: 中华医学会变态反应学分会
 document_type: guideline
-version: "2024"
-publish_date: 2024-07-01
+version: "2022"
+publish_date: 2022-02-07
 effective_status: active
 applicable_population: "全体人群"
 target_condition: "食物过敏"
 dimensions: [common, lifestyle]
-original_url: https://www.chinacdc.cn/
-license_note: 仅摘录公开要点供毕业设计检索演示，正式引用请核对原文
+original_url: https://zhebyhtjwkzz.yiigle.com/CN115330202202/index.jhtml
+license_note: 过敏性鼻炎部分据《中国变应性鼻炎诊断和治疗指南（2022年，修订版）》，中华耳鼻咽喉头颈外科杂志2022年第57卷第2期第106-129页，DOI 10.3760/cma.j.cn115330-20211228-00828；食物过敏部分据同领域公开科普要点综合整理，仅供检索演示，正式引用请核对原文
 page: null
 ---
 

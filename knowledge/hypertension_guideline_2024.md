@@ -9,8 +9,8 @@ effective_status: active
 applicable_population: "成人"
 target_condition: "高血压"
 dimensions: [cardiovascular]
-original_url: https://www.nhc.gov.cn/
-license_note: 仅摘录公开要点供毕业设计检索演示，正式引用请核对指南原文
+original_url: http://www.chl-bha.org.cn/Public/ueditor/php/upload/20240815/17236841017752.pdf
+license_note: 原文载《中华高血压杂志》2024年第32卷第7期，DOI 10.16439/j.issn.1673-7245.2024.07.002；仅摘录公开要点供毕业设计检索演示，正式引用请核对指南原文
 page: null
 ---
 

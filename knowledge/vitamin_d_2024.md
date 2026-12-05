@@ -3,14 +3,14 @@ source_id: KB_CN_VITAMIN_D_2024
 title: 维生素D缺乏与科学补充要点摘录
 issuing_org: 中国营养学会
 document_type: guideline
-version: "2024"
-publish_date: 2024-01-01
+version: "2023"
+publish_date: 2023-09-15
 effective_status: active
 applicable_population: "全体人群"
 target_condition: "维生素D缺乏"
 dimensions: [lifestyle, common]
-original_url: https://www.cnsoc.org/
-license_note: 仅摘录公开要点供毕业设计检索演示，正式引用请核对原文
+original_url: https://www.cnsoc.org/drpostand/
+license_note: 推荐摄入量据《中国居民膳食营养素参考摄入量（2023版）》（中国营养学会2023年9月发布）；仅摘录公开要点供毕业设计检索演示，正式引用请核对原文
 page: null
 ---
 
