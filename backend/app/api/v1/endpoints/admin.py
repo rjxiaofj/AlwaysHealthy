@@ -1,10 +1,12 @@
+from datetime import UTC, date, datetime, time as dtime
 from uuid import UUID
-
 from fastapi import APIRouter, Depends, File, Query, Request, UploadFile
+from fastapi.responses import Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import admin_user, db_session, request_id
 from app.core.response import ok, paged
+from app.core.timeutil import BUSINESS_TZ
 from app.db.models import User
 from app.repositories import chat as chat_repo
 from app.schemas.admin import (
@@ -19,6 +21,22 @@ from app.services import admin_service, knowledge_service
 from app.tools.knowledge_base.retriever import reload_retriever
 
 router = APIRouter(prefix="/admin", tags=["admin"])
+
+
+def _parse_day(value: str | None, *, end: bool) -> datetime | None:
+    """把 yyyy-mm-dd 解析成业务时区的日界，再转 UTC 交给查询。
+
+    日期过滤按管理员看见的日历算，不在 SQL 里对时间戳做 date()：
+    跨库语义不同，且会绕过时区。
+    """
+    if not value:
+        return None
+    try:
+        day = date.fromisoformat(value)
+    except ValueError:
+        return None
+    boundary = datetime.combine(day, dtime.max if end else dtime.min, tzinfo=BUSINESS_TZ)
+    return boundary.astimezone(UTC)
 
 
 def _apply_retriever(request: Request):
@@ -47,21 +65,22 @@ async def overview(
 @router.get("/analytics")
 async def analytics(
     request: Request,
+    days: int = Query(default=7),
     user: User = Depends(admin_user),
     session: AsyncSession = Depends(db_session),
 ):
-    """可视化看板数据：账号分布、7 日新增与登录失败曲线、审计动作 Top N、事件分级、工作流状态。"""
-    return ok(request, await admin_service.analytics(session))
+    """总览数据：四线趋势（7/14/30 天）、运行质量、最近管理操作、账号汇总。"""
+    return ok(request, await admin_service.analytics(session, days=days))
 
 
-@router.get("/audit-timeline")
-async def audit_timeline(
+@router.get("/todo")
+async def todo(
     request: Request,
     user: User = Depends(admin_user),
     session: AsyncSession = Depends(db_session),
 ):
-    """审计折线：近 14 天每个动作一条线，外加失败明细，供折线下方当日志看。"""
-    return ok(request, await admin_service.audit_timeline(session))
+    """待办浮窗：未处置事件、近 24 小时失败运行、配置风险。"""
+    return ok(request, await admin_service.todo_summary(session))
 
 
 @router.get("/incidents/overview")
@@ -143,15 +162,76 @@ async def list_audits(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     action: str | None = Query(default=None),
+    category: str | None = Query(default=None),
     actor_user_id: UUID | None = Query(default=None),
     result: str | None = Query(default=None),
+    abnormal_only: bool = Query(default=False),
+    date_from: str | None = Query(default=None),
+    date_to: str | None = Query(default=None),
     user: User = Depends(admin_user),
     session: AsyncSession = Depends(db_session),
 ):
+    """审计分页。范围固定为管理员的管理动作，另支持分类、动作、操作者、结果与时间范围过滤。"""
     items, total = await admin_service.list_audits(
-        session, page, page_size, action=action, actor_user_id=actor_user_id, result=result
+        session,
+        page,
+        page_size,
+        action=action,
+        category=category,
+        actor_user_id=actor_user_id,
+        result=result,
+        abnormal_only=abnormal_only,
+        date_from=_parse_day(date_from, end=False),
+        date_to=_parse_day(date_to, end=True),
     )
     return paged(request, items, total, page, page_size)
+
+
+@router.get("/audit-logs/categories")
+async def audit_categories(
+    request: Request,
+    user: User = Depends(admin_user),
+    session: AsyncSession = Depends(db_session),
+):
+    """审计页的筛选字典：分类与操作者。动作中文名已随每条记录返回。"""
+    return ok(
+        request,
+        {
+            "categories": admin_service.audit_categories(),
+            "actors": await admin_service.audit_actors(session),
+        },
+    )
+
+
+@router.get("/audit-logs/export")
+async def export_audits(
+    request: Request,
+    action: str | None = Query(default=None),
+    category: str | None = Query(default=None),
+    actor_user_id: UUID | None = Query(default=None),
+    result: str | None = Query(default=None),
+    abnormal_only: bool = Query(default=False),
+    date_from: str | None = Query(default=None),
+    date_to: str | None = Query(default=None),
+    user: User = Depends(admin_user),
+    session: AsyncSession = Depends(db_session),
+):
+    """CSV 导出，口径与列表一致。带 BOM，Excel 直接打开不乱码。"""
+    csv_text = await admin_service.export_audits_csv(
+        session,
+        action=action,
+        category=category,
+        actor_user_id=actor_user_id,
+        result=result,
+        abnormal_only=abnormal_only,
+        date_from=_parse_day(date_from, end=False),
+        date_to=_parse_day(date_to, end=True),
+    )
+    return Response(
+        content=csv_text.encode("utf-8"),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="audit-logs.csv"'},
+    )
 
 
 @router.get("/incidents")

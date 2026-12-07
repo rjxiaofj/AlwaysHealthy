@@ -30,10 +30,24 @@ if _DB_FILE.exists():
     _DB_FILE.unlink()
 
 import httpx
+import pytest
 import pytest_asyncio
 
+from app.core import runtime_config
 from app.db.session import SessionLocal
 from app.main import app
+
+
+@pytest.fixture(autouse=True)
+def _isolate_runtime_config(tmp_path, monkeypatch):
+    """运行时配置默认真落 backend/runtime_config.json，而那份文件是挂进容器的。
+
+    测试里调 set_and_persist / set_agent 会真的写它：跑一轮 pytest 就把线上的检索通道
+    从 .env 的 bge 改成 keyword，容器重建后悄悄降级，日志里只有 retriever_chunks 变化。
+    统一指到临时文件，任何用例都碰不到真实配置。
+    """
+    monkeypatch.setattr(runtime_config, "_RUNTIME_FILE", tmp_path / "runtime_config.json")
+    monkeypatch.setattr(runtime_config, "_overrides", {})
 
 
 @pytest_asyncio.fixture

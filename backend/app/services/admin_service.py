@@ -62,6 +62,72 @@ def _audit_dict(row) -> dict:
     }
 
 
+# 审计页的范围：只看管理员的管理动作。登录、刷新令牌、档案上传这类用户级动作
+# 仍然照常写库（总览的登录趋势依赖它们），只是不进这张页面的列表。
+AUDIT_CATEGORIES: dict[str, dict] = {
+    "account": {
+        "label": "账号管理",
+        "actions": ["register_admin", "update_user_role", "update_user_status", "delete_user"],
+    },
+    "incident": {"label": "事件处置", "actions": ["resolve_incident"]},
+    "runtime": {
+        "label": "模型与 Agent",
+        "actions": ["update_runtime_config", "update_agent_config"],
+    },
+    "knowledge": {
+        "label": "知识库",
+        "actions": [
+            "import_knowledge_source",
+            "create_knowledge_source",
+            "update_knowledge_source",
+            "delete_knowledge_source",
+            "reindex_knowledge",
+        ],
+    },
+}
+
+AUDIT_ACTION_LABELS: dict[str, str] = {
+    "register_admin": "创建管理员账号",
+    "update_user_role": "修改账号角色",
+    "update_user_status": "启用或停用账号",
+    "delete_user": "删除账号",
+    "resolve_incident": "处置安全事件",
+    "update_runtime_config": "修改模型参数",
+    "update_agent_config": "修改 Agent 配置",
+    "import_knowledge_source": "导入知识库资料",
+    "create_knowledge_source": "新建知识库资料",
+    "update_knowledge_source": "修改知识库资料",
+    "delete_knowledge_source": "删除知识库资料",
+    "reindex_knowledge": "重建知识库索引",
+}
+
+# 所有管理动作的扁平清单，总览「最近操作」与审计页共用
+ADMIN_ACTIONS: list[str] = [action for item in AUDIT_CATEGORIES.values() for action in item["actions"]]
+
+# 结果文案。库里的 result 是 success/fail/denied 这类英文枚举，页面与 CSV 都显示中文，
+# 统一从这里取，避免前端一套文案、导出又是另一套
+AUDIT_RESULT_LABELS: dict[str, str] = {
+    "success": "成功",
+    "fail": "失败",
+    "denied": "拒绝",
+    "ignored": "已忽略",
+}
+_ACTION_CATEGORY = {
+    action: key for key, item in AUDIT_CATEGORIES.items() for action in item["actions"]
+}
+
+
+def _decorate_audit(row, actor_username: str | None) -> dict:
+    data = _audit_dict(row)
+    category = _ACTION_CATEGORY.get(str(row.action), "")
+    data["actor_username"] = actor_username
+    data["action_label"] = AUDIT_ACTION_LABELS.get(str(row.action), str(row.action))
+    data["result_label"] = AUDIT_RESULT_LABELS.get(str(row.result), str(row.result))
+    data["category"] = category
+    data["category_label"] = AUDIT_CATEGORIES.get(category, {}).get("label", "其它")
+    return data
+
+
 async def list_users(
     session: AsyncSession,
     page: int,
@@ -215,13 +281,167 @@ async def list_audits(
     page_size: int,
     *,
     action: str | None = None,
+    category: str | None = None,
     actor_user_id: UUID | None = None,
     result: str | None = None,
+    abnormal_only: bool = False,
+    date_from: datetime | None = None,
+    date_to: datetime | None = None,
 ) -> tuple[list[dict], int]:
+    """审计分页。默认限定在管理动作范围内，传 category 再细分。
+
+    category 与 action 同时传时取交集：动作本身已经决定了它属于哪一类，
+    这里不再额外校验，查不到就是空。
+    """
+    actions = ADMIN_ACTIONS
+    if category:
+        actions = AUDIT_CATEGORIES.get(category, {}).get("actions", [])
+        if not actions:
+            return [], 0
     rows, total = await admin_repo.list_audits(
-        session, page, page_size, action=action, actor_user_id=actor_user_id, result=result
+        session,
+        page,
+        page_size,
+        action=action,
+        actions=actions,
+        actor_user_id=actor_user_id,
+        result=result,
+        abnormal_only=abnormal_only,
+        date_from=date_from,
+        date_to=date_to,
     )
-    return [_audit_dict(row) for row in rows], total
+    return [_decorate_audit(row, username) for row, username in rows], total
+
+
+async def audit_actors(session: AsyncSession) -> list[dict]:
+    rows = await admin_repo.admin_actors(session)
+    return [{"id": str(user_id), "username": username} for user_id, username in rows]
+
+
+def audit_categories() -> list[dict]:
+    return [{"key": key, "label": item["label"]} for key, item in AUDIT_CATEGORIES.items()]
+
+
+def _csv_cell(value: object) -> str:
+    text = "" if value is None else str(value)
+    # 逗号、引号、换行都要包起来；前置 = + - @ 的单元格加单引号，
+    # 防止 Excel 把用户可控的字段当成公式执行
+    if text.startswith(("=", "+", "-", "@")):
+        text = "'" + text
+    if any(token in text for token in (",", '"', "\n", "\r")):
+        text = '"' + text.replace('"', '""') + '"'
+    return text
+
+
+async def export_audits_csv(
+    session: AsyncSession,
+    *,
+    action: str | None = None,
+    category: str | None = None,
+    actor_user_id: UUID | None = None,
+    result: str | None = None,
+    abnormal_only: bool = False,
+    date_from: datetime | None = None,
+    date_to: datetime | None = None,
+) -> str:
+    """CSV 导出，口径与列表完全一致。带 BOM，Excel 直接双击打开不乱码。"""
+    actions = ADMIN_ACTIONS
+    if category:
+        actions = AUDIT_CATEGORIES.get(category, {}).get("actions", [])
+        if not actions:
+            return "\ufeff时间,分类,操作,结果,操作者,对象类型,对象编号,请求编号\n"
+    rows = await admin_repo.audit_rows_for_export(
+        session,
+        actions=actions,
+        action=action,
+        actor_user_id=actor_user_id,
+        result=result,
+        abnormal_only=abnormal_only,
+        date_from=date_from,
+        date_to=date_to,
+    )
+    lines = ["时间,分类,操作,结果,操作者,对象类型,对象编号,请求编号"]
+    for row, username in rows:
+        data = _decorate_audit(row, username)
+        lines.append(
+            ",".join(
+                _csv_cell(value)
+                for value in (
+                    data["created_at"],
+                    data["category_label"],
+                    data["action_label"],
+                    data["result_label"],
+                    data["actor_username"] or "系统",
+                    data["resource_type"],
+                    data["resource_id"],
+                    data["request_id"],
+                )
+            )
+        )
+    return "\ufeff" + "\n".join(lines) + "\n"
+
+
+async def todo_summary(session: AsyncSession) -> dict:
+    """管理端待办浮窗：未处置安全事件、近 24 小时失败运行、配置风险。
+
+    三块都是「现在需要动手」的事，不是趋势。数量截断到前 5 条，点进去看全量。
+    """
+    now = as_utc(datetime.now(UTC))
+    yesterday = now - timedelta(hours=24)
+    incidents, incident_total = await admin_repo.open_incidents_brief(session, limit=5)
+    failed_runs, failed_total = await admin_repo.failed_runs_brief(session, yesterday, limit=5)
+
+    risks: list[dict] = []
+    snapshot = runtime_config.snapshot()
+    if not snapshot.get("llm_api_key"):
+        risks.append(
+            {"key": "llm_key", "label": "模型未配置密钥", "detail": "咨询链路会退化成规则回答", "to": "/admin/runtime"}
+        )
+    overrides = runtime_config.agents_overview()
+    if overrides:
+        risks.append(
+            {
+                "key": "agent_override",
+                "label": f"{len(overrides)} 个 Agent 使用独立端点",
+                "detail": "模型切换后要确认这些覆盖仍然有效",
+                "to": "/admin/runtime",
+            }
+        )
+    knowledge_rows = await knowledge_repo.all_sources(session)
+    if not knowledge_rows:
+        risks.append(
+            {"key": "knowledge", "label": "知识库没有资料", "detail": "检索会没有依据", "to": "/admin/knowledge"}
+        )
+
+    return {
+        "total": incident_total + failed_total + len(risks),
+        "incidents": {
+            "total": incident_total,
+            "items": [
+                {
+                    "id": str(row.id),
+                    "title": row.incident_type,
+                    "detail": row.description,
+                    "severity": row.severity,
+                    "occurred_at": as_utc(row.occurred_at).isoformat() if row.occurred_at else None,
+                }
+                for row in incidents
+            ],
+        },
+        "failed_runs": {
+            "total": failed_total,
+            "items": [
+                {
+                    "id": str(row.id),
+                    "title": row.run_type,
+                    "detail": row.error_code or "运行失败未记录原因",
+                    "occurred_at": as_utc(row.started_at).isoformat() if row.started_at else None,
+                }
+                for row in failed_runs
+            ],
+        },
+        "config_risks": risks,
+    }
 
 
 async def list_incidents(
@@ -244,25 +464,19 @@ async def overview(session: AsyncSession) -> dict:
 
 
 # 可视化看板的时间窗口。7 天足够看出「昨天开始有人注册」这类变化，
-# 又不会把横轴挤成一堆点
+# 14 天与 30 天给管理员看更长周期的走势，横轴点数再多就挤成一团了。
 ANALYTICS_DAYS = 7
+ANALYTICS_RANGES = (7, 14, 30)
 
-# 审计折线窗口。审计动作密度比新增账号高，14 天更能看出「某类操作本周异常放大」；
-# 只画 Top 6 动作，其余并成「其它」，线太多反而糊成一团
-AUDIT_TREND_DAYS = 14
-AUDIT_TREND_TOP = 6
-AUDIT_FAILURE_LIMIT = 30
+# 总览四条线的显示顺序与文案。颜色走 CSS 变量，深浅主题自动跟随
+TREND_SERIES: list[dict[str, str]] = [
+    {"key": "login_success", "label": "登录成功", "color": "var(--color-success)"},
+    {"key": "login_fail", "label": "登录失败", "color": "var(--color-danger)"},
+    {"key": "new_users", "label": "新增账号", "color": "var(--color-info)"},
+    {"key": "runs", "label": "咨询运行", "color": "var(--color-primary)"},
+]
 
-_ROLE_LABELS = {"admin": "管理员", "user": "普通用户"}
-_STATUS_LABELS = {"active": "启用", "disabled": "停用"}
 _LEVEL_LABELS = {"critical": "严重", "high": "高", "medium": "中", "low": "低", "unknown": "未分级"}
-_WORKFLOW_LABELS = {
-    "running": "运行中",
-    "waiting_user": "等待确认",
-    "cancelled": "已取消",
-    "failed": "失败",
-    "completed": "已完成",
-}
 
 
 def _count_by_day(times, days) -> list[dict]:
@@ -277,114 +491,104 @@ def _count_by_day(times, days) -> list[dict]:
     return [{"date": day.isoformat(), "count": bucket[day]} for day in days]
 
 
-async def analytics(session: AsyncSession) -> dict:
-    now = as_utc(datetime.now(UTC))
-    today = now.astimezone(BUSINESS_TZ).date()
-    start = today - timedelta(days=ANALYTICS_DAYS - 1)
-    since = datetime.combine(start, dtime.min, tzinfo=BUSINESS_TZ).astimezone(UTC)
-    raw = await admin_repo.analytics_counts(session, since)
-    days = [start + timedelta(days=offset) for offset in range(ANALYTICS_DAYS)]
-
-    new_users = _count_by_day(raw["new_user_times"], days)
-    login_fails = _count_by_day(raw["login_fail_times"], days)
-
+def _summarize(points: list[dict], previous_total: int) -> dict:
+    """一条线自己的日均、峰值与环比。环比没有上一周期数据时返回 None，不拿 0 除。"""
+    total = sum(item["count"] for item in points)
+    peak = max(points, key=lambda item: item["count"]) if points else {"date": "", "count": 0}
+    change = None
+    if previous_total > 0:
+        change = round((total - previous_total) / previous_total, 3)
     return {
-        "range": {
-            "start": days[0].isoformat(),
-            "end": days[-1].isoformat(),
-            "days": ANALYTICS_DAYS,
-        },
-        "users_by_role": [
-            {"key": key, "label": _ROLE_LABELS.get(key, key), "value": value}
-            for key, value in sorted(raw["by_role"].items())
-        ],
-        "users_by_status": [
-            {"key": key, "label": _STATUS_LABELS.get(key, key), "value": value}
-            for key, value in sorted(raw["by_status"].items())
-        ],
-        "new_users_trend": new_users,
-        "audit_top_actions": raw["top_actions"],
-        "incidents_by_severity": [
-            {"key": key, "label": _LEVEL_LABELS.get(key, key), "value": value}
-            for key, value in sorted(raw["by_severity"].items())
-        ],
-        "workflow": [
-            {"key": key, "label": _WORKFLOW_LABELS.get(key, key), "value": value}
-            for key, value in sorted(raw["workflow"].items())
-        ],
-        "totals": {
-            "new_users": sum(item["count"] for item in new_users),
-            "login_fails": sum(item["count"] for item in login_fails),
-        },
+        "total": total,
+        "average": round(total / len(points), 2) if points else 0,
+        "peak": peak,
+        "change_rate": change,
     }
 
 
-async def audit_timeline(session: AsyncSession) -> dict:
-    """审计折线：近 AUDIT_TREND_DAYS 天每个动作一条线，按业务日归日补 0。
+async def analytics(session: AsyncSession, days: int = ANALYTICS_DAYS) -> dict:
+    """总览主图：四线趋势 + 运行质量 + 最近操作 + 账号小块。
 
-    管理员要的是「每类操作这几天各发生在什么时候、哪条线突然掉了 0 或冲高」，
-    一串平铺的行看不出来，折线才看得出来。动作数可能很多，只给 Top 6 画线，其余归「其它」。
-    失败明细单独返回，供折线下方当可点击的日志列表。
+    四条线共用一份原始时间戳，服务层按业务日归日；环比窗口取等长的上一周期。
+    这里返回的全部是账号与平台运行聚合，不碰任何健康业务数据。
     """
+    days = days if days in ANALYTICS_RANGES else ANALYTICS_DAYS
     now = as_utc(datetime.now(UTC))
     today = now.astimezone(BUSINESS_TZ).date()
-    start = today - timedelta(days=AUDIT_TREND_DAYS - 1)
+    start = today - timedelta(days=days - 1)
+    previous_start = start - timedelta(days=days)
     since = datetime.combine(start, dtime.min, tzinfo=BUSINESS_TZ).astimezone(UTC)
-    days = [start + timedelta(days=offset) for offset in range(AUDIT_TREND_DAYS)]
+    previous_since = datetime.combine(previous_start, dtime.min, tzinfo=BUSINESS_TZ).astimezone(UTC)
+    day_list = [start + timedelta(days=offset) for offset in range(days)]
+    previous_days = [previous_start + timedelta(days=offset) for offset in range(days)]
 
-    rows = await admin_repo.audit_window(session, since)
-    # 动作计数排序，决定哪些进折线、哪些归「其它」
-    action_counts: dict[str, int] = {}
-    for action, _result, _created in rows:
-        action_counts[str(action)] = action_counts.get(str(action), 0) + 1
-    ranked = [name for name, _ in sorted(action_counts.items(), key=lambda kv: (-kv[1], kv[0]))]
-    top_actions = ranked[:AUDIT_TREND_TOP]
-    has_other = len(ranked) > AUDIT_TREND_TOP
+    # 一次取两个窗口，再按切点分成当前与上一周期，少一趟数据库
+    raw = await admin_repo.trend_window(session, previous_since)
+    current_buckets = {
+        key: [item for item in values if as_utc(item) >= since] for key, values in raw.items()
+    }
+    previous_buckets = {
+        key: [item for item in values if as_utc(item) < since] for key, values in raw.items()
+    }
 
-    def bucket() -> dict[str, int]:
-        return {day.isoformat(): 0 for day in days}
+    trend = []
+    for item in TREND_SERIES:
+        points = _count_by_day(current_buckets[item["key"]], day_list)
+        prev_points = _count_by_day(previous_buckets[item["key"]], previous_days)
+        trend.append(
+            {
+                "key": item["key"],
+                "label": item["label"],
+                "color": item["color"],
+                "points": points,
+                **_summarize(points, sum(entry["count"] for entry in prev_points)),
+            }
+        )
 
-    series_map: dict[str, dict[str, int]] = {name: bucket() for name in top_actions}
-    if has_other:
-        series_map["其它"] = bucket()
-
-    for action, _result, created in rows:
-        if created is None:
+    run_rows = await admin_repo.run_quality_window(session, since)
+    run_by_day = {day.isoformat(): {"success": 0, "failed": 0} for day in day_list}
+    success_total = 0
+    failed_total = 0
+    for status, started_at in run_rows:
+        if started_at is None:
             continue
-        day = as_utc(created).astimezone(BUSINESS_TZ).date().isoformat()
-        name = str(action) if str(action) in series_map else "其它"
-        if name in series_map:
-            series_map[name][day] += 1
+        if status == "completed":
+            success_total += 1
+        elif status == "failed":
+            failed_total += 1
+        else:
+            continue
+        day = as_utc(started_at).astimezone(BUSINESS_TZ).date().isoformat()
+        if day in run_by_day:
+            run_by_day[day]["success" if status == "completed" else "failed"] += 1
 
-    series = [
-        {
-            "name": name,
-            "points": [{"date": day, "count": counts[day]} for day in (d.isoformat() for d in days)],
-        }
-        for name, counts in series_map.items()
-    ]
+    duration_rows = await admin_repo.completed_durations(session, since)
+    avg_duration = (
+        round(sum(duration_rows) / len(duration_rows), 1) if duration_rows else None
+    )
 
-    failures = await admin_repo.recent_failures(session, AUDIT_FAILURE_LIMIT)
-    failure_items = [
-        {
-            "id": str(row.id),
-            "action": row.action,
-            "result": row.result,
-            "resource_type": row.resource_type,
-            "resource_id": row.resource_id,
-            "actor_user_id": str(row.actor_user_id) if row.actor_user_id else None,
-            "request_id": row.request_id,
-            "created_at": as_utc(row.created_at).isoformat(),
-        }
-        for row in failures
-    ]
-
+    recent = await admin_repo.recent_admin_actions(session, ADMIN_ACTIONS, 8)
+    account = await admin_repo.account_summary(session)
     return {
-        "range": {"start": days[0].isoformat(), "end": days[-1].isoformat(), "days": AUDIT_TREND_DAYS},
-        "series": series,
-        "total": sum(action_counts.values()),
-        "failure_total": len(failure_items),
-        "failures": failure_items,
+        "range": {"start": day_list[0].isoformat(), "end": day_list[-1].isoformat(), "days": days},
+        "trend": trend,
+        "run_quality": {
+            "total": success_total + failed_total,
+            "success": success_total,
+            "failed": failed_total,
+            "success_rate": (
+                round(success_total / (success_total + failed_total), 3)
+                if success_total + failed_total
+                else 0.0
+            ),
+            "avg_duration_seconds": avg_duration,
+            "by_day": [
+                {"date": day, "success": value["success"], "failed": value["failed"]}
+                for day, value in run_by_day.items()
+            ],
+        },
+        "recent_actions": [_decorate_audit(row, username) for row, username in recent],
+        "account": account,
     }
 
 

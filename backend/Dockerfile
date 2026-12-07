@@ -13,16 +13,21 @@ RUN pip install -i ${PIP_INDEX_URL} -r requirements.txt
 
 # 向量检索依赖（torch、sentence-transformers、chromadb）体积大，默认不装，
 # 只有要切到 bge 通道时才 build --build-arg INSTALL_VECTOR=true。
-# torch 用 CPU 版，避免拖进 2GB+ 的 CUDA 运行时；优先从官方 CPU 轮子源装。
+# torch 用 CPU 版，避免拖进 2GB+ 的 CUDA 运行时。
+# 官方 download.pytorch.org 在部分网络下解析到 download-r2.pytorch.org 后直接
+# NameResolutionError，209 MB 轮子下到 32 MB 断流，反复重试也补不齐。默认改走阿里云
+# 镜像；它没有 PEP503 索引目录，只能用 --find-links 的平铺列表。换网络时用
+# --build-arg TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu 回到官方源。
 # 注意 chroma-hnswlib 只发布到 cp312 的预编译轮，python:3.13 下没有轮子，需要
 # 临时装 g++ 现编；编完立刻卸载编译器与头文件，避免镜像多出几百 MB 工具链。
 ARG INSTALL_VECTOR=false
-ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu
+ARG TORCH_INDEX_URL=https://mirrors.aliyun.com/pytorch-wheels/cpu/
+ARG TORCH_VERSION=2.15.0+cpu
 COPY backend/requirements-vector.txt ./
 RUN if [ "$INSTALL_VECTOR" = "true" ]; then \
         apt-get update \
         && apt-get install -y --no-install-recommends build-essential \
-        && pip install --index-url ${TORCH_INDEX_URL} --extra-index-url ${PIP_INDEX_URL} torch \
+        && pip install --find-links ${TORCH_INDEX_URL} --extra-index-url ${PIP_INDEX_URL} "torch==${TORCH_VERSION}" \
         && pip install -i ${PIP_INDEX_URL} -r requirements-vector.txt \
         && apt-get purge -y --auto-remove build-essential \
         && rm -rf /var/lib/apt/lists/* ; \

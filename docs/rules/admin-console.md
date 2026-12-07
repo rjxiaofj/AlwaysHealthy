@@ -30,14 +30,16 @@
 
 | 菜单 | 路由 | 内容 |
 | --- | --- | --- |
-| 管理员总览 | `/admin/overview` | 用户总数、管理员数、待处置事件、今日登录失败、今日新增账号、服务状态，以及近 7 天新增账号与登录失败折线、账号角色/状态分布、审计动作 Top、事件分级、工作流状态 |
+| 管理员总览 | `/admin/overview` | 主图是近 7/14/30 天四条线趋势（新增账号、登录成功、登录失败、咨询运行），下方两列是运行质量（总数/成功率/失败/平均耗时 + 按天成功失败条）与最近管理操作，最底部一条账号汇总小块；待办用独立浮窗挂在 `AdminLayout` 上，默认折叠 |
 | 账号 | `/admin/accounts` | 列表（搜索/筛选/分页）、角色变更、停用/启用、硬删除 |
 | 知识库 | `/admin/knowledge` | 资料清单（搜索/状态筛选）、新建/修改/停用/删除、正文分章节预览、索引重建 |
-| 审计 | `/admin/audit` | `security_audit_logs` 分页查询，按 action / actor / result 过滤 |
+| 审计 | `/admin/audit` | 只列管理员的管理动作，按时间范围 / 分类 / 结果（含只看异常）/ 操作者 / 动作代号筛选，明细表行内展开请求编号，可导出同口径 CSV |
 | 安全事件 | `/admin/incidents` | 列表（按 status/severity 筛选）、`open -> resolved` 处置 |
 | 模型与 Agent | `/admin/runtime` | 模型参数在线管理、Agent 清单加载状态、工作流运行统计、知识库状态 |
 
 旧 `/admin/analytics` 仅作为历史链接重定向到 `/admin/overview`，不再对应独立菜单或面板。
+
+待办浮窗与用户端的提醒浮窗同一套交互：默认只有一个按钮，展开后列未处置安全事件、近 24 小时失败运行、配置风险，每项点进去跳到对应页面；位置可拖动并记住，刷新后不回到默认点。
 
 外壳保留「返回前台」「切换主题」「退出登录」三个出口，这三个不算用户端菜单。
 
@@ -58,20 +60,23 @@
 
 ### 审计日志
 
-- `GET /admin/audit-logs` 分页返回审计记录，支持按 `action`、`actor_user_id`、`result` 过滤，按时间倒序。
+- 审计页只列管理员的管理动作，四类：账号管理（`register_admin`、`update_user_role`、`update_user_status`、`delete_user`）、事件处置（`resolve_incident`）、模型与 Agent（`update_runtime_config`、`update_agent_config`）、知识库（`import/create/update/delete_knowledge_source`、`reindex_knowledge`）。`login`、`token_refresh`、`logout`、`reassessment_request`、`document_upload/delete/reparse/apply` 照常写库（总览趋势与「今日登录失败」依赖登录审计），但不进这张列表。
+- `GET /admin/audit-logs` 分页返回审计记录，返回体带 `action_label`（动作中文名）、`category` / `category_label`（分类）与 `actor_username`。筛选参数：`action`、`category`、`actor_user_id`、`result`、`abnormal_only`、`date_from`、`date_to`（`yyyy-mm-dd`，含首尾两天）。默认按时间倒序。
+- `GET /admin/audit-logs/categories` 返回筛选字典：分类清单与操作者清单。动作中文名与分类表放后端 `admin_service.AUDIT_CATEGORIES` / `AUDIT_ACTION_LABELS`，前端不硬编码。
+- `GET /admin/audit-logs/export` 导出 CSV，筛选口径与列表完全一致，带 BOM 与列头「时间,分类,操作,结果,操作者,对象类型,对象编号,请求编号」；以 `=`、`+`、`-`、`@` 开头的单元格前置单引号，避免 Excel 当公式执行。
 - 只读，不提供删除或修改审计；审计本身只追加不覆盖。
-- `GET /admin/audit-timeline` 返回折线数据：近 14 天每个动作一条线、按业务日补 0（Top 6 动作，其余并入「其它」），并附最近 30 条失败/拒绝明细。审计页以这张折线图为主视图，失败明细紧贴折线图下方逐条可读，全部审计记录在更下方分页列表里保留，供按动作过滤排查。
+- 日期过滤按业务时区把 `yyyy-mm-dd` 解析成日界再转 UTC 查询，不在 SQL 里对时间戳做 `date()`。
 
-### 统计总览
+### 统计总览与数据看板
 
-- `GET /admin/overview` 返回：用户总数、管理员数、待处置（open）事件数、今日登录失败数、今日新增账号数。
-
-### 数据看板
-
-- `GET /admin/analytics` 返回可视化数据，后台必须有图表，不能只有一行行数字。
-- 折线：近 7 天每日新增账号。登录失败仍在总计数与安全事件里，但样本少、受扫描器影响，不画 7 日折线。
-- 条形：账号角色分布、账号状态分布、审计动作 Top N、安全事件分级、工作流运行状态。
-- 时间归日按业务时区（`BUSINESS_TZ`）算，不在 SQL 里按天分组——SQLite 与 Postgres 对带时区时间戳的 `date()` 语义不同，同一份 SQL 会切出不同日界。
+- `GET /admin/overview` 返回基础计数：用户总数、管理员数、待处置（open）事件数、今日登录失败数、今日新增账号数。它只给数字，不给图。
+- `GET /admin/analytics?days=7|14|30` 是总览页的唯一数据源，返回四块：
+  - `trend`：四条线（`login_success` 登录成功、`login_fail` 登录失败、`new_users` 新增账号、`runs` 咨询运行），每条带 `points` 与 `_summarize` 算出的 `total` / `average` / `peak` / `change_rate`（环比取等长的上一周期，上一周期为 0 时返回 `null`，不拿 0 除）。
+  - `run_quality`：运行总次数、成功、失败、成功率、平均耗时（只取 `completed` 的 `finished_at - started_at`）与 `by_day` 的成功/失败拆分。
+  - `recent_actions`：最近 8 条管理操作，动作范围与审计页共用 `ADMIN_ACTIONS`。
+  - `account`：账号总数 / 启用 / 停用 / 管理员数。
+- `GET /admin/todo` 是待办浮窗的数据源，返回三块：未处置安全事件（最多 5 条 + 总数）、近 24 小时失败运行（最多 5 条 + 总数）、配置风险（模型未配密钥 / 有 Agent 使用独立端点 / 知识库没有资料）。`total` 是三块之和。
+- 时间归日按业务时区（`BUSINESS_TZ`）在服务层算，不在 SQL 里按天分组——SQLite 与 Postgres 对带时区时间戳的 `date()` 语义不同，同一份 SQL 会切出不同日界。
 - 图表手写 SVG / div，不引图表库；颜色走 CSS 变量，深浅主题自动跟随。
 - 管理端统计小块与列表条目统一用 `.tile-card`（白底 + 可见描边 + 轻阴影），不要再用 `--color-bg-secondary` 灰底当小块背景——灰底叠在白卡片上发脏、层级也乱。
 
@@ -110,7 +115,7 @@
 8. 前端 `requiresAdmin` 守卫不是权限边界；多路首屏读取用 `Promise.allSettled` 各自降级，读失败要说「读取失败」。
 9. 不新造响应体、错误码、分页格式。列表统一 `page`、`page_size`，返回 `{items, total, page, page_size}`。
 10. 后台走独立布局，不复用 `AppLayout`。侧边栏不得出现用户端导航项，也不得出现「待办提醒」这类个人入口——管理员的个人健康入口只在前台。
-11. 后台必须有可视化数据，至少覆盖 7 日趋势与分布统计；图表不引 echarts 或其他图表库。
+11. 后台必须有可视化数据，至少覆盖 7 日趋势与分布统计；图表不引 echarts 或其他图表库。总览趋势支持 7/14/30 天切换，待办走独立浮窗，审计支持 CSV 导出——这三项都是后台的组成部分，不得为了「页面简洁」砍掉。
 
 ## 与「无后台调度」区分
 
@@ -128,13 +133,17 @@
 
 2026-12-01 强化：知识库状态补「知识源数量」与「最近同步时间」，资料清单补发布日期与入库时间，详情补「每节是否入索引」与原文链接，审计行补操作人与 request_id。详见 `docs/impact/2026-12-01-closure-and-data.md`。
 
+2026-12-06 重构：总览删服务状态块与五张分桶柱状图，改为 7/14/30 天四线趋势（新增账号、登录成功、登录失败、咨询运行，图例可点开关单条线）+ 运行质量（含按天成功/失败拆分）+ 最近管理操作 + 账号汇总小块；待办改独立浮窗 `AdminTodoFloat`（默认折叠、可拖动、位置本地记忆），数据源 `GET /admin/todo`。审计页删 `GET /admin/audit-timeline` 与折线主视图，改为只审计管理员管理动作的筛选行 + 明细表 + 行内请求编号 + CSV 导出，新增 `GET /admin/audit-logs/categories` 与 `GET /admin/audit-logs/export`，`GET /admin/audit-logs` 增加 `category` / `abnormal_only` / `date_from` / `date_to`。后端聚合集中在 `admin_service.analytics` / `todo_summary` / `export_audits_csv` 与 `repositories/admin.py` 的 `trend_window` / `run_quality_window` / `recent_admin_actions` / `account_summary` / `audit_rows_for_export`。
+
 ## 回归范围
 
-- `backend/tests/api/test_admin_console.py`：权限、字段范围、角色/状态/删除护栏、事件收敛、审计、模型参数、看板聚合。
+- `backend/tests/api/test_admin_console.py`：权限、字段范围、角色/状态/删除护栏、事件收敛、审计筛选与导出、模型参数、四线趋势与运行质量聚合、待办三项。
+- `backend/tests/api/test_report_records.py`：报告记录 CRUD、文件归档归属校验、重复归档 409、删除记录连带文件行。
 - `backend/tests/api/test_admin_knowledge.py`：知识库 401/403、编号与正文校验、`---` 注入拒绝、重复编号 409、停用后不进索引、删除、审计。
 - `backend/tests/unit/test_supervisor_intent.py`：寒暄 → `small_talk`，招呼后带身体数据/业务问题不走闲聊。
 - `backend/tests/api/test_auth_role.py`：邀请码注册这条建管理员入口。
-- `backend/tests/contract/test_frontend_types.py`：管理接口响应的字段一致性。
+- `backend/tests/contract/test_frontend_types.py`：管理接口响应的字段一致性，新接口要进 `MAPPED` 或 `NO_MODEL`。
 - `frontend/src/layouts/AdminLayout.spec.ts`：侧边栏只含管理菜单、用户端入口不出现、菜单改路由、退出登录。
-- `frontend/src/views/AdminView.spec.ts`：按路由渲染面板、看板图表、写操作、二次确认与失败降级。
+- `frontend/src/components/AdminTodoFloat.spec.ts`：待办浮窗默认折叠、展开三块、空待办、读失败降级、点条目跳转并收起。
+- `frontend/src/views/AdminView.spec.ts`：按路由渲染面板、四线趋势与范围切换、运行质量、审计筛选与导出、写操作、二次确认与失败降级。
 - `docs/rules/auth-and-isolation.md` 的越权自测清单：普通用户与未登录访问管理接口必须被拒。

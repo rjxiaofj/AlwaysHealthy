@@ -74,6 +74,8 @@ class FileOut(BaseModel):
     file_size: int
     parse_status: str
     created_at: datetime
+    # 已归档到哪条报告记录；为空表示还没归档，可以挂进任意一条记录
+    report_record_id: UUID | None = None
 
 
 class ConsentIn(BaseModel):

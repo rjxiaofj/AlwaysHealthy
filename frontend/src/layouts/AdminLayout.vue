@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import AccountPopover from '@/components/AccountPopover.vue'
+import AdminTodoFloat from '@/components/AdminTodoFloat.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import AppLogo from '@/components/AppLogo.vue'
 import MarqueeText from '@/components/MarqueeText.vue'
@@ -179,5 +180,8 @@ onMounted(() => {
         </div>
       </div>
     </transition>
+
+    <!-- 待办浮窗挂在壳上，不挂在 AdminView：切菜单不该重新挂载，否则位置会闪一下 -->
+    <AdminTodoFloat />
   </div>
 </template>

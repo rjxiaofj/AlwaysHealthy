@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { assessmentApi, planApi, reportApi, trackingApi } from '@/api'
 import type { Plan, PlanSummary, Task, TrackingSummary } from '@/api/types'
+import AppIcon from '@/components/AppIcon.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import { useToastStore } from '@/stores/toast'
 import { useToday } from '@/utils/today'
@@ -16,11 +17,15 @@ import {
   canShiftPlan,
   categoryLabel,
   daysUntil,
-  groupTasksByDate,
   isAdjustmentPending,
   isFutureTask,
 } from '@/views/planLogic'
 
+/**
+ * 健康管理：以「一个周期」为单位看执行情况。
+ * 页面只回答三件事——这个周期走到哪了、哪天做了什么、还剩哪些要补。
+ * 生成、调整、改期、取消这些低频操作收进「更多」弹层，不在首屏堆五组表单。
+ */
 const toast = useToastStore()
 const router = useRouter()
 const route = useRoute()
@@ -29,6 +34,25 @@ const selected = ref<Plan | null>(null)
 const summary = ref<TrackingSummary | null>(null)
 const loading = ref(true)
 const busy = ref(false)
+const reporting = ref(false)
+const reassessing = ref(false)
+
+const moreWrap = ref<HTMLElement | null>(null)
+const moreOpen = ref(false)
+const pendingOpen = ref(false)
+const explainOpen = ref(false)
+
+// 弹层类型：同一时间只开一个，内容按类型切换，避免五套重复的遮罩
+type DialogKey = 'create' | 'adjust' | 'shift' | 'reassess' | 'cancel' | ''
+const dialog = ref<DialogKey>('')
+const dialogTitles: Record<string, string> = {
+  create: '新建计划',
+  adjust: '生成调整版本',
+  shift: '整体改期',
+  reassess: '重新评估',
+  cancel: '取消计划',
+}
+
 const duration = ref(14)
 const goal = ref('')
 const adjustReason = ref('')
@@ -42,20 +66,8 @@ const rescheduleDate = ref('')
 const editTime = ref('')
 const editReminder = ref(true)
 const reassessReason = ref('')
-const reassessing = ref(false)
-const reporting = ref(false)
 
 const today = useToday()
-
-const grouped = computed(() => (selected.value ? groupTasksByDate(selected.value.tasks) : []))
-
-// 计划概览：覆盖维度、任务种类、各分类计数，用于计划头下方的总览卡
-const overview = computed(() => {
-  const plan = selected.value
-  if (!plan) return null
-  const base = buildPlanOverview(plan.tasks)
-  return { ...base, dimensions: plan.dimensions || [] }
-})
 
 const dimensionNames: Record<string, string> = {
   cardiovascular: '心血管',
@@ -64,29 +76,6 @@ const dimensionNames: Record<string, string> = {
   mental: '心理',
   lifestyle: '生活方式',
 }
-
-// 调整产生的草稿不会动 current_version_id，待确认版本由后端单独返回
-const pendingVersion = computed(() => selected.value?.pending_version || null)
-
-const canApprove = computed(() => !!pendingVersion.value)
-
-const pendingIsAdjustment = computed(() => isAdjustmentPending(selected.value))
-
-const adjustment = computed(() => selected.value?.adjustment || null)
-
-const canCheckin = computed(() => canCheckinPlan(selected.value))
-
-const canCancel = computed(() => canCancelPlan(selected.value))
-
-const canShift = computed(() => canShiftPlan(selected.value, today.value))
-
-const daysLeft = computed(() => {
-  const plan = selected.value
-  if (!plan) return 0
-  return daysUntil(plan.end_date, today.value)
-})
-
-const canReassess = computed(() => canReassessPlan(selected.value, daysLeft.value))
 
 const planStatusLabels: Record<string, string> = {
   draft: '草稿',
@@ -97,42 +86,234 @@ const planStatusLabels: Record<string, string> = {
   superseded: '已归档',
 }
 
-const versionStatusLabels: Record<string, string> = {
-  draft: '待确认',
-  active: '生效中',
-  superseded: '已归档',
-  cancelled: '已作废',
-  rejected: '已作废',
-}
-
 const adjustmentStatusLabels: Record<string, string> = {
   pending: '待处理',
   approved: '已确认',
   rejected: '已放弃',
 }
 
+const checkinLabels: Record<string, string> = {
+  completed: '已完成',
+  partial: '部分完成',
+  skipped: '已跳过',
+}
+
 function planStatusText(status: string) {
   return planStatusLabels[status] || status
 }
 
-// 计划状态徽标配色：执行中用主色，已完成用成功色，其余（待确认/已归档/已取消）用灰
+// 执行中用主色，其余状态一律灰，页面里不出现第三种状态色
 function planStatusTone(status: string) {
-  if (status === 'active') return 'chip-active'
-  if (status === 'completed') return 'chip-active'
-  return 'chip-muted'
-}
-
-function versionStatusText(status: string) {
-  return versionStatusLabels[status] || status
+  return status === 'active' ? 'chip-active' : 'chip-muted'
 }
 
 function adjustmentStatusText(status: string) {
   return adjustmentStatusLabels[status] || status
 }
 
-function versionGoal(content: Record<string, unknown>) {
-  const goal = content?.goal
-  return typeof goal === 'string' ? goal : ''
+function checkinLabel(status: string | null) {
+  return status ? checkinLabels[status] || status : '待完成'
+}
+
+const overview = computed(() => {
+  const plan = selected.value
+  if (!plan) return null
+  const base = buildPlanOverview(plan.tasks)
+  return { ...base, dimensions: plan.dimensions || [] }
+})
+
+const pendingVersion = computed(() => selected.value?.pending_version || null)
+const pendingIsAdjustment = computed(() => isAdjustmentPending(selected.value))
+const adjustment = computed(() => selected.value?.adjustment || null)
+const canCheckin = computed(() => canCheckinPlan(selected.value))
+const canCancel = computed(() => canCancelPlan(selected.value))
+const canShift = computed(() => canShiftPlan(selected.value, today.value))
+const canApprove = computed(() => !!pendingVersion.value)
+const canAdjust = computed(() => ['active', 'pending_review'].includes(selected.value?.status || ''))
+const canReassess = computed(() => canReassessPlan(selected.value, daysLeft.value))
+
+const daysLeft = computed(() => {
+  const plan = selected.value
+  if (!plan) return 0
+  return daysUntil(plan.end_date, today.value)
+})
+
+interface PlanDayCell {
+  date: string
+  dayNumber: number
+  weekday: number
+  tasks: Task[]
+  total: number
+  done: number
+  future: boolean
+}
+
+// 计划周期内的所有日期，任务按日期挂到格子上。7 列网格按周分行的原始数据
+const planDays = computed<PlanDayCell[]>(() => {
+  const plan = selected.value
+  if (!plan) return []
+  const start = new Date(`${plan.start_date}T00:00:00`)
+  const end = new Date(`${plan.end_date}T00:00:00`)
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end < start) return []
+
+  const byDate = new Map<string, Task[]>()
+  plan.tasks.forEach((task) => {
+    const rows = byDate.get(task.scheduled_date) || []
+    rows.push(task)
+    byDate.set(task.scheduled_date, rows)
+  })
+
+  const rows: PlanDayCell[] = []
+  const cursor = new Date(start)
+  // 后端限制 7 到 30 天，这里只防脏数据把循环拉爆
+  while (cursor <= end && rows.length < 400) {
+    const date = `${cursor.getFullYear()}-${String(cursor.getMonth() + 1).padStart(2, '0')}-${String(cursor.getDate()).padStart(2, '0')}`
+    const tasks = byDate.get(date) || []
+    rows.push({
+      date,
+      dayNumber: cursor.getDate(),
+      weekday: cursor.getDay(),
+      tasks,
+      total: tasks.length,
+      done: tasks.filter((task) => task.checkin_status === 'completed').length,
+      future: date > today.value,
+    })
+    cursor.setDate(cursor.getDate() + 1)
+  }
+  return rows
+})
+
+// 周一为一周第一天，首尾补空格，保证 7 列对齐
+const weekRows = computed<(PlanDayCell | null)[][]>(() => {
+  const days = planDays.value
+  if (!days.length) return []
+  const firstWeekday = (new Date(`${days[0].date}T00:00:00`).getDay() + 6) % 7
+  const cells: (PlanDayCell | null)[] = [...Array(firstWeekday).fill(null), ...days]
+  while (cells.length % 7 !== 0) cells.push(null)
+  const rows: (PlanDayCell | null)[][] = []
+  for (let index = 0; index < cells.length; index += 7) rows.push(cells.slice(index, index + 7))
+  return rows
+})
+
+const pickedDate = ref('')
+
+const pickedCell = computed(() => planDays.value.find((cell) => cell.date === pickedDate.value) || null)
+
+const pickedTasks = computed(() => {
+  const rows = pickedCell.value?.tasks || []
+  // 没填时间的排在最后，时间只用于排序展示，不改任务本身
+  return [...rows].sort((left, right) =>
+    (left.scheduled_time || '99:99').localeCompare(right.scheduled_time || '99:99'),
+  )
+})
+
+const todayInPlan = computed(() => planDays.value.some((cell) => cell.date === today.value))
+
+function weekdayLabel(date: string) {
+  const value = new Date(`${date}T00:00:00`)
+  if (Number.isNaN(value.getTime())) return ''
+  return `周${'日一二三四五六'[value.getDay()]}`
+}
+
+function dayBackground(cell: PlanDayCell) {
+  if (!cell.total) return cell.future ? 'transparent' : 'var(--color-bg-secondary)'
+  if (cell.done >= cell.total) return 'var(--color-primary)'
+  if (cell.done > 0) return 'color-mix(in srgb, var(--color-primary) 32%, transparent)'
+  return 'color-mix(in srgb, var(--color-primary) 9%, transparent)'
+}
+
+function dayColor(cell: PlanDayCell) {
+  return cell.total && cell.done >= cell.total ? 'var(--color-bg)' : 'var(--color-text-primary)'
+}
+
+// 用 duration_days 与剩余天数反推，避免直接按日期数组长度算（脏数据里 duration 可能和起止日期不一致）
+const cycleDay = computed(() => {
+  const duration = selected.value?.duration_days || 0
+  if (!duration) return 0
+  if (daysLeft.value < 0) return duration
+  return Math.min(duration, Math.max(0, duration - daysLeft.value))
+})
+
+const cyclePercent = computed(() => {
+  const total = selected.value?.duration_days || planDays.value.length
+  if (!total) return 0
+  return Math.min(100, Math.max(0, Math.round((cycleDay.value / total) * 100)))
+})
+
+const taskStats = computed(() => {
+  const tasks = selected.value?.tasks || []
+  const due = tasks.filter((task) => task.scheduled_date <= today.value)
+  const todayTasks = tasks.filter((task) => task.scheduled_date === today.value)
+  return {
+    total: tasks.length,
+    done: tasks.filter((task) => task.checkin_status === 'completed').length,
+    dueTotal: due.length,
+    dueDone: due.filter((task) => task.checkin_status === 'completed').length,
+    todayTotal: todayTasks.length,
+    todayDone: todayTasks.filter((task) => task.checkin_status === 'completed').length,
+  }
+})
+
+// 全勤天数只统计已经过去且有任务的日期，未来的日子不参与，避免一开始就显示 0%
+const elapsedStats = computed(() => {
+  const days = planDays.value.filter((cell) => cell.date <= today.value && cell.total > 0)
+  return { total: days.length, full: days.filter((cell) => cell.done >= cell.total).length }
+})
+
+const ringMetrics = computed(() => {
+  const taskRate = taskStats.value.dueTotal
+    ? Math.round((taskStats.value.dueDone / taskStats.value.dueTotal) * 100)
+    : 0
+  const fullRate = elapsedStats.value.total
+    ? Math.round((elapsedStats.value.full / elapsedStats.value.total) * 100)
+    : 0
+  return [
+    { key: 'cycle', label: '周期进度', percent: cyclePercent.value, radius: 78, opacity: 1 },
+    { key: 'task', label: '任务完成率', percent: taskRate, radius: 60, opacity: 0.62 },
+    { key: 'full', label: '全勤天数', percent: fullRate, radius: 42, opacity: 0.34 },
+  ]
+})
+
+function circumference(radius: number) {
+  return 2 * Math.PI * radius
+}
+
+function ringDash(percent: number, radius: number) {
+  const total = circumference(radius)
+  return `${(percent / 100) * total} ${total}`
+}
+
+const heroStats = computed(() => [
+  { label: '周期第几天', value: `${cycleDay.value}`, unit: `/ ${selected.value?.duration_days ?? 0} 天` },
+  { label: '剩余天数', value: `${Math.max(0, daysLeft.value)}`, unit: '天' },
+  { label: '已完成任务', value: `${taskStats.value.done}`, unit: `/ ${taskStats.value.total} 项` },
+  { label: '今日完成', value: `${taskStats.value.todayDone}`, unit: `/ ${taskStats.value.todayTotal} 项` },
+])
+
+const visibleMoreActions = computed(() => {
+  const actions: { key: string; label: string }[] = []
+  if (canAdjust.value) actions.push({ key: 'adjust', label: '生成调整版本' })
+  if (canShift.value) actions.push({ key: 'shift', label: '整体改期' })
+  if (selected.value?.status === 'completed') actions.push({ key: 'report', label: '生成本周期报告' })
+  if (canReassess.value) actions.push({ key: 'reassess', label: '重新评估' })
+  if (canCancel.value) actions.push({ key: 'cancel', label: '取消计划' })
+  return actions
+})
+
+function categoryShare(count: number) {
+  const total = overview.value?.byCategory.reduce((sum, bucket) => sum + bucket.count, 0) || 0
+  if (!total) return '0%'
+  return `${Math.round((count / total) * 100)}%`
+}
+
+function syncPickedDate() {
+  const days = planDays.value
+  if (!days.length) {
+    pickedDate.value = ''
+    return
+  }
+  if (days.some((cell) => cell.date === pickedDate.value)) return
+  pickedDate.value = days.some((cell) => cell.date === today.value) ? today.value : days[0].date
 }
 
 async function load(preferId?: string) {
@@ -145,10 +326,10 @@ async function load(preferId?: string) {
     selected.value = target ? await planApi.detail(target) : null
     shiftStart.value = selected.value?.start_date || ''
     shiftReason.value = ''
+    pendingOpen.value = false
+    syncPickedDate()
     await loadSummary()
   } catch (error) {
-    // 只留 finally 没有 catch 时，首屏读失败会变成没人处理的 rejection，
-    // 页面停在一片空状态，用户以为计划丢了
     toast.error(error instanceof Error ? error.message : '读取计划失败')
   } finally {
     loading.value = false
@@ -165,11 +346,31 @@ async function loadSummary() {
   summary.value = await trackingApi.summary(plan.id).catch(() => null)
 }
 
+function pickDate(date: string) {
+  pickedDate.value = date
+}
+
+function openDialog(key: DialogKey) {
+  moreOpen.value = false
+  if (key === 'adjust') adjustReason.value = ''
+  if (key === 'shift') {
+    shiftStart.value = selected.value?.start_date || ''
+    shiftReason.value = ''
+  }
+  if (key === 'reassess') reassessReason.value = ''
+  dialog.value = key
+}
+
+function closeDialog() {
+  dialog.value = ''
+}
+
 async function generate() {
   busy.value = true
   try {
     const plan = await planApi.generate(duration.value, goal.value || undefined)
     toast.success('计划草稿已生成，确认后生效')
+    closeDialog()
     await load(plan.id)
   } catch (error) {
     toast.error(error instanceof Error ? error.message : '生成失败')
@@ -252,6 +453,7 @@ async function adjust() {
   try {
     await planApi.adjust(selected.value.id, adjustReason.value.trim())
     adjustReason.value = ''
+    closeDialog()
     toast.success('已生成新版本草稿')
     await load(selected.value.id)
   } catch (error) {
@@ -271,6 +473,7 @@ async function shiftPlan() {
   busy.value = true
   try {
     selected.value = await planApi.shift(plan.id, shiftStart.value, shiftReason.value.trim() || undefined)
+    closeDialog()
     toast.success('已整体改期，任务日期同步平移')
     await load(plan.id)
   } catch (error) {
@@ -288,6 +491,7 @@ async function reassess() {
     await trackingApi.reassessment(reason)
     await assessmentApi.create()
     reassessReason.value = ''
+    closeDialog()
     toast.success('新的评估已生成，可以按新结果生成下一周期计划')
     router.push('/assessment')
   } catch (error) {
@@ -299,6 +503,7 @@ async function reassess() {
 
 async function createTrackingReport() {
   if (!selected.value) return
+  moreOpen.value = false
   reporting.value = true
   try {
     const report = await reportApi.createTracking(selected.value.id)
@@ -316,6 +521,7 @@ async function cancelPlan() {
   busy.value = true
   try {
     await planApi.cancel(selected.value.id)
+    closeDialog()
     toast.success('计划已取消')
     await load(selected.value.id)
   } catch (error) {
@@ -323,6 +529,14 @@ async function cancelPlan() {
   } finally {
     busy.value = false
   }
+}
+
+function runMore(key: string) {
+  if (key === 'report') {
+    void createTrackingReport()
+    return
+  }
+  openDialog(key as DialogKey)
 }
 
 function openFeedback(task: Task) {
@@ -378,7 +592,28 @@ async function checkin(task: Task, status: 'completed' | 'partial' | 'skipped') 
   }
 }
 
-onMounted(() => load())
+function onDocumentPointerDown(event: PointerEvent) {
+  if (!moreOpen.value) return
+  const target = event.target as Node | null
+  if (moreWrap.value && target && !moreWrap.value.contains(target)) moreOpen.value = false
+}
+
+function onDocumentKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape') return
+  if (dialog.value) closeDialog()
+  else if (moreOpen.value) moreOpen.value = false
+}
+
+onMounted(() => {
+  document.addEventListener('pointerdown', onDocumentPointerDown)
+  document.addEventListener('keydown', onDocumentKeydown)
+  void load()
+})
+
+onUnmounted(() => {
+  document.removeEventListener('pointerdown', onDocumentPointerDown)
+  document.removeEventListener('keydown', onDocumentKeydown)
+})
 </script>
 
 <template>
@@ -387,315 +622,322 @@ onMounted(() => load())
       <div class="page-head">
         <div class="min-w-0">
           <h1 class="page-title">健康管理</h1>
-          <p class="page-subtitle">
-            计划周期 7 到 30 天，未确认的版本不会生效，旧版本保留
-          </p>
+          <p class="page-subtitle">一个周期一份计划，按日打卡，指标与完成情况都留在这里</p>
         </div>
-        <div class="flex flex-wrap items-end gap-2">
-          <div>
-            <label class="label" for="duration">周期天数</label>
-            <div class="flex h-[38px] items-center gap-1">
+        <div class="flex items-center gap-2">
+          <button class="btn btn-primary" type="button" :disabled="busy" @click="openDialog('create')">新建计划</button>
+          <div v-if="selected" ref="moreWrap" class="relative">
+            <button
+              class="btn btn-ghost"
+              type="button"
+              :aria-expanded="moreOpen"
+              @click="moreOpen = !moreOpen"
+            >
+              更多
+              <AppIcon name="chevron-right" :size="14" class="rotate-90" />
+            </button>
+            <div
+              v-if="moreOpen"
+              class="glass-strong absolute right-0 top-[46px] z-30 w-[200px] rounded-[16px] p-1.5 shadow-xl"
+            >
               <button
-                v-for="option in [7, 14]"
-                :key="option"
-                class="chip chip-btn h-full"
-                :class="{ 'is-selected': duration === option }"
-                :aria-pressed="duration === option"
-                @click="duration = option"
+                v-for="action in visibleMoreActions"
+                :key="action.key"
+                class="more-item"
+                type="button"
+                @click="runMore(action.key)"
               >
-                {{ option }} 天
+                {{ action.label }}
               </button>
-              <input id="duration" v-model.number="duration" class="field h-full w-[92px]" type="number" min="7" max="30" />
+              <p v-if="!visibleMoreActions.length" class="px-2 py-2 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+                当前计划没有可执行的操作
+              </p>
             </div>
           </div>
-          <div>
-            <label class="label" for="goal">阶段目标</label>
-            <input id="goal" v-model="goal" class="field h-[38px] w-[200px]" placeholder="可留空" />
-          </div>
-          <button class="btn btn-primary h-[38px]" :disabled="busy" @click="generate">生成计划草稿</button>
         </div>
       </div>
     </section>
 
-    <div class="grid gap-4 xl:grid-cols-[240px_1fr]">
-      <aside class="glass card-pad-sm plan-rail flex flex-col">
-        <div class="flex items-center justify-between px-2 pb-2">
-          <p class="text-[12px] font-medium" :style="{ color: 'var(--color-text-secondary)' }">计划列表</p>
-          <span v-if="plans.length" class="chip chip-muted">{{ plans.length }}</span>
+    <section v-if="plans.length" class="glass card-pad-sm">
+      <div class="plan-tabs scroll-thin flex gap-2 overflow-x-auto">
+        <button
+          v-for="item in plans"
+          :key="item.id"
+          class="plan-tab shrink-0 rounded-[16px] border px-3 py-2 text-left"
+          :class="{ 'is-active': item.id === selected?.id }"
+          type="button"
+          @click="load(item.id)"
+        >
+          <span class="flex items-center gap-2">
+            <span class="max-w-[168px] truncate text-[12px] font-medium">{{ item.title }}</span>
+            <span class="chip shrink-0" :class="planStatusTone(item.status)">{{ planStatusText(item.status) }}</span>
+          </span>
+          <span class="mt-0.5 block text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+            {{ item.start_date }} 至 {{ item.end_date }}
+          </span>
+        </button>
+      </div>
+    </section>
+
+    <template v-if="selected">
+      <!-- 待确认版本改顶部提示条：不确认就不生效，所以放在计划内容之前 -->
+      <section v-if="pendingVersion" class="glass card-pad pending-banner">
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div class="min-w-0 flex-1">
+            <p class="text-[13px] font-medium">
+              待确认 v{{ pendingVersion.version_no }}
+              <span class="ml-1 font-normal" :style="{ color: 'var(--color-text-secondary)' }">
+                {{ pendingVersion.change_reason || '首次生成的计划' }}
+              </span>
+            </p>
+            <p class="mt-1 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+              共 {{ pendingVersion.tasks.length }} 项任务。确认后按这一版执行{{ pendingIsAdjustment ? '，放弃则继续用原版本' : '，不接受则计划取消' }}。
+            </p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button class="btn btn-primary" type="button" :disabled="busy" @click="approve">确认启用</button>
+            <button class="btn btn-ghost" type="button" :disabled="busy" @click="rejectPending">
+              {{ pendingIsAdjustment ? '放弃这次调整' : '不接受这份计划' }}
+            </button>
+            <button class="btn btn-ghost" type="button" @click="pendingOpen = !pendingOpen">
+              {{ pendingOpen ? '收起任务' : '查看任务' }}
+            </button>
+          </div>
         </div>
-        <EmptyState v-if="!plans.length" class="flex-1" title="暂无计划" />
-        <div v-else class="plan-list scroll-thin flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto">
-          <button
-            v-for="item in plans"
+        <ul v-if="pendingOpen" class="scroll-thin mt-3 flex max-h-56 flex-col gap-1 overflow-y-auto">
+          <li
+            v-for="item in pendingVersion.tasks"
             :key="item.id"
-            class="list-item plan-item w-full rounded-[14px] border px-3 py-2 text-left text-[12px]"
-            :class="{ 'is-selected': item.id === selected?.id }"
-            @click="load(item.id)"
+            class="flex items-center justify-between gap-2 rounded-[10px] px-2 py-1 text-[11px]"
+            :style="{ background: 'var(--color-bg-secondary)' }"
           >
-            <div class="flex items-start justify-between gap-2">
-              <p class="min-w-0 truncate font-medium">{{ item.title }}</p>
-              <span class="chip shrink-0" :class="planStatusTone(item.status)">{{ planStatusText(item.status) }}</span>
-            </div>
-            <p class="mt-1 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-              {{ item.start_date }} 至 {{ item.end_date }}
-            </p>
-          </button>
-        </div>
-      </aside>
+            <span class="truncate">{{ item.scheduled_date }} {{ item.scheduled_time || '' }} {{ item.title }}</span>
+            <button class="btn btn-ghost !px-2 !py-0.5 text-[11px]" type="button" :disabled="busy" @click="removeDraftTask(item.id)">
+              删掉
+            </button>
+          </li>
+        </ul>
+      </section>
 
-      <section v-if="selected" class="flex flex-col gap-4">
-        <div class="glass card-pad">
-          <div class="page-head">
-            <div class="min-w-0">
-              <h2 class="text-[16px] font-semibold">{{ selected.title }}</h2>
-              <p class="page-subtitle">
-                {{ selected.start_date }} 至 {{ selected.end_date }}，共 {{ selected.duration_days }} 天
-              </p>
-            </div>
-            <div class="flex flex-wrap gap-2">
-              <button v-if="canApprove" class="btn btn-primary" :disabled="busy" @click="approve">确认启用</button>
-              <button v-if="canApprove" class="btn btn-ghost" :disabled="busy" @click="rejectPending">
-                {{ pendingIsAdjustment ? '放弃这次调整' : '不接受这份计划' }}
-              </button>
-              <button v-if="canCancel" class="btn btn-ghost" :disabled="busy" @click="cancelPlan">取消计划</button>
-            </div>
-          </div>
-
-          <div v-if="overview" class="mt-3 grid gap-3 lg:grid-cols-2">
-            <!-- 总览卡：这份计划想达成什么、覆盖哪些维度、一共要做什么 -->
-            <div class="tile flex flex-col gap-2">
-              <p class="text-[11px] font-medium" :style="{ color: 'var(--color-text-tertiary)' }">这份计划要做什么</p>
-              <p class="text-[13px] leading-relaxed">
-                {{ selected.goal || '这份计划围绕评估结论安排了每日可执行的记录与调整任务。' }}
-              </p>
-              <div v-if="overview.dimensions.length" class="flex flex-wrap gap-1.5">
-                <span v-for="dim in overview.dimensions" :key="dim" class="chip chip-muted">
-                  {{ dimensionNames[dim] || dim }}
-                </span>
-              </div>
-              <p class="mt-1 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-                共 {{ overview.taskKinds.length }} 类任务，{{ selected.tasks.length }} 项按日安排
-              </p>
-            </div>
-
-            <!-- 任务构成：按分类统计，让人知道计划的重心落在哪 -->
-            <div class="tile flex flex-col gap-2">
-              <p class="text-[11px] font-medium" :style="{ color: 'var(--color-text-tertiary)' }">任务构成</p>
-              <div class="flex flex-wrap gap-2">
-                <span v-for="bucket in overview.byCategory" :key="bucket.category" class="chip chip-muted">
-                  {{ bucket.label }} {{ bucket.count }}
-                </span>
-              </div>
-              <ul class="mt-1 flex flex-col gap-1.5">
-                <li v-for="kind in overview.taskKinds" :key="kind.title" class="text-[12px]">
-                  <span class="chip chip-muted mr-1.5 align-middle">{{ categoryLabel(kind.category) }}</span>
-                  <span class="font-medium">{{ kind.title }}</span>
-                  <span v-if="kind.frequency === 'every_other_day'" class="ml-1 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">隔天</span>
-                  <span v-if="kind.description" class="block text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">{{ kind.description }}</span>
-                </li>
-              </ul>
-            </div>
-          </div>
-
-          <!-- 注意事项与依据：安全边界与资料来源，不用再去版本记录里翻 -->
-          <div v-if="selected.cautions.length || selected.basis.length" class="mt-3 grid gap-3 lg:grid-cols-2">
-            <div v-if="selected.cautions.length" class="tile">
-              <p class="text-[11px] font-medium" :style="{ color: 'var(--color-text-tertiary)' }">注意事项</p>
-              <ul class="mt-1 flex flex-col gap-1">
-                <li v-for="line in selected.cautions" :key="line" class="text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">· {{ line }}</li>
-              </ul>
-            </div>
-            <div v-if="selected.basis.length" class="tile">
-              <p class="text-[11px] font-medium" :style="{ color: 'var(--color-text-tertiary)' }">依据资料</p>
-              <ul class="mt-1 flex flex-col gap-1">
-                <li
-                  v-for="(src, i) in selected.basis"
-                  :key="`${src.title}-${i}`"
-                  class="text-[12px]"
-                  :style="{ color: 'var(--color-text-secondary)' }"
-                >
-                  · {{ src.title || '资料' }}<span v-if="src.version" :style="{ color: 'var(--color-text-tertiary)' }">（{{ src.version }}）</span>
-                </li>
-              </ul>
-            </div>
-          </div>
-
-          <div
-            v-if="pendingVersion"
-            class="tile mt-3"
-          >
-            <p class="text-[11px] leading-relaxed" :style="{ color: 'var(--color-text-secondary)' }">
-              待确认 v{{ pendingVersion.version_no }}：{{ pendingVersion.change_reason || '首次生成的计划' }}。
-              确认后任务按这一版执行{{ pendingIsAdjustment ? '，放弃则继续用原来的版本' : '，不接受则计划取消' }}。
-            </p>
-            <p class="mt-2 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-              这一版共 {{ pendingVersion.tasks.length }} 项任务，觉得多可以逐条删掉再确认
-            </p>
-            <ul class="scroll-thin mt-1 flex max-h-56 flex-col gap-1 overflow-y-auto">
-              <li
-                v-for="item in pendingVersion.tasks"
-                :key="item.id"
-                class="flex items-center justify-between gap-2 text-[11px]"
+      <!-- 周期概览：三层环看进度，右侧四个数看具体量 -->
+      <section class="glass card-pad">
+        <div class="grid items-center gap-5 lg:grid-cols-[220px_1fr]">
+          <div class="flex flex-col items-center">
+            <svg viewBox="0 0 180 180" class="h-[180px] w-[180px]" role="img" aria-label="周期进度环">
+              <g transform="rotate(-90 90 90)">
+                <circle
+                  v-for="ring in ringMetrics"
+                  :key="`track-${ring.key}`"
+                  cx="90"
+                  cy="90"
+                  :r="ring.radius"
+                  fill="none"
+                  stroke="var(--color-bg-secondary)"
+                  stroke-width="10"
+                />
+                <circle
+                  v-for="ring in ringMetrics"
+                  :key="ring.key"
+                  cx="90"
+                  cy="90"
+                  :r="ring.radius"
+                  fill="none"
+                  stroke="var(--color-primary)"
+                  :stroke-opacity="ring.opacity"
+                  stroke-width="10"
+                  stroke-linecap="round"
+                  :stroke-dasharray="ringDash(ring.percent, ring.radius)"
+                />
+              </g>
+              <text
+                x="90"
+                y="88"
+                text-anchor="middle"
+                fill="var(--color-text-primary)"
+                style="font-size: 22px; font-weight: 600"
+              >{{ ringMetrics[0].percent }}%</text>
+              <text
+                x="90"
+                y="106"
+                text-anchor="middle"
+                fill="var(--color-text-tertiary)"
+                style="font-size: 10px"
+              >周期进度</text>
+            </svg>
+            <div class="mt-2 flex w-[180px] flex-col gap-1">
+              <span
+                v-for="ring in ringMetrics"
+                :key="`legend-${ring.key}`"
+                class="flex items-center justify-between text-[11px]"
               >
-                <span class="truncate">{{ item.scheduled_date }} {{ item.scheduled_time || '' }} {{ item.title }}</span>
-                <button class="btn btn-ghost !px-2 !py-0.5 text-[11px]" :disabled="busy" @click="removeDraftTask(item.id)">
-                  删掉
-                </button>
-              </li>
-            </ul>
+                <span class="flex items-center gap-1.5" :style="{ color: 'var(--color-text-secondary)' }">
+                  <span
+                    class="h-2 w-2 rounded-full"
+                    :style="{ background: 'var(--color-primary)', opacity: ring.opacity }"
+                  />
+                  {{ ring.label }}
+                </span>
+                <span class="font-medium tabular-nums">{{ ring.percent }}%</span>
+              </span>
+            </div>
           </div>
 
-          <div v-if="canCancel" class="mt-4 flex flex-wrap items-end gap-2">
-            <div class="min-w-[220px] flex-1">
-              <label class="label" for="reason">调整原因</label>
-              <input id="reason" v-model="adjustReason" class="field" placeholder="例如：任务太多，想减少到每天两项" />
-            </div>
-            <button class="btn btn-ghost" :disabled="busy" @click="adjust">生成调整版本</button>
-          </div>
-
-          <div v-if="canShift" class="mt-4 flex flex-wrap items-end gap-2">
-            <div>
-              <label class="label" for="shift-start">新的开始日期</label>
-              <input id="shift-start" v-model="shiftStart" class="field w-[168px]" type="date" :min="today" />
-            </div>
-            <div class="min-w-[220px] flex-1">
-              <label class="label" for="shift-reason">改期原因</label>
-              <input id="shift-reason" v-model="shiftReason" class="field" placeholder="可留空，例如：下周出差，整体推迟三天" />
-            </div>
-            <button class="btn btn-ghost" :disabled="busy" @click="shiftPlan">整体改期</button>
-            <p class="w-full text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-              只平移开始与结束日期，任务内容不变；计划一旦开始或已有打卡就不能整体改期
-            </p>
-          </div>
-
-          <div v-if="adjustment" class="tile mt-4">
-            <p class="text-[12px] font-medium">这次调整合适吗</p>
-            <p class="mt-1 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-              调整原因：{{ adjustment.reason || '当时没有填写' }}
-            </p>
-            <p class="mt-1 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-              处理结果：{{ adjustmentStatusText(adjustment.status) }} · {{ new Date(adjustment.created_at).toLocaleString('zh-CN') }}
-            </p>
-            <template v-if="!adjustment.feedback">
-              <div class="mt-2 flex flex-wrap gap-2">
-                <button class="btn btn-ghost" :disabled="busy" @click="submitAdjustmentFeedback('更合适了')">更合适了</button>
-                <button class="btn btn-ghost" :disabled="busy" @click="submitAdjustmentFeedback('差别不大')">差别不大</button>
-                <button class="btn btn-ghost" :disabled="busy" @click="submitAdjustmentFeedback('还是不合适')">还是不合适</button>
+          <div class="min-w-0">
+            <div class="flex flex-wrap items-start justify-between gap-2">
+              <div class="min-w-0">
+                <h2 class="truncate text-[16px] font-semibold">{{ selected.title }}</h2>
+                <p class="page-subtitle">{{ selected.start_date }} 至 {{ selected.end_date }}，共 {{ selected.duration_days }} 天</p>
               </div>
-              <input v-model="adjustmentNote" class="field mt-2" maxlength="60" placeholder="想补充一句就写在这里，可留空" />
-            </template>
-            <p v-else class="mt-2 text-[12px]">已记录：{{ adjustment.feedback }}</p>
-          </div>
+              <span class="chip" :class="planStatusTone(selected.status)">{{ planStatusText(selected.status) }}</span>
+            </div>
 
-          <div class="mt-4">
-            <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">版本记录</p>
-            <ul class="mt-1 flex flex-col gap-1">
-              <li v-for="version in selected.versions" :key="version.id" class="flex flex-wrap items-center justify-between gap-2 text-[12px]">
-                <span>
-                  v{{ version.version_no }} · {{ versionStatusText(version.status) }}
-                  <span v-if="versionGoal(version.content)" :style="{ color: 'var(--color-text-tertiary)' }"> · 目标 {{ versionGoal(version.content) }}</span>
-                  <span v-if="version.change_reason" :style="{ color: 'var(--color-text-tertiary)' }"> · {{ version.change_reason }}</span>
-                </span>
+            <div class="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <div v-for="item in heroStats" :key="item.label" class="tile">
+                <p class="metric-label">{{ item.label }}</p>
+                <p class="mt-0.5 text-[17px] font-semibold leading-tight">
+                  {{ item.value }}
+                  <span class="text-[11px] font-normal" :style="{ color: 'var(--color-text-tertiary)' }">{{ item.unit }}</span>
+                </p>
+              </div>
+            </div>
+
+            <div v-if="overview?.dimensions.length" class="mt-3 flex flex-wrap items-center gap-1.5">
+              <span class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">覆盖维度</span>
+              <span v-for="dim in overview.dimensions" :key="dim" class="chip chip-muted">
+                {{ dimensionNames[dim] || dim }}
+              </span>
+            </div>
+            <p v-else class="mt-3 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">这份计划没有标注覆盖维度</p>
+          </div>
+        </div>
+      </section>
+
+      <div class="grid gap-4 xl:grid-cols-[1.5fr_1fr]">
+        <div class="flex min-w-0 flex-col gap-4">
+          <!-- 整周期打卡地图：7 列一周，点日期切换下方任务 -->
+          <section class="glass card-pad">
+            <div class="card-head">
+              <h2 class="card-title">周期打卡</h2>
+              <div class="flex items-center gap-2">
                 <span class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-                  {{ new Date(version.created_at).toLocaleString('zh-CN') }}
+                  点日期查看当天任务
                 </span>
-              </li>
-            </ul>
-          </div>
-        </div>
-
-        <div v-if="summary" class="glass card-pad">
-          <div class="card-head">
-            <h2 class="card-title">周期总结</h2>
-            <span class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-              {{ summary.period_start }} 至 {{ summary.period_end }}
-            </span>
-          </div>
-          <div class="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3">
-            <div>
-              <p class="metric-label">完成率</p>
-              <p class="metric-value">{{ summary.completion_rate }}%</p>
-            </div>
-            <div>
-              <p class="metric-label">已完成任务</p>
-              <p class="metric-value">{{ summary.task_completed }} / {{ summary.task_total }}</p>
-            </div>
-            <div>
-              <p class="metric-label">指标记录</p>
-              <p class="metric-value">{{ summary.metrics.length }} 项</p>
-            </div>
-          </div>
-          <ul v-if="summary.notes.length" class="mt-3 flex flex-col gap-1">
-            <li v-for="line in summary.notes" :key="line" class="text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
-              {{ line }}
-            </li>
-          </ul>
-          <ul v-if="summary.metrics.length" class="mt-3 grid gap-2 sm:grid-cols-2">
-            <li v-for="metric in summary.metrics" :key="metric.metric_code" class="tile">
-              <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">{{ metric.label }}</p>
-              <p class="text-[13px] font-medium">
-                最新 {{ metric.latest ?? '-' }} <span class="text-[11px] font-normal">{{ metric.unit }}</span>
-                <span v-if="metric.change !== null" class="ml-2 text-[11px] font-normal" :style="{ color: 'var(--color-text-tertiary)' }">
-                  首末 {{ metric.change > 0 ? '+' : '' }}{{ metric.change }}
-                </span>
-              </p>
-            </li>
-          </ul>
-          <p class="mt-2 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-            完成率只反映执行情况，不代表身体指标改善或恶化
-          </p>
-        </div>
-
-        <div v-if="canReassess" class="glass card-pad">
-          <h2 class="card-title">周期收尾</h2>
-          <p class="text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
-            {{ selected.status === 'completed' ? '这个周期已经结束。' : `距离周期结束还有 ${daysLeft} 天。` }}
-            平台不会自动帮你重新评估，也不会自动生成下一周期计划，是否继续由你决定。
-          </p>
-          <div class="mt-3 flex flex-wrap items-end gap-2">
-            <div class="min-w-[220px] flex-1">
-              <label class="label" for="reassess">重新评估的原因</label>
-              <input id="reassess" v-model="reassessReason" class="field" placeholder="例如：一个周期做完了，想看看指标有没有变化" />
-            </div>
-            <button
-              v-if="selected.status === 'completed'"
-              class="btn btn-ghost"
-              :disabled="reporting"
-              @click="createTrackingReport"
-            >
-              {{ reporting ? '生成中' : '生成本周期报告' }}
-            </button>
-            <button class="btn btn-primary" :disabled="reassessing" @click="reassess">
-              {{ reassessing ? '评估中' : '基于当前档案重新评估' }}
-            </button>
-          </div>
-          <p class="mt-2 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-            报告含完成率与指标变化，生成后在个人中心的报告列表里可以回看与导出；历史评估、报告与这个周期的打卡记录都保留
-          </p>
-        </div>
-
-        <div class="glass card-pad">
-          <h2 class="card-title">每日任务</h2>
-          <EmptyState v-if="!grouped.length" title="计划没有任务" />
-          <div v-else class="flex flex-col gap-4">
-            <div v-for="group in grouped" :key="group.date">
-              <p class="mb-2 text-[12px] font-medium" :style="{ color: group.date === today ? 'var(--color-text-primary)' : 'var(--color-text-secondary)' }">
-                {{ group.date }}{{ group.date === today ? ' 今天' : '' }}
-              </p>
-              <div class="flex flex-col gap-2">
-                <div
-                  v-for="task in group.tasks"
-                  :key="task.id"
-                  class="tile"
+                <button
+                  v-if="todayInPlan && pickedDate !== today"
+                  class="btn btn-ghost !px-2 !py-1 text-[11px]"
+                  type="button"
+                  @click="pickDate(today)"
                 >
+                  回到今天
+                </button>
+              </div>
+            </div>
+
+            <div v-if="!planDays.length" class="py-4 text-center text-[12px]" :style="{ color: 'var(--color-text-tertiary)' }">
+              这个周期还没有任务
+            </div>
+            <template v-else>
+              <div class="mb-1 grid grid-cols-7 gap-1.5">
+                <span
+                  v-for="label in ['一', '二', '三', '四', '五', '六', '日']"
+                  :key="label"
+                  class="text-center text-[10px]"
+                  :style="{ color: 'var(--color-text-tertiary)' }"
+                >{{ label }}</span>
+              </div>
+              <div class="flex flex-col gap-1.5">
+                <div v-for="(week, index) in weekRows" :key="index" class="grid grid-cols-7 gap-1.5">
+                  <button
+                    v-for="(cell, cellIndex) in week"
+                    :key="cell ? cell.date : `blank-${cellIndex}`"
+                    class="plan-day flex min-h-[54px] flex-col items-start justify-between rounded-[12px] border p-1.5 text-left"
+                    :class="cell && cell.date === pickedDate ? 'is-picked' : ''"
+                    :type="cell ? 'button' : undefined"
+                    :disabled="!cell"
+                    :data-testid="cell ? 'plan-day' : undefined"
+                    :title="cell ? `${cell.date}：完成 ${cell.done} / ${cell.total}` : undefined"
+                    :style="cell
+                      ? {
+                          background: dayBackground(cell),
+                          color: dayColor(cell),
+                          borderStyle: cell.future ? 'dashed' : 'solid',
+                          borderColor: cell.total ? 'transparent' : 'var(--color-border)',
+                          cursor: 'pointer',
+                        }
+                      : { border: '0', background: 'transparent' }"
+                    @click="cell && pickDate(cell.date)"
+                  >
+                    <template v-if="cell">
+                      <span class="flex w-full items-center justify-between text-[11px]">
+                        <span class="font-medium">{{ cell.dayNumber }}</span>
+                        <span v-if="cell.date === today" class="h-1 w-1 rounded-full" :style="{ background: 'currentColor' }" />
+                      </span>
+                      <span class="text-[10px]" :style="{ opacity: cell.total ? 0.8 : 0.7 }">
+                        {{ cell.total ? `${cell.done}/${cell.total}` : '无任务' }}
+                      </span>
+                    </template>
+                  </button>
+                </div>
+              </div>
+              <div class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-[10px]" :style="{ color: 'var(--color-text-tertiary)' }">
+                <span class="flex items-center gap-1.5"><span class="h-2.5 w-2.5 rounded-[4px]" :style="{ background: 'var(--color-primary)' }" />全部完成</span>
+                <span class="flex items-center gap-1.5"><span class="h-2.5 w-2.5 rounded-[4px]" :style="{ background: 'color-mix(in srgb, var(--color-primary) 32%, transparent)' }" />部分完成</span>
+                <span class="flex items-center gap-1.5"><span class="h-2.5 w-2.5 rounded-[4px]" :style="{ background: 'color-mix(in srgb, var(--color-primary) 9%, transparent)', border: '1px solid var(--color-border)' }" />有任务未完成</span>
+                <span class="flex items-center gap-1.5"><span class="h-2.5 w-2.5 rounded-[4px]" :style="{ background: 'var(--color-bg-secondary)' }" />无任务</span>
+              </div>
+            </template>
+          </section>
+
+          <!-- 当日任务时间轴：按时间从早到晚，打卡动作只在这一条里 -->
+          <section class="glass card-pad">
+            <div class="card-head">
+              <h2 class="card-title">
+                {{ pickedDate ? `${pickedDate} ${weekdayLabel(pickedDate)}` : '当日任务' }}
+                <span v-if="pickedDate === today" class="chip chip-muted ml-2 align-middle">今天</span>
+              </h2>
+              <span class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+                {{ pickedCell?.total ? `完成 ${pickedCell.done} / ${pickedCell.total}` : '' }}
+              </span>
+            </div>
+
+            <EmptyState
+              v-if="!pickedTasks.length"
+              :title="pickedCell?.future ? '这一天还没到' : '这一天没有任务'"
+              :description="pickedCell?.future ? '任务到当天才会显示打卡操作' : '换一天看看，或从周期打卡图上选其他日期'"
+            />
+            <ol v-else class="flex flex-col">
+              <li v-for="(task, index) in pickedTasks" :key="task.id" class="flex gap-3">
+                <div class="w-[46px] shrink-0 pt-2 text-right text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+                  {{ task.scheduled_time || '任意' }}
+                </div>
+                <div class="flex shrink-0 flex-col items-center">
+                  <span
+                    class="mt-2.5 h-2.5 w-2.5 rounded-full"
+                    :style="{
+                      background: task.checkin_status === 'completed' ? 'var(--color-primary)' : 'var(--color-bg-secondary)',
+                      border: task.checkin_status === 'completed' ? '0' : '1px solid var(--color-border)',
+                    }"
+                  />
+                  <span
+                    v-if="index < pickedTasks.length - 1"
+                    class="w-px flex-1"
+                    :style="{ background: 'var(--color-border)' }"
+                  />
+                </div>
+                <div class="tile mb-2 min-w-0 flex-1">
                   <div class="flex flex-wrap items-start justify-between gap-2">
                     <div class="min-w-0">
-                      <div class="flex items-center gap-2">
+                      <div class="flex flex-wrap items-center gap-2">
                         <span class="chip chip-muted shrink-0">{{ categoryLabel(task.category) }}</span>
                         <p class="text-[13px] font-medium">{{ task.title }}</p>
+                        <span class="chip" :class="task.checkin_status === 'completed' ? 'chip-active' : 'chip-muted'">
+                          {{ checkinLabel(task.checkin_status) }}
+                        </span>
                       </div>
                       <p class="mt-1 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-                        {{ task.scheduled_time || '任意时间' }}<span v-if="task.duration_minutes"> · {{ task.duration_minutes }} 分钟</span>
+                        <span v-if="task.duration_minutes">{{ task.duration_minutes }} 分钟 · </span>
+                        <span v-if="task.reminder_enabled">当天提醒</span>
+                        <span v-else>不提醒</span>
                       </p>
                       <p class="mt-1 text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
                         <span :style="{ color: 'var(--color-text-tertiary)' }">完成标准：</span>{{ task.completion_criteria }}
@@ -704,39 +946,34 @@ onMounted(() => load())
                         <span :style="{ color: 'var(--color-text-tertiary)' }">做法：</span>{{ task.description }}
                       </p>
                     </div>
-                    <div class="flex items-center gap-2">
-                      <span class="chip" :class="task.checkin_status === 'completed' ? 'chip-active' : 'chip-muted'">
-                        {{ task.checkin_status === 'completed' ? '已完成' : task.checkin_status === 'partial' ? '部分完成' : task.checkin_status === 'skipped' ? '已跳过' : '待完成' }}
-                      </span>
+                    <div class="flex flex-wrap items-center gap-2">
                       <template v-if="canCheckin">
-                        <span
-                          v-if="isFutureTask(task.scheduled_date, today)"
-                          class="text-[11px]"
-                          :style="{ color: 'var(--color-text-tertiary)' }"
-                        >未到日期</span>
+                        <span v-if="isFutureTask(task.scheduled_date, today)" class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">未到日期</span>
                         <template v-else>
-                          <button class="btn btn-ghost !px-2 !py-1 text-[11px]" @click="openFeedback(task)">未完成原因</button>
+                          <button class="btn btn-ghost !px-2 !py-1 text-[11px]" type="button" @click="openFeedback(task)">未完成原因</button>
                           <button
                             v-if="!task.checkin_status"
                             class="btn btn-ghost !px-2 !py-1 text-[11px]"
+                            type="button"
                             @click="openReschedule(task)"
                           >
                             调整
                           </button>
-                          <button class="btn btn-primary !px-3 !py-1 text-[11px]" :disabled="busy" @click="checkin(task, 'completed')">完成</button>
-                          <button class="btn btn-ghost !px-3 !py-1 text-[11px]" :disabled="busy" @click="checkin(task, 'skipped')">跳过</button>
+                          <button class="btn btn-primary !px-3 !py-1 text-[11px]" type="button" :disabled="busy" @click="checkin(task, 'completed')">完成</button>
+                          <button class="btn btn-ghost !px-3 !py-1 text-[11px]" type="button" :disabled="busy" @click="checkin(task, 'skipped')">跳过</button>
                         </template>
                       </template>
                       <span v-else class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">计划不在执行中，只读</span>
                     </div>
                   </div>
+
                   <div v-if="rescheduleTask === task.id" class="mt-2 flex flex-wrap items-end gap-2">
                     <div>
                       <label class="label" :for="`reschedule-${task.id}`">新的日期</label>
                       <input
                         :id="`reschedule-${task.id}`"
                         v-model="rescheduleDate"
-                        class="field w-[168px]"
+                        class="field w-[150px]"
                         type="date"
                         :min="selected.start_date > today ? selected.start_date : today"
                         :max="selected.end_date"
@@ -744,61 +981,321 @@ onMounted(() => load())
                     </div>
                     <div>
                       <label class="label" :for="`time-${task.id}`">提醒时间</label>
-                      <input :id="`time-${task.id}`" v-model="editTime" class="field w-[112px]" placeholder="HH:MM" />
+                      <input :id="`time-${task.id}`" v-model="editTime" class="field w-[104px]" placeholder="HH:MM" />
                     </div>
                     <label class="flex items-center gap-2 pb-2 text-[12px]">
                       <input v-model="editReminder" type="checkbox" />
                       当天提醒
                     </label>
-                    <button class="btn btn-primary !py-1 text-[11px]" :disabled="busy" @click="reschedule(task)">
-                      保存调整
-                    </button>
-                    <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-                      日期只能落在计划周期内，已打卡的任务不能改日期，关掉提醒后当天不再提示这个任务
+                    <button class="btn btn-primary !py-1 text-[11px]" type="button" :disabled="busy" @click="reschedule(task)">保存调整</button>
+                    <p class="w-full text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+                      日期只能落在计划周期内，已打卡的任务不能改日期
                     </p>
                   </div>
+
                   <div v-if="feedbackTask === task.id" class="mt-2">
                     <textarea v-model="feedbackText" class="field h-16 resize-none" placeholder="填写执行困难或原因，不会据此判断健康变差" />
-                    <button class="btn btn-ghost mt-2 !py-1 text-[11px]" :disabled="busy" @click="checkin(task, 'partial')">提交部分完成</button>
+                    <button class="btn btn-ghost mt-2 !py-1 text-[11px]" type="button" :disabled="busy" @click="checkin(task, 'partial')">提交部分完成</button>
                   </div>
+                </div>
+              </li>
+            </ol>
+          </section>
+
+          <section v-if="summary" class="glass card-pad">
+            <div class="card-head">
+              <h2 class="card-title">周期总结</h2>
+              <span class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+                {{ summary.period_start }} 至 {{ summary.period_end }}
+              </span>
+            </div>
+            <div class="flex flex-wrap items-end gap-x-6 gap-y-3">
+              <div>
+                <p class="metric-label">完成率</p>
+                <p class="metric-value">{{ summary.completion_rate }}%</p>
+              </div>
+              <div>
+                <p class="metric-label">已完成任务</p>
+                <p class="metric-value">{{ summary.task_completed }} / {{ summary.task_total }}</p>
+              </div>
+              <div>
+                <p class="metric-label">指标记录</p>
+                <p class="metric-value">{{ summary.metrics.length }} 项</p>
+              </div>
+              <div class="min-w-[160px] flex-1">
+                <div class="h-2 w-full overflow-hidden rounded-full" :style="{ background: 'var(--color-bg-secondary)' }">
+                  <div
+                    class="h-full rounded-full"
+                    :style="{ width: `${Math.min(100, summary.completion_rate)}%`, background: 'var(--color-primary)' }"
+                  />
                 </div>
               </div>
             </div>
+            <ul v-if="summary.notes.length" class="mt-3 flex flex-col gap-1">
+              <li v-for="line in summary.notes" :key="line" class="text-[11px]" :style="{ color: 'var(--color-text-secondary)' }">
+                {{ line }}
+              </li>
+            </ul>
+            <ul v-if="summary.metrics.length" class="mt-3 grid gap-2 sm:grid-cols-2">
+              <li v-for="metric in summary.metrics" :key="metric.metric_code" class="tile">
+                <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">{{ metric.label }}</p>
+                <p class="text-[13px] font-medium">
+                  最新 {{ metric.latest ?? '-' }} <span class="text-[11px] font-normal">{{ metric.unit }}</span>
+                  <span v-if="metric.change !== null" class="ml-2 text-[11px] font-normal" :style="{ color: 'var(--color-text-tertiary)' }">
+                    首末 {{ metric.change > 0 ? '+' : '' }}{{ metric.change }}
+                  </span>
+                </p>
+              </li>
+            </ul>
+            <p class="mt-2 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+              完成率只反映执行情况，不代表身体指标改善或恶化
+            </p>
+          </section>
+        </div>
+
+        <div class="flex min-w-0 flex-col gap-4">
+          <!-- 右栏：任务构成条形、维度、计划说明折叠 -->
+          <section class="glass card-pad">
+            <div class="card-head">
+              <h2 class="card-title">任务构成</h2>
+              <span class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+                {{ overview?.byCategory.reduce((sum, bucket) => sum + bucket.count, 0) || 0 }} 项
+              </span>
+            </div>
+            <div v-if="overview?.byCategory.length" class="flex flex-col gap-3">
+              <div v-for="bucket in overview.byCategory" :key="bucket.category">
+                <div class="flex items-center justify-between text-[12px]">
+                  <span>{{ bucket.label }}</span>
+                  <span :style="{ color: 'var(--color-text-secondary)' }">{{ bucket.count }} 项 · {{ categoryShare(bucket.count) }}</span>
+                </div>
+                <div class="mt-1 h-2 w-full overflow-hidden rounded-full" :style="{ background: 'var(--color-bg-secondary)' }">
+                  <div
+                    class="h-full rounded-full"
+                    :style="{ width: `${Math.max(4, Math.round((bucket.count / (overview.byCategory.reduce((sum, item) => sum + item.count, 0) || 1)) * 100))}%`, background: 'var(--color-primary)' }"
+                  />
+                </div>
+              </div>
+            </div>
+            <p v-else class="text-[12px]" :style="{ color: 'var(--color-text-tertiary)' }">这份计划还没有任务</p>
+
+            <div class="mt-4 border-t pt-3" :style="{ borderColor: 'var(--color-border)' }">
+              <p class="text-[11px] font-medium" :style="{ color: 'var(--color-text-tertiary)' }">覆盖维度</p>
+              <div v-if="overview?.dimensions.length" class="mt-1.5 flex flex-wrap gap-1.5">
+                <span v-for="dim in overview.dimensions" :key="dim" class="chip chip-muted">{{ dimensionNames[dim] || dim }}</span>
+              </div>
+              <p v-else class="mt-1 text-[12px]" :style="{ color: 'var(--color-text-tertiary)' }">未标注维度</p>
+            </div>
+
+            <div class="mt-4 border-t pt-3" :style="{ borderColor: 'var(--color-border)' }">
+              <button class="flex w-full items-center justify-between" type="button" @click="explainOpen = !explainOpen">
+                <span class="text-[11px] font-medium" :style="{ color: 'var(--color-text-tertiary)' }">计划说明与事项</span>
+                <AppIcon name="chevron-right" :size="14" :class="explainOpen ? 'rotate-90' : ''" />
+              </button>
+              <div v-if="explainOpen" class="mt-2 flex flex-col gap-2">
+                <p class="text-[12px] leading-relaxed">
+                  {{ selected.goal || '这份计划围绕评估结论安排了每日可执行的记录与调整任务。' }}
+                </p>
+                <div v-if="selected.cautions.length">
+                  <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">注意事项</p>
+                  <ul class="mt-1 flex flex-col gap-1">
+                    <li v-for="line in selected.cautions" :key="line" class="text-[11px]" :style="{ color: 'var(--color-text-secondary)' }">{{ line }}</li>
+                  </ul>
+                </div>
+                <div v-if="selected.basis.length">
+                  <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">依据资料</p>
+                  <ul class="mt-1 flex flex-col gap-1">
+                    <li
+                      v-for="(src, i) in selected.basis"
+                      :key="`${src.title}-${i}`"
+                      class="text-[11px]"
+                      :style="{ color: 'var(--color-text-secondary)' }"
+                    >
+                      {{ src.title || '资料' }}<span v-if="src.version" :style="{ color: 'var(--color-text-tertiary)' }">（{{ src.version }}）</span>
+                    </li>
+                  </ul>
+                </div>
+                <div v-if="overview?.taskKinds.length">
+                  <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">事项清单</p>
+                  <ul class="mt-1 flex flex-col gap-1.5">
+                    <li v-for="kind in overview.taskKinds" :key="kind.title" class="text-[11px]">
+                      <span class="chip chip-muted mr-1 align-middle">{{ categoryLabel(kind.category) }}</span>
+                      <span class="font-medium">{{ kind.title }}</span>
+                      <span v-if="kind.frequency === 'every_other_day'" class="ml-1" :style="{ color: 'var(--color-text-tertiary)' }">隔天</span>
+                    </li>
+                  </ul>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- 调整反馈：只在有调整记录时出现 -->
+          <section v-if="adjustment" class="glass card-pad">
+            <h2 class="card-title">这次调整合适吗</h2>
+            <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+              调整原因：{{ adjustment.reason || '当时没有填写' }}
+            </p>
+            <p class="mt-1 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+              处理结果：{{ adjustmentStatusText(adjustment.status) }} · {{ new Date(adjustment.created_at).toLocaleString('zh-CN') }}
+            </p>
+            <template v-if="!adjustment.feedback">
+              <div class="mt-2 flex flex-wrap gap-2">
+                <button class="btn btn-ghost !px-3 !py-1 text-[11px]" type="button" :disabled="busy" @click="submitAdjustmentFeedback('更合适了')">更合适了</button>
+                <button class="btn btn-ghost !px-3 !py-1 text-[11px]" type="button" :disabled="busy" @click="submitAdjustmentFeedback('差别不大')">差别不大</button>
+                <button class="btn btn-ghost !px-3 !py-1 text-[11px]" type="button" :disabled="busy" @click="submitAdjustmentFeedback('还是不合适')">还是不合适</button>
+              </div>
+              <input v-model="adjustmentNote" class="field mt-2" maxlength="60" placeholder="想补充一句就写在这里，可留空" />
+            </template>
+            <p v-else class="mt-2 text-[12px]">已记录：{{ adjustment.feedback }}</p>
+          </section>
+        </div>
+      </div>
+    </template>
+
+    <section v-else-if="!loading" class="glass card-pad">
+      <EmptyState title="还没有计划" description="先完成一次评估，再按周期生成计划草稿" action="去评估" @action="$router.push('/assessment')" />
+    </section>
+    <section v-else class="glass card-pad">
+      <p class="text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">加载中</p>
+    </section>
+
+    <!-- 弹层：新建、调整、改期、重新评估、取消都走同一个壳 -->
+    <transition name="fade">
+      <div v-if="dialog" class="fixed inset-0 z-50 flex items-center justify-center p-4">
+        <div class="absolute inset-0 bg-black/20" @click="closeDialog" />
+        <div class="glass-strong relative w-full max-w-[480px] rounded-[22px] p-5">
+          <div class="flex items-center justify-between gap-3">
+            <h2 class="text-[15px] font-semibold">{{ dialogTitles[dialog] }}</h2>
+            <button class="btn btn-ghost !px-2 !py-1" type="button" aria-label="关闭" @click="closeDialog">
+              <AppIcon name="close" :size="16" />
+            </button>
+          </div>
+
+          <div v-if="dialog === 'create'" class="mt-3 flex flex-col gap-3">
+            <div>
+              <label class="label" for="plan-duration">周期天数</label>
+              <div class="flex items-center gap-2">
+                <button
+                  v-for="option in [7, 14, 30]"
+                  :key="option"
+                  class="chip chip-btn"
+                  :class="{ 'is-selected': duration === option }"
+                  :aria-pressed="duration === option"
+                  type="button"
+                  @click="duration = option"
+                >
+                  {{ option }} 天
+                </button>
+                <input id="plan-duration" v-model.number="duration" class="field w-[92px]" type="number" min="7" max="30" />
+              </div>
+            </div>
+            <div>
+              <label class="label" for="plan-goal">阶段目标</label>
+              <input id="plan-goal" v-model="goal" class="field" placeholder="可留空，例如：把入睡时间稳定到 23 点前" />
+            </div>
+            <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+              生成的是待确认草稿，确认后才会按这版执行
+            </p>
+          </div>
+
+          <div v-else-if="dialog === 'adjust'" class="mt-3 flex flex-col gap-3">
+            <div>
+              <label class="label" for="plan-adjust">调整原因</label>
+              <input id="plan-adjust" v-model="adjustReason" class="field" placeholder="例如：任务太多，想减少到每天两项" />
+            </div>
+            <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+              会基于当前版本生成一份新草稿，原版本在确认前继续生效
+            </p>
+          </div>
+
+          <div v-else-if="dialog === 'shift'" class="mt-3 flex flex-col gap-3">
+            <div>
+              <label class="label" for="plan-shift-start">新的开始日期</label>
+              <input id="plan-shift-start" v-model="shiftStart" class="field" type="date" :min="today" />
+            </div>
+            <div>
+              <label class="label" for="plan-shift-reason">改期原因</label>
+              <input id="plan-shift-reason" v-model="shiftReason" class="field" placeholder="可留空，例如：下周出差，整体推迟三天" />
+            </div>
+            <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+              只平移开始与结束日期，任务内容不变；计划一旦开始或已有打卡就不能整体改期
+            </p>
+          </div>
+
+          <div v-else-if="dialog === 'reassess'" class="mt-3 flex flex-col gap-3">
+            <div>
+              <label class="label" for="plan-reassess">重新评估的原因</label>
+              <input id="plan-reassess" v-model="reassessReason" class="field" placeholder="例如：一个周期做完了，想看看指标有没有变化" />
+            </div>
+            <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+              平台不会自动发起下一周期，重新评估后可以按新结果生成计划
+            </p>
+          </div>
+
+          <div v-else-if="dialog === 'cancel'" class="mt-3 flex flex-col gap-3">
+            <p class="text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
+              取消后计划不再出现在执行列表，已有任务与打卡记录会保留，历史仍可查。这个动作不能撤回。
+            </p>
+          </div>
+
+          <div class="mt-4 flex justify-end gap-2">
+            <button class="btn btn-ghost" type="button" @click="closeDialog">先不操作</button>
+            <button v-if="dialog === 'create'" class="btn btn-primary" type="button" :disabled="busy" @click="generate">生成计划草稿</button>
+            <button v-else-if="dialog === 'adjust'" class="btn btn-primary" type="button" :disabled="busy" @click="adjust">生成调整版本</button>
+            <button v-else-if="dialog === 'shift'" class="btn btn-primary" type="button" :disabled="busy" @click="shiftPlan">整体改期</button>
+            <button v-else-if="dialog === 'reassess'" class="btn btn-primary" type="button" :disabled="reassessing" @click="reassess">
+              {{ reassessing ? '评估中' : '基于当前档案重新评估' }}
+            </button>
+            <button v-else-if="dialog === 'cancel'" class="btn btn-danger" type="button" :disabled="busy" @click="cancelPlan">确认取消计划</button>
           </div>
         </div>
-      </section>
-
-      <section v-else class="glass card-pad">
-        <EmptyState title="还没有计划" description="先完成一次评估，再按周期生成计划草稿" action="去评估" @action="$router.push('/assessment')" />
-      </section>
-    </div>
+      </div>
+    </transition>
   </div>
 </template>
 
 <style scoped>
-/* 计划列表与右侧内容同高。
-   grid 默认 stretch 会把左卡拉到与右列一致，空状态时两张卡底部自然齐平；
-   右列很长（多张卡片叠加）时用视口高度封顶并吸顶，左卡不会变成几千像素的空壳，
-   列表本身在卡内滚动 */
-.plan-rail {
-  max-height: calc(100vh - 3rem);
-}
-
-/* 宽屏右列可能很长，左卡吸顶并跟随视口，避免滚动时列表跟着消失 */
-@media (min-width: 1280px) {
-  .plan-rail {
-    position: sticky;
-    top: 1.5rem;
-  }
-}
-
-.plan-item {
+.plan-tab {
+  border-color: var(--color-border);
+  background: transparent;
   transition:
     background 140ms ease,
     border-color 140ms ease;
 }
 
-.plan-item:hover {
+.plan-tab:hover {
+  background: var(--color-surface-active);
+}
+
+.plan-tab.is-active {
+  border-color: var(--color-primary);
+  background: color-mix(in srgb, var(--color-primary) 6%, transparent);
+}
+
+.plan-day {
+  transition:
+    background 140ms ease,
+    box-shadow 140ms ease;
+}
+
+.plan-day.is-picked {
+  box-shadow: 0 0 0 2px var(--color-primary);
+}
+
+.pending-banner {
+  border-color: color-mix(in srgb, var(--color-primary) 26%, transparent);
+}
+
+.more-item {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  border-radius: 10px;
+  padding: 8px 10px;
+  font-size: 12px;
+  text-align: left;
+}
+
+.more-item:hover {
   background: var(--color-surface-active);
 }
 </style>

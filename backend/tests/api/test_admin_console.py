@@ -277,35 +277,8 @@ async def test_analytics_requires_admin(client, auth) -> None:
     assert (await client.get("/api/v1/admin/analytics", headers=auth)).status_code == 403
 
 
-async def test_audit_timeline_requires_admin(client, auth) -> None:
-    assert (await client.get("/api/v1/admin/audit-timeline", headers=auth)).status_code == 403
-
-
 async def test_incident_overview_requires_admin(client, auth) -> None:
     assert (await client.get("/api/v1/admin/incidents/overview", headers=auth)).status_code == 403
-
-
-async def test_audit_timeline_groups_actions_by_day(client, monkeypatch) -> None:
-    """审计折线：按动作分线、按天补齐；失败明细单独给出。"""
-    from datetime import date
-
-    tokens, admin_name = await _admin(client, monkeypatch)
-    # 制造一条登录失败，进失败明细
-    await client.post("/api/v1/auth/login", json={"username": admin_name, "password": "wrong-pass"})
-
-    response = await client.get("/api/v1/admin/audit-timeline", headers=_headers(tokens))
-    assert response.status_code == 200
-    data = response.json()["data"]
-
-    assert set(data) == {"range", "series", "total", "failure_total", "failures"}
-    trend = data["series"][0]["points"]
-    assert len(trend) == data["range"]["days"]
-    days = [date.fromisoformat(item["date"]) for item in trend]
-    assert days == sorted(days)
-    assert all((days[i + 1] - days[i]).days == 1 for i in range(len(days) - 1))
-    # 有登录失败 → 失败明细至少一条，且带完整 AuditLog 字段
-    assert data["failures"]
-    assert data["failure_total"] >= 1
 
 
 async def test_incident_overview_reports_resolution(client, monkeypatch, session) -> None:
@@ -358,7 +331,8 @@ async def test_incident_overview_reports_resolution(client, monkeypatch, session
     assert len(data["occurred_trend"]) == data["range"]["days"]
 
 
-async def test_analytics_returns_seven_day_series(client, monkeypatch) -> None:
+async def test_analytics_returns_four_trend_lines(client, monkeypatch) -> None:
+    """总览主图：四条线、7 天默认窗口、按天连续补 0。"""
     from datetime import date
 
     tokens, _ = await _admin(client, monkeypatch)
@@ -368,26 +342,38 @@ async def test_analytics_returns_seven_day_series(client, monkeypatch) -> None:
     assert response.status_code == 200
     data = response.json()["data"]
 
-    assert set(data) == {
-        "range",
-        "users_by_role",
-        "users_by_status",
-        "new_users_trend",
-        "audit_top_actions",
-        "incidents_by_severity",
-        "workflow",
-        "totals",
-    }
-
-    # 横轴固定 7 天且连续，缺的那天补 0，不然折线的 x 轴会跳日
-    trend = data["new_users_trend"]
-    assert len(trend) == 7
-    days = [date.fromisoformat(item["date"]) for item in trend]
-    assert days == sorted(days)
-    assert all((days[i + 1] - days[i]).days == 1 for i in range(len(days) - 1))
+    assert set(data) == {"range", "trend", "run_quality", "recent_actions", "account"}
+    assert [item["key"] for item in data["trend"]] == [
+        "login_success",
+        "login_fail",
+        "new_users",
+        "runs",
+    ]
     assert data["range"]["days"] == 7
-    assert data["range"]["start"] == trend[0]["date"]
-    assert data["range"]["end"] == trend[-1]["date"]
+    for line in data["trend"]:
+        assert len(line["points"]) == 7
+        days = [date.fromisoformat(item["date"]) for item in line["points"]]
+        assert days == sorted(days)
+        assert all((days[i + 1] - days[i]).days == 1 for i in range(len(days) - 1))
+        # 摘要跟点算得对得上：total 是各天之和，peak 是最大的那天
+        assert line["total"] == sum(item["count"] for item in line["points"])
+        assert line["peak"]["count"] == max(item["count"] for item in line["points"])
+
+
+async def test_analytics_supports_14_and_30_day_windows(client, monkeypatch) -> None:
+    tokens, _ = await _admin(client, monkeypatch)
+
+    for days in (14, 30):
+        response = await client.get(
+            "/api/v1/admin/analytics", headers=_headers(tokens), params={"days": days}
+        )
+        data = response.json()["data"]
+        assert data["range"]["days"] == days
+        assert len(data["trend"][0]["points"]) == days
+
+    # 不在白名单里的窗口回落到默认 7 天，不按用户传的值去查库
+    odd = await client.get("/api/v1/admin/analytics", headers=_headers(tokens), params={"days": 365})
+    assert odd.json()["data"]["range"]["days"] == 7
 
 
 async def test_analytics_counts_today_registration(client, monkeypatch) -> None:
@@ -398,33 +384,24 @@ async def test_analytics_counts_today_registration(client, monkeypatch) -> None:
     response = await client.get("/api/v1/admin/analytics", headers=_headers(tokens))
     data = response.json()["data"]
 
-    assert data["totals"]["new_users"] >= 1
-    assert data["new_users_trend"][-1]["count"] >= 1
-    assert any(item["key"] == "admin" for item in data["users_by_role"])
+    new_users = next(item for item in data["trend"] if item["key"] == "new_users")
+    assert new_users["total"] >= 1
+    assert new_users["points"][-1]["count"] >= 1
+    assert data["account"]["admins"] >= 1
 
 
-async def test_analytics_counts_login_failures(client, monkeypatch) -> None:
-    """登录失败仍进总计数与安全事件，但不再画成 7 日折线。"""
-    tokens, admin_name = await _admin(client, monkeypatch)
-    await client.post("/api/v1/auth/login", json={"username": admin_name, "password": "wrong-pass"})
-
-    response = await client.get("/api/v1/admin/analytics", headers=_headers(tokens))
-    data = response.json()["data"]
-
-    assert data["totals"]["login_fails"] >= 1
-    assert "login_fail_trend" not in data
-
-
-async def test_analytics_audit_top_is_sorted(client, monkeypatch) -> None:
+async def test_analytics_reports_run_quality(client, monkeypatch) -> None:
+    """运行质量：成功率与按天明细要自洽。"""
     tokens, _ = await _admin(client, monkeypatch)
 
     response = await client.get("/api/v1/admin/analytics", headers=_headers(tokens))
-    actions = response.json()["data"]["audit_top_actions"]
+    quality = response.json()["data"]["run_quality"]
 
-    assert actions, "注册管理员本身就会写一条 register_admin 审计"
-    counts = [item["count"] for item in actions]
-    assert counts == sorted(counts, reverse=True)
-    assert len(actions) <= 8
+    assert set(quality) == {"total", "success", "failed", "success_rate", "avg_duration_seconds", "by_day"}
+    assert quality["total"] == quality["success"] + quality["failed"]
+    assert len(quality["by_day"]) == 7
+    if quality["total"]:
+        assert quality["success_rate"] == round(quality["success"] / quality["total"], 3)
 
 
 # ---------- 账号停用/启用 ----------
@@ -563,6 +540,35 @@ async def test_audit_logs_list_and_filter(client, monkeypatch, session) -> None:
         "/api/v1/admin/audit-logs", headers=_headers(tokens), params={"action": "register_admin"}
     )
     assert all(item["action"] == "register_admin" for item in filtered.json()["data"]["items"])
+
+
+async def test_audit_export_uses_chinese_result_label(client, monkeypatch) -> None:
+    """CSV 是给管理员直接用 Excel 打开看的，结果列必须和页面一致显示中文。
+    留英文 success 会让人以为是另一套口径。"""
+    tokens, _ = await _admin(client, monkeypatch)
+
+    response = await client.get("/api/v1/admin/audit-logs/export", headers=_headers(tokens))
+
+    assert response.status_code == 200
+    assert "text/csv" in response.headers["content-type"]
+    text = response.content.decode("utf-8-sig")
+    header, *rows = text.strip().splitlines()
+    assert header.split(",")[3] == "结果"
+    assert rows, "导出应当至少含一条管理动作"
+    for row in rows:
+        assert row.split(",")[3] in {"成功", "失败", "拒绝", "已忽略"}, row
+
+
+async def test_audit_list_carries_result_label(client, monkeypatch) -> None:
+    """列表接口也带中文结果，前端不必自己维护一份映射表。"""
+    tokens, _ = await _admin(client, monkeypatch)
+
+    response = await client.get("/api/v1/admin/audit-logs", headers=_headers(tokens))
+
+    items = response.json()["data"]["items"]
+    assert items
+    for item in items:
+        assert item["result_label"] == {"success": "成功", "fail": "失败"}.get(item["result"], item["result"])
 
 
 # ---------- 统计总览 ----------

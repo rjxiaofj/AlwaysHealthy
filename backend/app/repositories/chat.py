@@ -11,6 +11,7 @@ from app.db.models import (
     FileAsset,
     HealthReport,
     Notification,
+    ReportRecord,
     SecurityAuditLog,
     WorkflowRun,
 )
@@ -98,9 +99,25 @@ async def notification_by_dedup(session: AsyncSession, dedup_key: str) -> Notifi
     return await session.scalar(select(Notification).where(Notification.dedup_key == dedup_key))
 
 
-async def files_of(session: AsyncSession, user_id: UUID) -> list[FileAsset]:
+async def files_of(
+    session: AsyncSession, user_id: UUID, *, report_record_id: UUID | None = None
+) -> list[FileAsset]:
+    query = select(FileAsset).where(FileAsset.user_id == user_id)
+    if report_record_id is not None:
+        query = query.where(FileAsset.report_record_id == report_record_id)
+    rows = await session.scalars(query.order_by(FileAsset.created_at.desc()))
+    return list(rows)
+
+
+async def record_of(session: AsyncSession, user_id: UUID, record_id: UUID) -> ReportRecord | None:
+    return await session.scalar(
+        select(ReportRecord).where(ReportRecord.id == record_id, ReportRecord.user_id == user_id)
+    )
+
+
+async def records_of(session: AsyncSession, user_id: UUID) -> list[ReportRecord]:
     rows = await session.scalars(
-        select(FileAsset).where(FileAsset.user_id == user_id).order_by(FileAsset.created_at.desc())
+        select(ReportRecord).where(ReportRecord.user_id == user_id).order_by(ReportRecord.created_at.desc())
     )
     return list(rows)
 

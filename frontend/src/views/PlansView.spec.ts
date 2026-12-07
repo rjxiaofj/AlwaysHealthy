@@ -32,9 +32,9 @@ vi.mock('@/api', () => ({
     patchTask: vi.fn(),
     checkin: vi.fn(),
   },
-  trackingApi: { summary: mocks.summary },
-  assessmentApi: { generate: vi.fn() },
-  reportApi: { generate: vi.fn() },
+  trackingApi: { summary: mocks.summary, reassessment: vi.fn() },
+  assessmentApi: { create: vi.fn() },
+  reportApi: { createTracking: vi.fn() },
 }))
 
 function mountPlans() {
@@ -44,7 +44,7 @@ function mountPlans() {
     routes: [{ path: '/', component: { template: '<div />' } }],
   })
   const wrapper = mount(PlansView, { global: { plugins: [pinia, router] } })
-  return { wrapper, pinia }
+  return { wrapper, pinia, router }
 }
 
 const planSummary = {
@@ -131,70 +131,205 @@ describe('计划页首屏', () => {
     const { wrapper, pinia } = mountPlans()
     await flushPromises()
 
-    expect(wrapper.text()).toContain('暂无计划')
+    expect(wrapper.text()).toContain('还没有计划')
     expect(mocks.detail).not.toHaveBeenCalled()
     expect(useToastStore(pinia).items).toHaveLength(0)
-  })
-
-  it('被收敛的旧草稿显示「已作废」，不显示原始状态值', async () => {
-    mocks.detail.mockResolvedValue({
-      ...planDetail,
-      versions: [
-        { id: 'v1', version_no: 1, status: 'cancelled', change_reason: '用户要求修改', created_at: '2026-11-01T08:00:00Z', content: {} },
-        { id: 'v2', version_no: 2, status: 'draft', change_reason: '任务太多，每天两项', created_at: '2026-11-01T09:00:00Z', content: {} },
-      ],
-      pending_version: { id: 'v2', version_no: 2, change_reason: '任务太多，每天两项', tasks: [] },
-    })
-    const { wrapper } = mountPlans()
-    await flushPromises()
-
-    expect(wrapper.text()).toContain('已作废')
-    expect(wrapper.text()).not.toContain('cancelled')
   })
 })
 
 /**
- * 计划列表要跟右侧内容框一样高。
- * happy-dom 不做真实布局，量不到像素，所以这里钉住的是「能让 grid 拉伸」的结构前提：
- * grid 不能带 items-start（那会把左卡压成内容高度，留下几十像素的缺口），
- * 左卡必须是 flex 容器、列表必须能收缩并自行滚动，撑高时才不会把卡片顶破。
+ * 健康管理页的核心是「一眼看出这个周期做到哪」：
+ * 计划切换条 + 三层进度环 + 四个数字 + 7 列打卡地图 + 当日任务时间轴。
+ * 旧页面的左栏 plan-rail 与版本记录列表已删除，这里反向钉住，避免改回去。
  */
-describe('计划列表与右列同高的结构前提', () => {
-  it('grid 不能带 items-start，否则左卡不会被拉到与右列等高', async () => {
+describe('健康管理可视化结构', () => {
+  it('顶部是计划切换条，不再是左侧固定窄栏', async () => {
     const { wrapper } = mountPlans()
     await flushPromises()
 
-    const rail = wrapper.find('.plan-rail')
-    expect(rail.exists()).toBe(true)
-    const grid = rail.element.parentElement as HTMLElement
-    expect(grid.className).not.toContain('items-start')
-    expect(grid.className).toContain('xl:grid-cols-[240px_1fr]')
+    expect(wrapper.find('.plan-rail').exists()).toBe(false)
+    const tabs = wrapper.findAll('.plan-tab')
+    expect(tabs).toHaveLength(1)
+    expect(tabs[0].text()).toContain('两周作息调整')
   })
 
-  it('左卡是纵向 flex 容器，列表可收缩并在卡内滚动', async () => {
+  it('三层进度环按周期、任务、全勤分别画弧，图例带百分比', async () => {
     const { wrapper } = mountPlans()
     await flushPromises()
 
-    const rail = wrapper.find('.plan-rail')
-    expect(rail.classes()).toContain('flex')
-    expect(rail.classes()).toContain('flex-col')
-
-    const list = rail.find('.plan-list')
-    expect(list.exists()).toBe(true)
-    // min-h-0 是 flex 子项能被压缩的前提；缺了它列表会把卡片顶到内容高度
-    expect(list.classes()).toContain('min-h-0')
-    expect(list.classes()).toContain('flex-1')
-    expect(list.classes()).toContain('overflow-y-auto')
+    const ring = wrapper.get('svg[aria-label="周期进度环"]')
+    // 三条底轨 + 三条进度弧
+    expect(ring.findAll('circle')).toHaveLength(6)
+    const text = wrapper.text()
+    expect(text).toContain('周期进度')
+    expect(text).toContain('任务完成率')
+    expect(text).toContain('全勤天数')
   })
 
-  it('空状态占满左卡剩余空间，两张空卡片底部才能齐平', async () => {
-    mocks.list.mockResolvedValue([])
+  it('四个关键数字都在首屏，不藏在弹层里', async () => {
     const { wrapper } = mountPlans()
     await flushPromises()
 
-    const rail = wrapper.find('.plan-rail')
-    const empty = rail.findComponent({ name: 'EmptyState' })
-    expect(empty.exists()).toBe(true)
-    expect(empty.classes()).toContain('flex-1')
+    const text = wrapper.text()
+    for (const label of ['周期第几天', '剩余天数', '已完成任务', '今日完成']) {
+      expect(text).toContain(label)
+    }
+  })
+
+  it('周期打卡按 7 列铺满整个计划周期', async () => {
+    mocks.detail.mockResolvedValue({
+      ...planDetail,
+      start_date: '2026-11-01',
+      end_date: '2026-11-14',
+      duration_days: 14,
+      tasks: [
+        {
+          id: 't1',
+          title: '记录晨起血压',
+          category: 'monitoring',
+          description: null,
+          scheduled_date: '2026-11-01',
+          scheduled_time: '07:30',
+          frequency: null,
+          duration_minutes: 5,
+          completion_criteria: '早上起床后测量一次',
+          checkin_type: 'boolean',
+          reminder_enabled: true,
+          status: 'pending',
+          checkin_status: 'completed',
+        },
+      ],
+    })
+    const { wrapper } = mountPlans()
+    await flushPromises()
+
+    const cells = wrapper.findAll('[data-testid="plan-day"]')
+    expect(cells).toHaveLength(14)
+    // 首格是 1 号，带着完成进度
+    expect(cells[0].text()).toContain('1')
+    expect(cells[0].text()).toContain('1/1')
+  })
+
+  it('点打卡地图上的日期会切换下方任务列表', async () => {
+    mocks.detail.mockResolvedValue({
+      ...planDetail,
+      tasks: [
+        {
+          id: 't1',
+          title: '记录晨起血压',
+          category: 'monitoring',
+          description: null,
+          scheduled_date: '2026-11-02',
+          scheduled_time: '07:30',
+          frequency: null,
+          duration_minutes: 5,
+          completion_criteria: '早上起床后测量一次',
+          checkin_type: 'boolean',
+          reminder_enabled: true,
+          status: 'pending',
+          checkin_status: null,
+        },
+        {
+          id: 't2',
+          title: '晚餐后散步',
+          category: 'exercise',
+          description: null,
+          scheduled_date: '2026-11-03',
+          scheduled_time: '19:00',
+          frequency: null,
+          duration_minutes: 20,
+          completion_criteria: '连续走 20 分钟',
+          checkin_type: 'boolean',
+          reminder_enabled: true,
+          status: 'pending',
+          checkin_status: null,
+        },
+      ],
+    })
+    const { wrapper } = mountPlans()
+    await flushPromises()
+
+    const cells = wrapper.findAll('[data-testid="plan-day"]')
+    await cells[2].trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('2026-11-03 周二')
+    expect(wrapper.text()).toContain('晚餐后散步')
+  })
+
+  it('版本记录列表已删除，待确认版本改成顶部提示条', async () => {
+    mocks.detail.mockResolvedValue({
+      ...planDetail,
+      versions: [
+        { id: 'v1', version_no: 1, status: 'cancelled', change_reason: '用户要求修改', created_at: '2026-11-01T08:00:00Z', content: {} },
+      ],
+      pending_version: {
+        id: 'v2',
+        version_no: 2,
+        change_reason: '任务太多，每天两项',
+        tasks: [{ id: 'pt1', title: '早睡', scheduled_date: '2026-11-02', scheduled_time: '23:00', duration_minutes: null }],
+      },
+    })
+    const { wrapper } = mountPlans()
+    await flushPromises()
+
+    const text = wrapper.text()
+    expect(text).not.toContain('版本记录')
+    expect(text).not.toContain('已作废')
+    expect(text).toContain('待确认 v2')
+    expect(text).toContain('任务太多，每天两项')
+  })
+
+  it('低频操作收进「更多」菜单，默认不显示调整与改期表单', async () => {
+    const { wrapper } = mountPlans()
+    await flushPromises()
+
+    const text = wrapper.text()
+    expect(text).not.toContain('调整原因')
+    expect(text).not.toContain('新的开始日期')
+
+    const moreButton = wrapper.findAll('button').find((button) => button.text().includes('更多'))!
+    await moreButton.trigger('click')
+    expect(wrapper.text()).toContain('生成调整版本')
+  })
+
+  it('新建计划走弹层，表单不在首屏常驻', async () => {
+    const { wrapper } = mountPlans()
+    await flushPromises()
+
+    const createButton = wrapper.findAll('button').find((button) => button.text() === '新建计划')!
+    await createButton.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('周期天数')
+    expect(wrapper.text()).toContain('阶段目标')
+  })
+
+  it('任务构成以条形展示分类占比，不再堆一排 chip', async () => {
+    mocks.detail.mockResolvedValue({
+      ...planDetail,
+      tasks: [
+        {
+          id: 't1',
+          title: '记录晨起血压',
+          category: 'monitoring',
+          description: null,
+          scheduled_date: '2026-11-02',
+          scheduled_time: '07:30',
+          frequency: null,
+          duration_minutes: 5,
+          completion_criteria: '早上起床后测量一次',
+          checkin_type: 'boolean',
+          reminder_enabled: true,
+          status: 'pending',
+          checkin_status: null,
+        },
+      ],
+    })
+    const { wrapper } = mountPlans()
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('任务构成')
+    expect(wrapper.text()).toContain('监测')
   })
 })

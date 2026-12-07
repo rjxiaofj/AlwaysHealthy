@@ -6,6 +6,7 @@
 - 时间用 `TIMESTAMPTZ`，存 UTC。取回后比较前用 `app/core/timeutil.py` 的 `as_utc`，sqlite 不带时区。
 - 灵活结构用 JSON，PostgreSQL 下自动变 JSONB。
 - 计划执行日期用 DATE，不用时间戳，避免时区导致跨天。
+- 字符串列宽要按真实取值定，别凭感觉写。`file_assets.mime_type` 曾是 `varchar(64)`，而 Office 三件套的标准 MIME 是 docx 71、xlsx 65、pptx 73 字符，上传一律在 Postgres 上报 `value too long for type character varying(64)`。这个 bug 藏了很久，因为**测试库是 SQLite，SQLite 不校验 varchar 长度**，上传 docx/pptx 的用例在本地全绿，只有跑到生产库才炸。凡是定长字符串列，写完先算一遍最长合法值；实在要卡长度，就补一条直接断言列宽的用例（`tests/api/test_report_records.py::test_mime_column_fits_office_types`）。
 
 ## 历史不可覆盖
 
@@ -45,13 +46,18 @@
 
 ## 资料解析
 
+- 报告记录 `report_records` 是用户自建的原件归档袋，与系统生成的 `health_reports` 分开：前者只是用户上传体检单、影像报告、医生资料的容器，不参与评估；后者是只读快照。`file_assets.report_record_id` 为空表示还没归档，可挂进任意一条本人记录；已归档到另一条记录时拒绝重复归档。
+- 上传入口在报告记录详情页；个人中心不再保留体检资料与历史报告两块，避免同一份文件有两个入口、两套状态。
 - 体检资料上传后立刻解析，状态落在 `file_assets.parse_status`：`parsed`、`unsupported`、`failed`。不存在长期停在 `pending` 的中间态。
 - `file_assets.admission_status` 记入库前的准入校验结果，通过写 `passed`。校验内容是扩展名白名单、单文件大小上限、文件头签名与扩展名一致，**不做病毒扫描**，列值不要写成 `verified` 之类让人误以为杀过毒。被拒的请求在写盘前就抛错，库里不该出现失败态。
+- 扩展名白名单：PDF、Word(docx)、PPT(pptx)、Excel(xlsx)、JPG、PNG、WEBP。旧版二进制 doc/ppt 不在白名单，直接拒绝——它们与 docx/pptx 的文件头签名不同，靠扩展名蒙混不过去。
 - 识别结果只写 `file_assets.parsed_payload`，用户逐项确认后才写 `health_metric_records`，来源记 `document`。跳过确认直接入库会让认错的数字顺着评估链路放大成错误风险等级。
 - 文本类（PDF/Word/Excel）直读文字层；PDF 没有文字层或直接上传图片时，经多模态云模型转写文字，再交 LLM 结构化。模型不可用时记 `unsupported` 并保留原件，不用模型猜字段。
 - 命中值必须落在 `app/tools/metrics.py` 的取值区间内，超出即丢弃。报告用 mg/dL 时按指标系数换算，换算后再校验区间。
 - 同一编码在一份报告里出现多次时按原文位置取最靠前的一条，其余留给用户看原文自行判断。
 - 重复确认同一份资料不会产生重复记录，测量时间取文件上传时刻，去重点在 `file_service.apply_extracted`。
+- 盘上文件先于库行写入，所以 `save_upload` 的 `commit()` 必须包 try：入库失败要 `rollback` 并 `unlink` 刚落的文件。早先没包，docx 因 MIME 超长入库失败时在 storage 里留下一份没有库行引用的孤儿文件，用户看不到也删不掉。
+- 下载必须带原始文件名。`FileResponse(path)` 只传路径时浏览器按磁盘上的随机哈希名存盘，用户拿到 `58f35a62....docx` 认不出是什么；走 `FileResponse(path, media_type=..., filename=asset.original_filename)`，中文名由 Starlette 按 RFC 5987 编码成 `filename*=utf-8''...`。
 
 ## 周期总结与阶段报告
 

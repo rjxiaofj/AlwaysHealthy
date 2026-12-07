@@ -94,7 +94,6 @@ describe('评估页首屏', () => {
     expect(wrapper.text()).toContain('健康评估')
     expect(wrapper.text()).toContain('心血管健康')
     expect(wrapper.text()).toContain('减少钠盐')
-    expect(wrapper.text()).toContain('档案 v2')
     expect(wrapper.text()).not.toContain('加载中')
     expect(useToastStore(pinia).items).toHaveLength(0)
   })
@@ -131,7 +130,7 @@ describe('评估页首屏', () => {
 
 describe('评估页历史条目', () => {
   it('点击历史条目会读取详情并替换当前评估', async () => {
-    mocks.detail.mockResolvedValue({ ...assessment, id: 'a0', rule_engine_version: 'v0.9' })
+    mocks.detail.mockResolvedValue({ ...assessment, id: 'a0', created_at: '2026-10-01T09:30:00Z' })
     const { wrapper, pinia } = mountAssessment()
     await flushPromises()
 
@@ -139,8 +138,18 @@ describe('评估页历史条目', () => {
     await flushPromises()
 
     expect(mocks.detail).toHaveBeenCalledWith('a0')
-    expect(wrapper.text()).toContain('v0.9')
+    expect(wrapper.text()).toContain(new Date('2026-10-01T09:30:00Z').toLocaleString('zh-CN'))
     expect(useToastStore(pinia).items).toHaveLength(0)
+  })
+
+  it('页面不展示规则版本、知识库版本与档案版本号', async () => {
+    const { wrapper } = mountAssessment()
+    await flushPromises()
+
+    const text = wrapper.text()
+    expect(text).not.toContain('规则版本')
+    expect(text).not.toContain('知识库版本')
+    expect(text).not.toContain('档案 v')
   })
 
   it('历史评估已被清理时给出提示，而不是点了没反应', async () => {

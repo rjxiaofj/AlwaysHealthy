@@ -46,6 +46,10 @@ curl、docker 都会往 stderr 写进度和告警。脚本开了 `$ErrorActionPr
 
 `auth.docker.io` 在部分网络下解析到不可达地址，构建到 `FROM python:3.13-slim` 就报 `failed to fetch oauth token`。这时先跑 `scripts\pull-base-images.ps1`，它从镜像站拉下四个基础镜像再打回原始标签，构建阶段命中本地镜像就不再走认证。也可以在 `~/.docker/daemon.json` 里加 `registry-mirrors`，但那要重启引擎才生效。
 
+torch 的 CPU 轮子默认走阿里云 `mirrors.aliyun.com/pytorch-wheels/cpu/`，不是官方源。官方 `download.pytorch.org` 在部分网络下会解析到 `download-r2.pytorch.org` 后直接 `NameResolutionError`，209 MB 的轮子下到 32 MB 断流，六次重试都补不齐，构建停在 `INSTALL_VECTOR=true` 那层。阿里云镜像没有 PEP503 索引目录，只能用 `--find-links` 读平铺列表，所以 Dockerfile 里是 `pip install --find-links ... "torch==2.15.0+cpu"` 而不是 `--index-url`；换网络时用 `--build-arg TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu` 回到官方源。
+
+后端 `requirements.txt` 改任何一行都会让这一层缓存失效，连带后面的向量依赖层重装 200 MB 以上的 torch。只改业务代码时不该碰依赖清单；真要加包，预留十分钟以上的构建时间。
+
 脚本按安装目录找到 `docker.exe` 后会把同目录加进 PATH，`docker-credential-desktop` 和它在一起，漏加就报凭据助手找不到。
 
 ## 起停

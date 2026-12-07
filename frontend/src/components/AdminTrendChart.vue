@@ -1,18 +1,20 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
-// 管理看板的 7 日折线：目前只画新增账号一条线，登录失败只留计数不做趋势。
-// x 轴按日期对齐，点数固定很少，直接算坐标即可。
+// 管理看板的多线趋势图。四条线共用一份日期轴，点图例可以临时藏起某条线：
+// 登录失败与咨询运行的量级差很多，叠在一起看时小值那条会被压平，
+// 藏掉大值线才能看清它的形状。藏起来的线不参与 y 轴取值，避免为了它把刻度拉高。
 const props = defineProps<{
   series: { name: string; color: string; points: { date: string; count: number }[] }[]
 }>()
 
-const HEIGHT = 216
+const HEIGHT = 232
 const PAD = { left: 36, right: 14, top: 16, bottom: 26 }
 
 const holder = ref<HTMLDivElement | null>(null)
 const width = ref(0)
 const active = ref<number | null>(null)
+const hidden = ref<Set<string>>(new Set())
 let observer: ResizeObserver | null = null
 
 onMounted(() => {
@@ -33,13 +35,16 @@ onBeforeUnmount(() => {
 
 const labels = computed(() => props.series[0]?.points.map((point) => point.date) ?? [])
 
+const visible = computed(() => props.series.filter((item) => !hidden.value.has(item.name)))
+
+// 至少给 4 的刻度：全是 0 或只有一两个点时不至于整张图贴着底边
 const yMax = computed(() => {
   const peak = Math.max(
     0,
-    ...props.series.flatMap((item) => item.points.map((point) => point.count)),
+    ...visible.value.flatMap((item) => item.points.map((point) => point.count)),
   )
-  // 全是 0 时给个 4 的刻度，否则整张图贴到底部看不出网格
-  return Math.max(4, peak)
+  const nice = peak <= 4 ? 4 : Math.ceil(peak / 4) * 4
+  return nice
 })
 
 const plotW = computed(() => Math.max(120, (width.value || 480) - PAD.left - PAD.right))
@@ -52,7 +57,6 @@ function xOf(index: number): number {
   return PAD.left + (plotW.value * index) / (count - 1)
 }
 
-// 5 条横向网格（0 到最大值均分），都比 0 值线更淡
 const gridLines = computed(() =>
   Array.from({ length: 5 }, (_, index) => {
     const value = Math.round((yMax.value * index) / 4)
@@ -65,7 +69,7 @@ function yOf(count: number): number {
 }
 
 const paths = computed(() =>
-  props.series.map((item) => ({
+  visible.value.map((item) => ({
     ...item,
     d: item.points
       .map((point, index) => `${index === 0 ? 'M' : 'L'}${xOf(index)},${yOf(point.count)}`)
@@ -73,11 +77,19 @@ const paths = computed(() =>
   })),
 )
 
+// x 轴标签在 30 天时不能全画，挤成一团；按可用宽度决定隔几个画一个
+const labelStep = computed(() => {
+  const count = labels.value.length
+  if (count <= 8) return 1
+  const budget = Math.max(3, Math.floor(plotW.value / 64))
+  return Math.ceil(count / budget)
+})
+
 const hoveredIndex = computed(() => active.value)
 const tooltipLeft = computed(() => {
   if (active.value === null) return 0
   const x = xOf(active.value)
-  return Math.min(Math.max(x, 70), Math.max(plotW.value + PAD.left - 70, 70))
+  return Math.min(Math.max(x, 84), Math.max(plotW.value + PAD.left - 84, 84))
 })
 
 function handleMove(event: PointerEvent) {
@@ -94,15 +106,32 @@ function shortDate(value: string): string {
   const parts = value.split('-')
   return parts.length === 3 ? `${Number(parts[1])}/${Number(parts[2])}` : value
 }
+
+function toggle(name: string) {
+  const next = new Set(hidden.value)
+  // 全部藏掉就等于空白图，留最后一条可见
+  if (next.has(name)) next.delete(name)
+  else if (visible.value.length > 1) next.add(name)
+  hidden.value = next
+}
 </script>
 
 <template>
   <div>
-    <div class="mb-3 flex flex-wrap items-center gap-4">
-      <span v-for="item in series" :key="item.name" class="flex items-center gap-1.5 text-[11px]">
+    <div class="mb-3 flex flex-wrap items-center gap-2">
+      <button
+        v-for="item in series"
+        :key="item.name"
+        type="button"
+        class="flex items-center gap-1.5 rounded-full px-2 py-1 text-[11px] transition-opacity"
+        :class="hidden.has(item.name) ? 'opacity-40' : ''"
+        :aria-pressed="!hidden.has(item.name)"
+        :title="hidden.has(item.name) ? `显示${item.name}` : `隐藏${item.name}`"
+        @click="toggle(item.name)"
+      >
         <span class="h-2 w-2 rounded-full" :style="{ background: item.color }" />
         <span :style="{ color: 'var(--color-text-secondary)' }">{{ item.name }}</span>
-      </span>
+      </button>
     </div>
 
     <div
@@ -142,16 +171,17 @@ function shortDate(value: string): string {
           </text>
         </g>
 
-        <text
-          v-for="(label, index) in labels"
-          :key="`x-${label}`"
-          class="chart-label"
-          :x="xOf(index)"
-          :y="HEIGHT - 8"
-          text-anchor="middle"
-        >
-          {{ shortDate(label) }}
-        </text>
+        <template v-for="(label, index) in labels" :key="`x-${label}`">
+          <text
+            v-if="index % labelStep === 0 || index === labels.length - 1"
+            class="chart-label"
+            :x="xOf(index)"
+            :y="HEIGHT - 8"
+            text-anchor="middle"
+          >
+            {{ shortDate(label) }}
+          </text>
+        </template>
 
         <line
           v-if="hoveredIndex !== null"
@@ -171,7 +201,7 @@ function shortDate(value: string): string {
             :style="{ fill: item.color }"
             :cx="xOf(index)"
             :cy="yOf(point.count)"
-            :r="hoveredIndex === index ? 4 : 2.6"
+            :r="hoveredIndex === index ? 4 : 2.4"
           />
         </g>
       </svg>
@@ -190,7 +220,7 @@ function shortDate(value: string): string {
         :style="{ left: `${tooltipLeft}px`, top: '4px' }"
       >
         <p class="chart-tooltip-title">{{ labels[hoveredIndex] }}</p>
-        <p v-for="item in series" :key="item.name" class="chart-tooltip-row">
+        <p v-for="item in series" :key="item.name" class="chart-tooltip-row" :class="{ 'opacity-40': hidden.has(item.name) }">
           <span :style="{ color: item.color }">{{ item.name }}</span>
           <span class="tabular-nums">{{ item.points[hoveredIndex]?.count ?? 0 }}</span>
         </p>

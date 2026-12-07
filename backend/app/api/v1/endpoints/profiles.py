@@ -193,5 +193,11 @@ async def download_file(
     user: User = Depends(current_user),
     session: AsyncSession = Depends(db_session),
 ):
-    path = await file_service.resolve_download(session, user.id, file_id)
-    return FileResponse(path)
+    # 必须带上 filename，否则浏览器存成磁盘上的随机哈希名，用户认不出是什么文件
+    path, asset = await file_service.resolve_file(session, user.id, file_id)
+    return FileResponse(
+        path,
+        media_type=asset.mime_type,
+        filename=asset.original_filename,
+        content_disposition_type="attachment",
+    )

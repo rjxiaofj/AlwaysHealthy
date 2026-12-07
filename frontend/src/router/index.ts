@@ -22,6 +22,8 @@ const userRoutes: RouteRecordRaw[] = [
       { path: 'plans', name: 'plans', component: () => import('@/views/PlansView.vue') },
       { path: 'trends', name: 'trends', component: () => import('@/views/TrendsView.vue') },
       { path: 'reports', name: 'reports', component: () => import('@/views/ReportsView.vue') },
+      // 报告记录详情要排在 /reports/:id 前面：虽然两者前缀不同，但先注册固定路径更不容易被吃掉
+      { path: 'reports/records/:id', name: 'report-record', component: () => import('@/views/ReportRecordView.vue') },
       { path: 'profile', name: 'profile', component: () => import('@/views/ProfileView.vue') },
       { path: 'reminders', name: 'reminders', component: () => import('@/views/RemindersView.vue') },
       { path: 'reports/:id', name: 'report', component: () => import('@/views/ReportDetailView.vue') },

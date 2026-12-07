@@ -39,6 +39,7 @@ from app.schemas.health import (
     UserOut,
 )
 from app.schemas.plan import AdjustmentOut, PendingTaskOut, PendingVersionOut, PlanOut, TaskOut, VersionOut
+from app.schemas.report import ReportRecordDetailOut, ReportRecordOut
 from app.schemas.tracking import SummaryOut, TrendOut, TrendPoint
 from app.schemas.wearable import WearableStatusOut, WearableSyncOut
 from tests.helpers import activate_plan
@@ -123,6 +124,8 @@ MAPPED: dict[str, type[BaseModel]] = {
     "ChatMessage": MessageOut,
     "RunInfo": RunOut,
     "ReportDetail": ReportOut,
+    "ReportRecord": ReportRecordOut,
+    "ReportRecordDetail": ReportRecordDetailOut,
     "Reminder": ReminderOut,
     "FileItem": FileOut,
     "Trend": TrendOut,
@@ -158,9 +161,17 @@ NO_MODEL: dict[str, str] = {
     "AdminOverview": "admin_repo.overview_counts 拼 dict，运行时见 test_admin_overview_keys",
     "AuditLog": "admin_service._audit_dict 拼 dict，运行时见 test_admin_audit_keys",
     "AdminAnalytics": "admin_service.analytics 拼 dict，运行时见 test_admin_analytics_keys",
+    "AdminTrendSeries": "AdminAnalytics.trend 的每条线，后端把摘要一起算好，无独立模型",
+    "AdminRunQuality": "AdminAnalytics.run_quality，后端按天聚合后拼 dict",
+    "AdminRunQualityDay": "run_quality.by_day 的每一天",
+    "AdminAccountSummary": "admin_repo.account_summary 拼 dict",
+    "AdminTodo": "admin_service.todo_summary 拼 dict，运行时见 test_admin_todo_keys",
+    "AdminTodoIncident": "todo.incidents.items 的条目，字段由 todo_summary 截取",
+    "AdminTodoRun": "todo.failed_runs.items 的条目，同上",
+    "AdminConfigRisk": "todo.config_risks 的条目，配置检查在服务层",
+    "AdminAuditFilterOptions": "审计筛选下拉的数据，运行时见 test_admin_audit_filter_options_keys",
     "AnalyticsBucket": "AdminAnalytics 的分桶内部结构，后端 _LEVEL_LABELS 等映射拼 dict",
     "AnalyticsDay": "AdminAnalytics 折线上的点，后端 _count_by_day 拼 dict",
-    "AuditTimeline": "admin_service.audit_timeline 拼 dict，运行时见 test_admin_audit_timeline_keys",
     "IncidentOverview": "admin_service.incident_overview 拼 dict，运行时见 test_admin_incident_overview_keys",
     "AdminKnowledgeList": "knowledge_service.list_sources 拼 dict，运行时见 test_admin_knowledge_list_keys",
     "AdminKnowledgeDetail": "knowledge_service.detail_of 拼 dict，运行时见 test_admin_knowledge_detail_keys",
@@ -592,23 +603,58 @@ async def test_admin_analytics_keys(client, auth, session):
     data = response.json()["data"]
 
     assert _missing(data, "AdminAnalytics") == []
-    # 分桶与折线点这两种嵌套结构必须各有一份，否则前端画不出来
-    assert data["users_by_role"], "角色分桶为空，AdminAnalytics.users_by_role 没被覆盖"
-    assert _missing(data["users_by_role"][0], "AnalyticsBucket") == []
-    assert data["new_users_trend"], "折线点为空，AdminAnalytics.new_users_trend 没被覆盖"
-    assert _missing(data["new_users_trend"][0], "AnalyticsDay") == []
+    # 四线趋势每条都要带齐摘要字段，前端直接渲染，不再自己算
+    assert data["trend"], "趋势序列为空，AdminAnalytics.trend 没被覆盖"
+    assert _missing(data["trend"][0], "AdminTrendSeries") == []
+    assert data["trend"][0]["points"], "折线点为空，series.points 没被覆盖"
+    assert _missing(data["trend"][0]["points"][0], "AnalyticsDay") == []
+
+    quality = data["run_quality"]
+    assert _missing(quality, "AdminRunQuality") == []
+    assert quality["by_day"], "运行质量按天明细为空"
+    assert _missing(quality["by_day"][0], "AdminRunQualityDay") == []
+
+    assert _missing(data["account"], "AdminAccountSummary") == []
+    # recent_actions 允许为空（新库没有管理动作），有数据时字段必须齐
+    if data["recent_actions"]:
+        assert _missing(data["recent_actions"][0], "AuditLog") == []
+
+
+@pytest.mark.asyncio
+async def test_admin_todo_keys(client, auth, session):
+    """待办浮窗三块都是拼出来的 dict，空的也要把键给全。"""
+    await _make_admin(session, auth["username"])
+    response = await client.get("/api/v1/admin/todo", headers=auth)
+    assert response.status_code == 200
+    data = response.json()["data"]
+
+    assert _missing(data, "AdminTodo") == []
+    assert set(data["incidents"]) == {"total", "items"}
+    assert set(data["failed_runs"]) == {"total", "items"}
+
+
+@pytest.mark.asyncio
+async def test_admin_audit_filter_options_keys(client, auth, session):
+    await _make_admin(session, auth["username"])
+    response = await client.get("/api/v1/admin/audit-logs/categories", headers=auth)
+    assert response.status_code == 200
+    data = response.json()["data"]
+
+    assert _missing(data, "AdminAuditFilterOptions") == []
+    assert data["categories"], "分类清单不能为空，审计页的筛选下拉要用"
+    assert set(data["categories"][0]) == {"key", "label"}
 
 
 @pytest.mark.asyncio
 async def test_admin_audit_keys(client, auth, session):
     await _make_admin(session, auth["username"])
-    # _make_admin 用 update 直接改库、不写审计，这里补一条，否则列表为空
+    # 审计页只收管理动作，login 不在范围内，这里补一条真实的账号管理动作
     from app.repositories import chat as chat_repo
 
     chat_repo.audit(
         session,
         actor_user_id=None,
-        action="login",
+        action="update_user_role",
         resource_type="user",
         resource_id=auth["username"],
         result="fail",
@@ -621,35 +667,9 @@ async def test_admin_audit_keys(client, auth, session):
     items = response.json()["data"]["items"]
     assert items
     assert _missing(items[0], "AuditLog") == []
-
-
-@pytest.mark.asyncio
-async def test_admin_audit_timeline_keys(client, auth, session):
-    """审计折线是拼出来的嵌套结构，逐层取键：range、series、失败明细都要在。"""
-    await _make_admin(session, auth["username"])
-    from app.repositories import chat as chat_repo
-
-    chat_repo.audit(
-        session,
-        actor_user_id=None,
-        action="login",
-        resource_type="user",
-        resource_id=auth["username"],
-        result="fail",
-        request_id="test",
-    )
-    await session.commit()
-
-    response = await client.get("/api/v1/admin/audit-timeline", headers=auth)
-    assert response.status_code == 200
-    data = response.json()["data"]
-
-    assert _missing(data, "AuditTimeline") == []
-    assert data["series"], "折线序列为空，AuditTimeline.series 没被覆盖"
-    assert data["series"][0]["points"], "折线点为空，series.points 没被覆盖"
-    assert _missing(data["series"][0]["points"][0], "AnalyticsDay") == []
-    assert data["failures"], "失败明细为空，AuditTimeline.failures 没被覆盖"
-    assert _missing(data["failures"][0], "AuditLog") == []
+    # 用户名与中文动作名都要由服务层补上，前端直接显示
+    assert items[0]["action_label"] == "修改账号角色"
+    assert items[0]["category_label"] == "账号管理"
 
 
 @pytest.mark.asyncio

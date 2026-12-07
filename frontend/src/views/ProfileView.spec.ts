@@ -7,8 +7,9 @@ import { useToastStore } from '@/stores/toast'
 import ProfileView from '@/views/ProfileView.vue'
 
 /**
- * 档案页首屏：多路并发读取，任一路挂掉都得说清楚，不能只剩一片空状态。
- * 华为状态是附加信息，读失败只影响那张卡。
+ * 档案页首屏：档案、授权、急救事件、华为状态四路并发读取。
+ * 体检资料与历史报告已迁到报告中心，档案页不再请求 files / reports，
+ * 这条约束要钉住，否则以后又会有人把上传入口塞回来。
  */
 const mocks = vi.hoisted(() => ({
   get: vi.fn(),
@@ -16,8 +17,6 @@ const mocks = vi.hoisted(() => ({
   emergencyEvents: vi.fn(),
   reports: vi.fn(),
   consents: vi.fn(),
-  extracted: vi.fn(),
-  applyExtracted: vi.fn(),
   wearableStatus: vi.fn(),
   wearableAuthorize: vi.fn(),
   wearableSync: vi.fn(),
@@ -30,12 +29,7 @@ vi.mock('@/api', () => ({
     files: mocks.files,
     emergencyEvents: mocks.emergencyEvents,
     addHistory: vi.fn(),
-    upload: vi.fn(),
-    extracted: mocks.extracted,
-    applyExtracted: mocks.applyExtracted,
     patch: vi.fn(),
-    deleteFile: vi.fn(),
-    reparseFile: vi.fn(),
     deleteHistory: vi.fn(),
   },
   reportApi: { list: mocks.reports },
@@ -73,11 +67,9 @@ const emptyProfile = {
   occupation: null,
   lifestyle: {},
   age: null,
-  age_source: null,
-  histories: [],
-  conditions: [],
-  created_at: '',
-  updated_at: '',
+  age_years: null,
+  profile_version: 3,
+  medical_histories: [],
 }
 
 const wearableUnconfigured = {
@@ -98,8 +90,6 @@ beforeEach(() => {
   mocks.emergencyEvents.mockReset().mockResolvedValue([])
   mocks.reports.mockReset().mockResolvedValue([])
   mocks.consents.mockReset().mockResolvedValue([])
-  mocks.extracted.mockReset()
-  mocks.applyExtracted.mockReset()
   mocks.wearableStatus.mockReset().mockResolvedValue(wearableUnconfigured)
   mocks.wearableAuthorize.mockReset()
   mocks.wearableSync.mockReset()
@@ -107,14 +97,6 @@ beforeEach(() => {
 })
 
 describe('档案页首屏', () => {
-  it('全部读取成功时正常渲染，不弹提示', async () => {
-    const { wrapper, pinia } = await mountProfile()
-    await flushPromises()
-
-    expect(wrapper.text()).toContain('个人中心')
-    expect(useToastStore(pinia).items).toHaveLength(0)
-  })
-
   it('档案主数据读失败时弹出后端给的文案', async () => {
     mocks.get.mockRejectedValue(new Error('档案读取 503'))
     const { pinia } = await mountProfile()
@@ -125,14 +107,6 @@ describe('档案页首屏', () => {
     expect(toasts.every((item) => item.tone === 'error')).toBe(true)
   })
 
-  it('报告列表读失败也要提示，不能静默变成空列表', async () => {
-    mocks.reports.mockRejectedValue(new Error('报告服务超时'))
-    const { pinia } = await mountProfile()
-    await flushPromises()
-
-    expect(useToastStore(pinia).items.map((item) => item.text)).toContain('报告服务超时')
-  })
-
   it('急救事件是附加信息，读失败不拖垮整页', async () => {
     mocks.emergencyEvents.mockRejectedValue(new Error('事件接口挂了'))
     const { wrapper, pinia } = await mountProfile()
@@ -140,6 +114,46 @@ describe('档案页首屏', () => {
 
     expect(useToastStore(pinia).items).toHaveLength(0)
     expect(wrapper.text()).toContain('个人中心')
+  })
+
+  it('档案页不再读体检资料与历史报告，两类内容都归报告中心', async () => {
+    const { wrapper } = await mountProfile()
+    await flushPromises()
+
+    expect(mocks.files).not.toHaveBeenCalled()
+    expect(mocks.reports).not.toHaveBeenCalled()
+    const titles = wrapper.findAll('h2').map((item) => item.text())
+    expect(titles).not.toContain('体检资料')
+    expect(titles).not.toContain('历史报告')
+  })
+
+  it('页头不显示档案版本号，只留一句快照说明', async () => {
+    const { wrapper } = await mountProfile()
+    await flushPromises()
+
+    const text = wrapper.text()
+    expect(text).not.toContain('档案版本 v')
+    expect(text).toContain('历史评估按当时的档案计算')
+  })
+
+  it('授权记录不展示政策版本号', async () => {
+    mocks.consents.mockResolvedValue([
+      {
+        id: 'c1',
+        consent_type: 'health_data',
+        label: '健康数据处理',
+        policy_version: 'v1',
+        consent_status: 'granted',
+        consented_at: '2026-11-01T08:00:00Z',
+        revoked_at: null,
+      },
+    ])
+    const { wrapper } = await mountProfile()
+    await flushPromises()
+
+    const text = wrapper.text()
+    expect(text).not.toContain('政策 v1')
+    expect(text).toContain('健康数据处理')
   })
 
   it('未配置华为凭据时只说明，不放绑定按钮', async () => {
@@ -181,37 +195,5 @@ describe('档案页首屏', () => {
 
     expect(useToastStore(pinia).items.map((item) => item.text)).toContain('华为手表已绑定，可以同步步数了')
     expect(router.currentRoute.value.query.wearable).toBeUndefined()
-  })
-
-  it('识别结果可分别勾选指标与档案字段，确认后一起写入', async () => {
-    mocks.files.mockResolvedValue([
-      { id: 'f1', original_filename: 'report.pdf', mime_type: 'application/pdf', file_size: 1024, parse_status: 'parsed', created_at: '' },
-    ])
-    mocks.extracted.mockResolvedValue({
-      id: 'f1',
-      parse_status: 'parsed',
-      parse_message: '识别出 1 项指标、1 项档案字段',
-      fields: [{ metric_code: 'systolic_bp', label: '收缩压', unit: 'mmHg', value: 148, raw: '收缩压 148' }],
-      profile_fields: [{ field_key: 'height_cm', label: '身高', unit: 'cm', value: '176', raw: '身高 176' }],
-    })
-    mocks.applyExtracted.mockResolvedValue({ applied: 1, skipped: 0, profile_applied: 1 })
-
-    const { wrapper } = await mountProfile()
-    await flushPromises()
-
-    const openBtn = wrapper.findAll('button').find((item) => item.text() === '识别结果')
-    await openBtn!.trigger('click')
-    await flushPromises()
-
-    expect(wrapper.text()).toContain('指标记录')
-    expect(wrapper.text()).toContain('档案字段')
-    expect(wrapper.text()).toContain('身高')
-
-    const applyBtn = wrapper.findAll('button').find((item) => item.text() === '写入 2 项')
-    expect(applyBtn).toBeTruthy()
-    await applyBtn!.trigger('click')
-    await flushPromises()
-
-    expect(mocks.applyExtracted).toHaveBeenCalledWith('f1', ['systolic_bp'], ['height_cm'])
   })
 })

@@ -22,11 +22,12 @@ log = get_logger(__name__)
 SOURCE_DOCUMENT = "document"
 
 # 扩展名 → (标准 MIME, 文件头签名)。签名用于挡住改扩展名的伪造文件。
-# docx/xlsx 都是 zip 容器，统一按 PK 头校验；webp 的签名在 RIFF 之后，单独判。
+# docx/xlsx/pptx 都是 zip 容器，统一按 PK 头校验；webp 的签名在 RIFF 之后，单独判。
 ALLOWED = {
     "pdf": ("application/pdf", b"%PDF"),
     "docx": ("application/vnd.openxmlformats-officedocument.wordprocessingml.document", b"PK\x03\x04"),
     "xlsx": ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", b"PK\x03\x04"),
+    "pptx": ("application/vnd.openxmlformats-officedocument.presentationml.presentation", b"PK\x03\x04"),
     "jpg": ("image/jpeg", b"\xff\xd8\xff"),
     "jpeg": ("image/jpeg", b"\xff\xd8\xff"),
     "png": ("image/png", b"\x89PNG\r\n\x1a\n"),
@@ -91,12 +92,18 @@ def resolve_avatar(user: User) -> tuple[Path, str]:
     return path, user.avatar_mime
 
 
-async def save_upload(session: AsyncSession, user_id: UUID, upload: UploadFile) -> FileAsset:
+async def save_upload(
+    session: AsyncSession,
+    user_id: UUID,
+    upload: UploadFile,
+    *,
+    report_record_id: UUID | None = None,
+) -> FileAsset:
     settings = get_settings()
     suffix = Path(upload.filename or "").suffix.lower().lstrip(".")
     # 扩展名决定预期类型，实际类型以文件头为准，两者不一致直接拒绝
     if suffix not in ALLOWED:
-        raise FileRejected("只允许上传 PDF、Word(docx)、Excel(xlsx)、JPG、PNG、WEBP 文件")
+        raise FileRejected("只允许上传 PDF、Word(docx)、Excel(xlsx)、PPT(pptx)、JPG、PNG、WEBP 文件")
     expected_mime, signature = ALLOWED[suffix]
 
     content = await upload.read(settings.upload_max_bytes + 1)
@@ -113,6 +120,7 @@ async def save_upload(session: AsyncSession, user_id: UUID, upload: UploadFile) 
 
     asset = FileAsset(
         user_id=user_id,
+        report_record_id=report_record_id,
         original_filename=Path(upload.filename or stored_name).name,
         stored_filename=stored_name,
         storage_path=str(path),
@@ -142,7 +150,17 @@ async def save_upload(session: AsyncSession, user_id: UUID, upload: UploadFile) 
         ],
     }
 
-    await session.commit()
+    # 盘上文件先于库行写入。入库失败（字段超长、连接抖动等）必须把刚落的文件删掉，
+    # 否则留下没有任何库行引用的孤儿文件，越攒越多还查不到
+    try:
+        await session.commit()
+    except Exception:
+        await session.rollback()
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as exc:
+            log.warning("upload rollback cleanup failed path=%s err=%s", path, exc)
+        raise
     return asset
 
 
@@ -192,8 +210,20 @@ async def resolve_download(session: AsyncSession, user_id: UUID, file_id: UUID) 
     return path
 
 
-async def list_files(session: AsyncSession, user_id: UUID) -> list[dict]:
-    rows = await chat_repo.files_of(session, user_id)
+async def resolve_file(session: AsyncSession, user_id: UUID, file_id: UUID) -> tuple[Path, FileAsset]:
+    """下载与预览共用的归属校验，顺带把资产行带出去给调用方取 mime 与文件名。"""
+    asset = await chat_repo.file_of(session, user_id, file_id)
+    if asset is None:
+        raise NotFound("文件不存在")
+    path = Path(asset.storage_path).resolve()
+    root = (Path(get_settings().storage_dir) / "uploads").resolve()
+    if root not in path.parents or not path.is_file():
+        raise NotFound("文件不存在")
+    return path, asset
+
+
+async def list_files(session: AsyncSession, user_id: UUID, *, report_record_id: UUID | None = None) -> list[dict]:
+    rows = await chat_repo.files_of(session, user_id, report_record_id=report_record_id)
     return [
         {
             "id": row.id,
@@ -202,6 +232,7 @@ async def list_files(session: AsyncSession, user_id: UUID) -> list[dict]:
             "file_size": row.file_size,
             "parse_status": row.parse_status,
             "created_at": row.created_at,
+            "report_record_id": row.report_record_id,
         }
         for row in rows
     ]

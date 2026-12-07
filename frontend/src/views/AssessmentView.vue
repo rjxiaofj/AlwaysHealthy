@@ -105,7 +105,6 @@ onMounted(load)
         </div>
         <div class="flex items-center gap-2">
           <RouterLink to="/reports" class="btn btn-ghost">报告中心</RouterLink>
-          <span v-if="current" class="chip">规则版本 {{ current.rule_engine_version }}</span>
           <button class="btn btn-primary" :disabled="running" @click="runAssessment">
             {{ running ? '评估中' : '用当前档案评估' }}
           </button>
@@ -129,10 +128,6 @@ onMounted(load)
           <div>
             <p class="text-[12px]" :style="{ color: 'var(--color-text-tertiary)' }">评估时间</p>
             <p class="text-[13px]">{{ new Date(current.created_at).toLocaleString('zh-CN') }}</p>
-          </div>
-          <div>
-            <p class="text-[12px]" :style="{ color: 'var(--color-text-tertiary)' }">知识库版本</p>
-            <p class="text-[13px]">{{ current.knowledge_version }}</p>
           </div>
         </div>
       </section>
@@ -225,7 +220,6 @@ onMounted(load)
             </span>
             <span class="flex shrink-0 items-center gap-2">
               <RiskBadge :level="item.overall_level" />
-              <span class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">档案 v{{ item.profile_version }}</span>
             </span>
           </li>
         </ul>

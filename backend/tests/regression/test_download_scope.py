@@ -43,6 +43,18 @@ async def test_owner_can_download(client, auth) -> None:
     assert response.content.startswith(b"%PDF")
 
 
+async def test_download_keeps_original_filename(client, auth) -> None:
+    """下载必须带原始文件名。只传 path 时浏览器按磁盘上的随机哈希名存盘，
+    用户拿到 `9f3c1a....pdf` 根本认不出这是哪份资料。"""
+    data = await upload(client, auth)
+
+    response = await client.get(f"/api/v1/files/{data['id']}/download", headers=auth)
+
+    disposition = response.headers.get("content-disposition", "")
+    assert "attachment" in disposition
+    assert "report.pdf" in disposition
+
+
 async def test_other_user_cannot_download(client, auth) -> None:
     data = await upload(client, auth)
     other = await other_user(client)

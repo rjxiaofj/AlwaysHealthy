@@ -425,15 +425,38 @@ class ConsentRecord(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class ReportRecord(Base, TimestampMixin):
+    """用户自建的报告记录：一次体检或一份检查资料归档成一张卡片。
+
+    与 HealthReport 分开：那是系统生成的评估/周期报告，只读快照；
+    这里只是用户上传原件的归集容器，不参与评估，也不进报告详情页的正文渲染。
+    """
+
+    __tablename__ = "report_records"
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    title: Mapped[str] = mapped_column(String(128))
+    record_date: Mapped[date | None] = mapped_column(Date)
+    note: Mapped[str | None] = mapped_column(Text)
+
+
 class FileAsset(Base):
     __tablename__ = "file_assets"
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
     user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    # 归到哪条报告记录下。为空表示还没归档（历史遗留的体检资料），
+    # 记录删除时文件行跟着删，磁盘文件由 file_service 在删除前清掉
+    report_record_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("report_records.id", ondelete="CASCADE"), index=True
+    )
     original_filename: Mapped[str] = mapped_column(String(255))
     stored_filename: Mapped[str] = mapped_column(String(128))
     storage_path: Mapped[str] = mapped_column(String(512))
-    mime_type: Mapped[str] = mapped_column(String(64))
+    # Office 三件套的标准 MIME 都在 65~73 字符（docx 71、xlsx 65、pptx 73），
+    # 原先的 64 会把它们全部挡在入库之外，故留到 128
+    mime_type: Mapped[str] = mapped_column(String(128))
     file_size: Mapped[int] = mapped_column(BigInteger)
     checksum: Mapped[str] = mapped_column(String(64))
     # 入库前的准入校验结果：扩展名、大小与文件头。不做病毒扫描

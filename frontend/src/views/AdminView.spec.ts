@@ -10,18 +10,20 @@ import AdminView from '@/views/AdminView.vue'
 /**
  * 后台面板：侧边栏搬到了 AdminLayout，这里只按路由 meta.panel 决定画哪块内容。
  * 所以每条用例先设好 panel 再挂载，等价于用户点了对应菜单。
- * 首屏十路接口各自降级，写操作（角色/状态/删除/处置/运行时配置）不能误改本地行。
+ *
+ * 每个面板各自拉数据，进哪个面板只打哪几路接口——总览不再顺带把账号列表、
+ * 事件明细、运行时配置都拉一遍，这里也把「没进的面板不该发请求」钉住。
  */
 const mocks = vi.hoisted(() => ({
-  services: vi.fn(),
-  overview: vi.fn(),
   analytics: vi.fn(),
+  todo: vi.fn(),
   users: vi.fn(),
   setRole: vi.fn(),
   setStatus: vi.fn(),
   deleteUser: vi.fn(),
   audits: vi.fn(),
-  auditTimeline: vi.fn(),
+  auditFilters: vi.fn(),
+  auditExportUrl: vi.fn(),
   incidentOverview: vi.fn(),
   incidents: vi.fn(),
   resolveIncident: vi.fn(),
@@ -39,24 +41,29 @@ const mocks = vi.hoisted(() => ({
 }))
 
 const routeState = vi.hoisted(() => ({ meta: { panel: 'overview' } as Record<string, unknown> }))
+const push = vi.hoisted(() => vi.fn())
 
 vi.mock('vue-router', async (importOriginal) => {
   const actual = await importOriginal<typeof import('vue-router')>()
-  return { ...actual, useRoute: () => routeState }
+  return {
+    ...actual,
+    useRoute: () => routeState,
+    useRouter: () => ({ push }),
+  }
 })
 
 vi.mock('@/api', () => ({
   authApi: { me: vi.fn(), login: vi.fn(), register: vi.fn(), logout: vi.fn() },
   adminApi: {
-    services: mocks.services,
-    overview: mocks.overview,
     analytics: mocks.analytics,
+    todo: mocks.todo,
     users: mocks.users,
     setRole: mocks.setRole,
     setStatus: mocks.setStatus,
     deleteUser: mocks.deleteUser,
     audits: mocks.audits,
-    auditTimeline: mocks.auditTimeline,
+    auditFilters: mocks.auditFilters,
+    auditExportUrl: mocks.auditExportUrl,
     incidentOverview: mocks.incidentOverview,
     incidents: mocks.incidents,
     resolveIncident: mocks.resolveIncident,
@@ -74,40 +81,86 @@ vi.mock('@/api', () => ({
   },
 }))
 
-const status = {
-  checkpointer: 'postgres',
-  embedding_backend: 'keyword',
-  llm_configured: false,
-  llm_model: 'deepseek-chat',
-  graph_loaded: true,
-}
-
-const overview = {
-  user_total: 3,
-  admin_total: 1,
-  open_incidents: 2,
-  login_fail_today: 5,
-  new_users_today: 1,
+function trendPoints(values: number[]) {
+  return values.map((count, index) => ({
+    date: `2026-11-${String(index + 1).padStart(2, '0')}`,
+    count,
+  }))
 }
 
 const analytics = {
   range: { start: '2026-11-01', end: '2026-11-07', days: 7 },
-  users_by_role: [
-    { key: 'admin', label: '管理员', value: 1 },
-    { key: 'user', label: '普通用户', value: 2 },
+  trend: [
+    {
+      key: 'login_success',
+      label: '登录成功',
+      color: 'var(--color-success)',
+      points: trendPoints([3, 2, 5, 1, 4, 6, 2]),
+      total: 23,
+      average: 3.29,
+      peak: { date: '2026-11-06', count: 6 },
+      change_rate: 0.15,
+    },
+    {
+      key: 'login_fail',
+      label: '登录失败',
+      color: 'var(--color-danger)',
+      points: trendPoints([0, 1, 0, 2, 0, 1, 0]),
+      total: 4,
+      average: 0.57,
+      peak: { date: '2026-11-04', count: 2 },
+      change_rate: null,
+    },
+    {
+      key: 'new_users',
+      label: '新增账号',
+      color: 'var(--color-info)',
+      points: trendPoints([1, 0, 0, 2, 0, 0, 1]),
+      total: 4,
+      average: 0.57,
+      peak: { date: '2026-11-04', count: 2 },
+      change_rate: -0.2,
+    },
+    {
+      key: 'runs',
+      label: '咨询运行',
+      color: 'var(--color-primary)',
+      points: trendPoints([8, 6, 9, 7, 10, 5, 8]),
+      total: 53,
+      average: 7.57,
+      peak: { date: '2026-11-05', count: 10 },
+      change_rate: 0.32,
+    },
   ],
-  users_by_status: [{ key: 'active', label: '启用', value: 3 }],
-  new_users_trend: [
-    { date: '2026-11-01', count: 0 },
-    { date: '2026-11-07', count: 2 },
+  run_quality: {
+    total: 12,
+    success: 10,
+    failed: 2,
+    success_rate: 0.833,
+    avg_duration_seconds: 42.5,
+    by_day: trendPoints([1, 2, 0, 3, 1, 4, 1]).map((item) => ({
+      date: item.date,
+      success: Math.max(0, item.count - 1),
+      failed: item.count > 0 ? 1 : 0,
+    })),
+  },
+  recent_actions: [
+    {
+      id: 'a1',
+      actor_user_id: 'u9',
+      actor_username: 'root',
+      action: 'update_user_role',
+      action_label: '修改账号角色',
+      category: 'account',
+      category_label: '账号管理',
+      resource_type: 'user',
+      resource_id: 'alice',
+      result: 'success',
+      request_id: 'req-9',
+      created_at: '2026-11-06T09:00:00Z',
+    },
   ],
-  audit_top_actions: [
-    { action: 'login', count: 9 },
-    { action: 'update_user_role', count: 2 },
-  ],
-  incidents_by_severity: [{ key: 'medium', label: '中', value: 1 }],
-  workflow: [{ key: 'completed', label: '已完成', value: 4 }],
-  totals: { new_users: 2, login_fails: 6 },
+  account: { total: 8, active: 7, disabled: 1, admins: 2 },
 }
 
 const incident = {
@@ -135,32 +188,20 @@ const account = {
 
 const audit = {
   id: 'a1',
-  actor_user_id: null,
-  action: 'login',
+  actor_user_id: 'u9',
+  actor_username: 'root',
+  action: 'delete_user',
+  action_label: '删除账号',
+  category: 'account',
+  category_label: '账号管理',
   resource_type: 'user',
-  resource_id: 'alice',
+  resource_id: 'bob',
   result: 'fail',
-  request_id: 'req1',
+  request_id: 'req-1',
   created_at: '2026-11-06T09:00:00Z',
 }
 
 const runtime = { llm_model: 'deepseek-chat', llm_api_key: 'sk-test', embedding_backend: 'keyword' }
-
-const auditTimeline = {
-  range: { start: '2026-11-01', end: '2026-11-14', days: 14 },
-  series: [
-    {
-      name: 'login',
-      points: [
-        { date: '2026-11-01', count: 0 },
-        { date: '2026-11-14', count: 3 },
-      ],
-    },
-  ],
-  total: 3,
-  failure_total: 1,
-  failures: [audit],
-}
 
 const incidentOverview = {
   range: { start: '2026-11-01', end: '2026-11-07', days: 7 },
@@ -181,7 +222,7 @@ function mountAdmin(selfId: string | null = null, panel = 'overview') {
   if (selfId !== null) {
     useAuthStore(pinia).user = { ...account, id: selfId, role: 'admin' }
   }
-  const wrapper = mount(AdminView, { global: { plugins: [pinia] } })
+  const wrapper = mount(AdminView, { global: { plugins: [pinia], stubs: { RouterLink: true } } })
   return { wrapper, pinia }
 }
 
@@ -190,15 +231,29 @@ function buttonByText(wrapper: VueWrapper, text: string) {
 }
 
 beforeEach(() => {
-  mocks.services.mockReset().mockResolvedValue(status)
-  mocks.overview.mockReset().mockResolvedValue(overview)
+  push.mockReset()
   mocks.analytics.mockReset().mockResolvedValue(analytics)
+  mocks.todo.mockReset().mockResolvedValue({
+    total: 2,
+    incidents: { total: 1, items: [] },
+    failed_runs: { total: 1, items: [] },
+    config_risks: [],
+  })
   mocks.users.mockReset().mockResolvedValue({ items: [account], total: 1, page: 1, page_size: 20 })
   mocks.setRole.mockReset().mockResolvedValue({ ...account, role: 'admin' })
   mocks.setStatus.mockReset().mockResolvedValue({ ...account, status: 'disabled' })
   mocks.deleteUser.mockReset().mockResolvedValue(null)
   mocks.audits.mockReset().mockResolvedValue({ items: [audit], total: 1, page: 1, page_size: 20 })
-  mocks.auditTimeline.mockReset().mockResolvedValue(auditTimeline)
+  mocks.auditFilters
+    .mockReset()
+    .mockResolvedValue({
+      categories: [
+        { key: 'account', label: '账号管理' },
+        { key: 'runtime', label: '模型与 Agent' },
+      ],
+      actors: [{ id: 'u9', username: 'root' }],
+    })
+  mocks.auditExportUrl.mockReset().mockReturnValue('http://test/api/v1/admin/audit-logs/export')
   mocks.incidentOverview.mockReset().mockResolvedValue(incidentOverview)
   mocks.incidents.mockReset().mockResolvedValue([incident])
   mocks.resolveIncident
@@ -206,7 +261,16 @@ beforeEach(() => {
     .mockResolvedValue({ ...incident, status: 'resolved', resolved_at: '2026-11-06T12:00:00Z' })
   mocks.runtime.mockReset().mockResolvedValue(runtime)
   mocks.setRuntime.mockReset().mockResolvedValue(runtime)
-  mocks.agents.mockReset().mockResolvedValue([{ name: 'supervisor', loaded: true }])
+  mocks.agents.mockReset().mockResolvedValue([
+    {
+      name: 'supervisor',
+      label: '总调度',
+      group: '编排',
+      description: '识别用户意图',
+      loaded: true,
+      model_config: {},
+    },
+  ])
   mocks.workflowStats
     .mockReset()
     .mockResolvedValue({ running: 0, waiting_user: 0, cancelled: 0, failed: 0, completed: 1 })
@@ -225,23 +289,15 @@ beforeEach(() => {
   mocks.reindexKnowledge.mockReset().mockResolvedValue({ synced: 1, chunks: 48 })
 })
 
-describe('后台面板', () => {
-  it('面板标题跟着路由走，总览显示统计与服务状态', async () => {
-    const { wrapper, pinia } = mountAdmin()
-    await flushPromises()
-
-    expect(wrapper.text()).toContain('用户总数')
-    expect(wrapper.text()).toContain('断点存储')
-    expect(wrapper.text()).toContain('Postgres')
-    expect(useToastStore(pinia).items).toHaveLength(0)
-  })
-
-  it('账号面板显示账号列表', async () => {
+describe('后台面板路由', () => {
+  it('账号面板只拉账号列表，不替总览白跑一遍分析接口', async () => {
     const { wrapper } = mountAdmin(null, 'accounts')
     await flushPromises()
 
     expect(wrapper.text()).toContain('账号与角色')
     expect(wrapper.text()).toContain('alice')
+    expect(mocks.users).toHaveBeenCalledTimes(1)
+    expect(mocks.analytics).not.toHaveBeenCalled()
   })
 
   it('模型与 Agent 面板显示参数表单与 Agent 清单', async () => {
@@ -249,68 +305,80 @@ describe('后台面板', () => {
     await flushPromises()
 
     expect(wrapper.text()).toContain('模型参数')
-    expect(wrapper.text()).toContain('supervisor')
+    expect(wrapper.text()).toContain('总调度')
     expect(wrapper.text()).toContain('索引切片 48')
     expect(wrapper.text()).toContain('知识源 14 份')
   })
 
-  it('服务状态读失败时弹提示，但总览仍渲染', async () => {
-    mocks.services.mockRejectedValue(new Error('服务状态 503'))
+  it('接口读失败时不停在加载中，并弹提示', async () => {
+    mocks.analytics.mockRejectedValue(new Error('看板 500'))
     const { wrapper, pinia } = mountAdmin()
     await flushPromises()
 
-    expect(useToastStore(pinia).items.map((i) => i.text)).toContain('服务状态 503')
-    expect(wrapper.text()).toContain('用户总数')
-    expect(wrapper.text()).toContain('服务状态读取失败')
-  })
-
-  it('十路都失败时不停在加载中', async () => {
-    mocks.services.mockRejectedValue(new Error('x'))
-    mocks.overview.mockRejectedValue(new Error('x'))
-    mocks.analytics.mockRejectedValue(new Error('x'))
-    mocks.users.mockRejectedValue(new Error('x'))
-    mocks.audits.mockRejectedValue(new Error('x'))
-    mocks.auditTimeline.mockRejectedValue(new Error('x'))
-    mocks.incidentOverview.mockRejectedValue(new Error('x'))
-    mocks.incidents.mockRejectedValue(new Error('x'))
-    mocks.runtime.mockRejectedValue(new Error('x'))
-    const { wrapper } = mountAdmin()
-    await flushPromises()
     expect(wrapper.text()).not.toContain('加载中')
+    expect(wrapper.text()).toContain('总览读取失败')
+    expect(useToastStore(pinia).items.map((i) => i.text)).toContain('看板 500')
   })
 })
 
-describe('数据看板', () => {
-  it('渲染 7 天新增账号趋势与汇总数，不再画登录失败折线', async () => {
+describe('总览面板', () => {
+  it('四线趋势带图例、摘要与区间切换', async () => {
     const { wrapper } = mountAdmin(null, 'overview')
     await flushPromises()
 
-    expect(wrapper.text()).toContain('近 7 天趋势')
-    expect(wrapper.text()).toContain('2026-11-01 至 2026-11-07')
-    // 登录失败只保留汇总计数，不进入折线
-    expect(wrapper.text()).toContain('新增账号')
-    expect(wrapper.text()).toContain('登录失败')
-    expect(wrapper.findAll('svg circle')).toHaveLength(2)
-    expect(wrapper.findAll('svg path').length).toBeGreaterThanOrEqual(1)
-  })
-
-  it('分布用条形图列出角色、状态、审计动作、事件分级与工作流', async () => {
-    const { wrapper } = mountAdmin(null, 'overview')
-    await flushPromises()
-
-    for (const label of ['管理员', '普通用户', '启用', 'login', 'update_user_role', '中', '已完成']) {
+    expect(wrapper.text()).toContain('平台运行趋势')
+    for (const label of ['登录成功', '登录失败', '新增账号', '咨询运行']) {
       expect(wrapper.text()).toContain(label)
     }
-    expect(wrapper.text()).toContain('审计动作 Top 2')
+    // 摘要行：总量 + 环比；没有同期数据的线写「无同期数据」，不能算成 0%
+    expect(wrapper.text()).toContain('23')
+    expect(wrapper.text()).toContain('+15%')
+    expect(wrapper.text()).toContain('无同期数据')
+    expect(wrapper.text()).toContain('-20%')
+    // 图是 SVG，四条线四条路径
+    expect(wrapper.findAll('svg path').length).toBeGreaterThanOrEqual(4)
   })
 
-  it('看板读取失败时降级提示，不影响其它面板', async () => {
-    mocks.analytics.mockRejectedValue(new Error('看板 500'))
-    const { wrapper, pinia } = mountAdmin(null, 'overview')
+  it('切到 30 天会按新窗口重新取数', async () => {
+    const { wrapper } = mountAdmin(null, 'overview')
     await flushPromises()
 
-    expect(wrapper.text()).toContain('看板读取失败')
-    expect(useToastStore(pinia).items.map((i) => i.text)).toContain('看板 500')
+    await buttonByText(wrapper, '近 30 天')!.trigger('click')
+    await flushPromises()
+
+    expect(mocks.analytics).toHaveBeenLastCalledWith(30)
+  })
+
+  it('运行质量给出四个数并画按天堆叠柱', async () => {
+    const { wrapper } = mountAdmin(null, 'overview')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('运行质量')
+    expect(wrapper.text()).toContain('83%')
+    expect(wrapper.text()).toContain('42.5 秒')
+    expect(wrapper.text()).toContain('平均耗时')
+  })
+
+  it('最近操作列出中文动作名与操作者，账号只留一条窄块', async () => {
+    const { wrapper } = mountAdmin(null, 'overview')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('最近操作')
+    expect(wrapper.text()).toContain('修改账号角色')
+    expect(wrapper.text()).toContain('root')
+    expect(wrapper.text()).toContain('账号总数')
+    // 旧版的统计总览数字块与五张分布图都不该再出现
+    expect(wrapper.text()).not.toContain('服务状态')
+    expect(wrapper.text()).not.toContain('审计动作 Top')
+    expect(wrapper.text()).not.toContain('工作流运行状态')
+  })
+
+  it('点最近操作跳到审计页', async () => {
+    const { wrapper } = mountAdmin(null, 'overview')
+    await flushPromises()
+
+    await buttonByText(wrapper, '查看全部')!.trigger('click')
+    expect(push).toHaveBeenCalledWith('/admin/audit')
   })
 })
 
@@ -379,6 +447,63 @@ describe('账号写操作', () => {
   })
 })
 
+describe('审计面板', () => {
+  it('只列管理员操作，带中文动作名与分类', async () => {
+    const { wrapper } = mountAdmin(null, 'audit')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('管理员操作审计')
+    expect(wrapper.text()).toContain('删除账号')
+    expect(wrapper.text()).toContain('账号管理')
+    expect(wrapper.text()).toContain('root')
+    // 旧的折线图与失败记录块都不在了
+    expect(wrapper.text()).not.toContain('操作趋势')
+    expect(wrapper.text()).not.toContain('失败与拒绝记录')
+    expect(wrapper.findAll('svg path')).toHaveLength(0)
+  })
+
+  it('筛选条件转成接口参数，只看异常走 abnormal_only', async () => {
+    const { wrapper } = mountAdmin(null, 'audit')
+    await flushPromises()
+
+    const selects = wrapper.findAll('select')
+    await selects[1].setValue('account')
+    await selects[2].setValue('abnormal')
+    await flushPromises()
+
+    const calls = mocks.audits.mock.calls
+    const lastCall = calls[calls.length - 1]
+    expect(lastCall?.[2]).toMatchObject({ category: 'account', abnormal_only: true })
+    expect(lastCall?.[2]?.result).toBeUndefined()
+  })
+
+  it('点一行展开请求编号，再点收起', async () => {
+    const { wrapper } = mountAdmin(null, 'audit')
+    await flushPromises()
+
+    await wrapper.find('tbody tr').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('请求编号：req-1')
+
+    await wrapper.find('tbody tr').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('请求编号：req-1')
+  })
+
+  it('导出按钮把当前筛选条件带上', async () => {
+    const { wrapper } = mountAdmin(null, 'audit')
+    await flushPromises()
+
+    await wrapper.findAll('select')[2].setValue('success')
+    await flushPromises()
+    await buttonByText(wrapper, '导出 CSV')!.trigger('click')
+
+    expect(mocks.auditExportUrl).toHaveBeenCalled()
+    const urlCalls = mocks.auditExportUrl.mock.calls
+    expect(urlCalls[urlCalls.length - 1]?.[0]).toMatchObject({ result: 'success' })
+  })
+})
+
 describe('运行时配置', () => {
   it('修改模型名保存后调用接口并回显', async () => {
     const { wrapper, pinia } = mountAdmin(null, 'runtime')
@@ -428,21 +553,6 @@ describe('安全事件处置', () => {
   })
 })
 
-describe('审计面板', () => {
-  it('操作趋势折线 + 失败明细在折线下方展示', async () => {
-    const { wrapper } = mountAdmin(null, 'audit')
-    await flushPromises()
-
-    expect(wrapper.text()).toContain('操作趋势')
-    expect(wrapper.text()).toContain('近 14 天累计 3 条')
-    expect(wrapper.text()).toContain('失败与拒绝记录')
-    // 失败明细里能看到触发动作
-    expect(wrapper.text()).toContain('login')
-    // 折线图渲染了 svg 路径
-    expect(wrapper.findAll('svg path').length).toBeGreaterThanOrEqual(1)
-  })
-})
-
 describe('知识库面板', () => {
   const source = {
     source_id: 'KB_CN_001',
@@ -465,8 +575,7 @@ describe('知识库面板', () => {
 
     expect(wrapper.text()).toContain('中国高血压防治指南')
     expect(wrapper.text()).toContain('索引切片 12')
-    // 首屏 10 路接口不该为知识库面板白跑一趟
-    expect(mocks.services).not.toHaveBeenCalled()
+    expect(mocks.analytics).not.toHaveBeenCalled()
     expect(mocks.knowledgeSources).toHaveBeenCalled()
   })
 

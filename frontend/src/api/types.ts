@@ -106,25 +106,87 @@ export interface AnalyticsDay {
   count: number
 }
 
+/** 总览主趋势里的一条线，自带日均、峰值与环比，前端不再算 */
+export interface AdminTrendSeries {
+  key: string
+  label: string
+  color: string
+  points: AnalyticsDay[]
+  total: number
+  average: number
+  peak: AnalyticsDay
+  change_rate: number | null
+}
+
+/** 运行质量按天的成功/失败堆叠柱 */
+export interface AdminRunQualityDay {
+  date: string
+  success: number
+  failed: number
+}
+
+/** 运行质量：区间总数、成功率、平均耗时、按天明细 */
+export interface AdminRunQuality {
+  total: number
+  success: number
+  failed: number
+  success_rate: number
+  avg_duration_seconds: number | null
+  by_day: AdminRunQualityDay[]
+}
+
+/** 总览右下角的账号小块 */
+export interface AdminAccountSummary {
+  total: number
+  active: number
+  disabled: number
+  admins: number
+}
+
 /** GET /api/v1/admin/analytics，管理后台可视化数据 */
 export interface AdminAnalytics {
   range: { start: string; end: string; days: number }
-  users_by_role: AnalyticsBucket[]
-  users_by_status: AnalyticsBucket[]
-  new_users_trend: AnalyticsDay[]
-  audit_top_actions: { action: string; count: number }[]
-  incidents_by_severity: AnalyticsBucket[]
-  workflow: AnalyticsBucket[]
-  totals: { new_users: number; login_fails: number }
+  trend: AdminTrendSeries[]
+  run_quality: AdminRunQuality
+  recent_actions: AuditLog[]
+  account: AdminAccountSummary
 }
 
-/** 审计页折线：每个动作一条线，外加失败明细 */
-export interface AuditTimeline {
-  range: { start: string; end: string; days: number }
-  series: { name: string; points: AnalyticsDay[] }[]
+/** 待办浮窗里的一条 */
+export interface AdminTodoIncident {
+  id: string
+  title: string
+  detail: string | null
+  severity: string | null
+  occurred_at: string | null
+}
+
+export interface AdminTodoRun {
+  id: string
+  title: string
+  detail: string
+  occurred_at: string | null
+}
+
+export interface AdminConfigRisk {
+  key: string
+  label: string
+  detail: string
+  to: string
+}
+
+/** GET /api/v1/admin/todo，待办浮窗三块 */
+export interface AdminTodo {
   total: number
-  failure_total: number
-  failures: AuditLog[]
+  incidents: { total: number; items: AdminTodoIncident[] }
+  failed_runs: { total: number; items: AdminTodoRun[] }
+  config_risks: AdminConfigRisk[]
+}
+
+/** GET /api/v1/admin/audit-logs/categories */
+export interface AdminAuditFilterOptions {
+  categories: { key: string; label: string }[]
+  actors: { id: string; username: string }[]
 }
 
 /** 安全事件页可视化：分级分布、处置进度、近 7 天发生趋势 */
@@ -138,14 +200,20 @@ export interface IncidentOverview {
   occurred_trend: AnalyticsDay[]
 }
 
-/** GET /api/v1/admin/audit-logs 的单条审计记录 */
+/** GET /api/v1/admin/audit-logs 的单条审计记录，字段由 _decorate_audit 补中文名与分类 */
 export interface AuditLog {
   id: string
   actor_user_id: string | null
+  actor_username: string | null
   action: string
+  action_label: string
+  category: string
+  category_label: string
   resource_type: string
   resource_id: string | null
   result: string
+  /** result 的中文文案，页面与 CSV 导出用同一套，前端不必再自己映射 */
+  result_label: string
   request_id: string | null
   created_at: string
 }
@@ -405,6 +473,31 @@ export interface ReportSummary {
   created_at: string
 }
 
+/** GET /api/v1/reports/records 的一条报告记录（后端 ReportRecordOut） */
+export interface ReportRecord {
+  id: string
+  title: string
+  record_date: string | null
+  note: string | null
+  file_count: number
+  parse_summary: string
+  created_at: string
+  updated_at: string
+}
+
+/** GET /api/v1/reports/records/{id}，比列表多 files */
+export interface ReportRecordDetail {
+  id: string
+  title: string
+  record_date: string | null
+  note: string | null
+  file_count: number
+  parse_summary: string
+  created_at: string
+  updated_at: string
+  files: FileItem[]
+}
+
 export interface ReportSection {
   heading: string
   paragraphs: string[]
@@ -510,6 +603,8 @@ export interface FileItem {
   file_size: number
   parse_status: string
   created_at: string
+  /** 已归档到的报告记录；为空表示还没归档 */
+  report_record_id: string | null
 }
 
 export interface ExtractedField {

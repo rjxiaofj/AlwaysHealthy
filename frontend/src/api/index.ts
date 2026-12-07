@@ -2,16 +2,17 @@ import { api, apiUrl } from './client'
 import type {
   AccountRole,
   AdminAnalytics,
+  AdminAuditFilterOptions,
   AdminKnowledgeDetail,
   AdminKnowledgeList,
   AdminOverview,
+  AdminTodo,
   AdminUser,
   AgentStatus,
   AgentModelConfig,
   Assessment,
   AuditLog,
   AssessmentSummary,
-  AuditTimeline,
   CaptchaChallenge,
   ChatMessage,
   ConsentRecord,
@@ -32,6 +33,8 @@ import type {
   RegistrationVerification,
   Reminder,
   ReportDetail,
+  ReportRecord,
+  ReportRecordDetail,
   ReportSummary,
   RuntimeConfig,
   SecurityIncident,
@@ -98,12 +101,43 @@ export const adminApi = {
   deleteUser: (id: string, confirmUsername: string) =>
     api<null>(`/admin/users/${id}`, { method: 'DELETE', params: { confirm_username: confirmUsername } }),
   overview: () => api<AdminOverview>('/admin/overview'),
-  analytics: () => api<AdminAnalytics>('/admin/analytics'),
-  audits: (page = 1, pageSize = 20, filters?: { action?: string; actor_user_id?: string; result?: string }) =>
+  analytics: (days = 7) => api<AdminAnalytics>('/admin/analytics', { params: { days } }),
+  todo: () => api<AdminTodo>('/admin/todo'),
+  audits: (
+    page = 1,
+    pageSize = 20,
+    filters?: {
+      action?: string
+      category?: string
+      actor_user_id?: string
+      result?: string
+      abnormal_only?: boolean
+      date_from?: string
+      date_to?: string
+    },
+  ) =>
     api<PageData<AuditLog>>('/admin/audit-logs', {
       params: { page, page_size: pageSize, ...filters },
     }),
-  auditTimeline: () => api<AuditTimeline>('/admin/audit-timeline'),
+  auditFilters: () => api<AdminAuditFilterOptions>('/admin/audit-logs/categories'),
+  auditExportUrl: (filters?: {
+    action?: string
+    category?: string
+    actor_user_id?: string
+    result?: string
+    abnormal_only?: boolean
+    date_from?: string
+    date_to?: string
+  }) => {
+    const query = new URLSearchParams()
+    Object.entries(filters ?? {}).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && value !== '' && value !== false) {
+        query.set(key, String(value))
+      }
+    })
+    const suffix = query.toString()
+    return apiUrl(`/admin/audit-logs/export${suffix ? `?${suffix}` : ''}`)
+  },
   incidentOverview: () => api<IncidentOverview>('/admin/incidents/overview'),
   runtime: () => api<RuntimeConfig>('/admin/runtime'),
   setRuntime: (payload: Partial<RuntimeConfig>) =>
@@ -258,6 +292,27 @@ export const reportApi = {
   createTracking: (planId: string) => api<ReportDetail>(`/plans/${planId}/report`, { body: {} }),
   exportUrl: (id: string) => apiUrl(`/reports/${id}/export`),
   printUrl: (id: string) => apiUrl(`/reports/${id}/print`),
+  records: () => api<ReportRecord[]>('/reports/records'),
+  createRecord: (payload: { title: string; record_date?: string | null; note?: string | null }) =>
+    api<ReportRecord>('/reports/records', { body: payload }),
+  recordDetail: (id: string) => api<ReportRecordDetail>(`/reports/records/${id}`),
+  updateRecord: (id: string, payload: { title?: string; record_date?: string | null; note?: string | null }) =>
+    api<ReportRecordDetail>(`/reports/records/${id}`, { method: 'PATCH', body: payload }),
+  deleteRecord: (id: string) => api<null>(`/reports/records/${id}`, { method: 'DELETE' }),
+  uploadRecordFile: (recordId: string, file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    return api<{ id: string; parse_status: string; parse_message: string }>(
+      `/reports/records/${recordId}/files`,
+      { formData: form },
+    )
+  },
+  attachRecordFile: (recordId: string, fileId: string) =>
+    api<ReportRecordDetail>(`/reports/records/${recordId}/files/${fileId}`, { body: {} }),
+  detachRecordFile: (recordId: string, fileId: string) =>
+    api<null>(`/reports/records/${recordId}/files/${fileId}`, { method: 'DELETE' }),
+  filePreviewUrl: (fileId: string) => apiUrl(`/files/${fileId}/preview`),
+  fileDownloadUrl: (fileId: string) => apiUrl(`/profiles/me/documents/${fileId}/download`),
 }
 
 export const reminderApi = {

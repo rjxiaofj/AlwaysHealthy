@@ -1,32 +1,35 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 
 import { adminApi } from '@/api'
+import { tokens } from '@/api/client'
 import type {
   AccountRole,
   AdminAnalytics,
-  AdminOverview,
+  AdminAuditFilterOptions,
+  AdminTrendSeries,
   AdminUser,
   AgentStatus,
   AgentModelConfig,
   AuditLog,
-  AuditTimeline,
   IncidentOverview,
   RuntimeConfig,
   SecurityIncident,
-  ServiceStatus,
 } from '@/api/types'
 import AdminBarChart from '@/components/AdminBarChart.vue'
 import AdminKnowledgePanel from '@/components/AdminKnowledgePanel.vue'
+import AdminRunQualityBars from '@/components/AdminRunQualityBars.vue'
 import AdminTrendChart from '@/components/AdminTrendChart.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useToastStore } from '@/stores/toast'
+import { downloadBlob } from '@/utils/download'
 
 const toast = useToastStore()
 const auth = useAuthStore()
 const route = useRoute()
+const router = useRouter()
 
 type MenuKey = 'overview' | 'accounts' | 'knowledge' | 'audit' | 'incidents' | 'runtime'
 
@@ -34,12 +37,15 @@ type MenuKey = 'overview' | 'accounts' | 'knowledge' | 'audit' | 'incidents' | '
 // 一个组件对应 6 个路由，URL 换一下就切面板，刷新和直达链接都能用
 const active = computed<MenuKey>(() => (route.meta.panel as MenuKey) ?? 'overview')
 
-const services = ref<ServiceStatus | null>(null)
-const servicesFailed = ref(false)
-const overview = ref<AdminOverview | null>(null)
-const overviewFailed = ref(false)
+const loading = ref(true)
+const busyId = ref('')
+
+// ---------------------------------------------------------------- 总览
 const analytics = ref<AdminAnalytics | null>(null)
 const analyticsFailed = ref(false)
+const analyticsDays = ref(7)
+
+// ---------------------------------------------------------------- 账号
 const users = ref<AdminUser[]>([])
 const total = ref(0)
 const page = ref(1)
@@ -48,19 +54,33 @@ const keyword = ref('')
 const roleFilter = ref('')
 const statusFilter = ref('')
 const usersFailed = ref(false)
+const selfId = computed(() => auth.user?.id ?? null)
+const pageCount = computed(() => Math.max(1, Math.ceil(total.value / pageSize)))
+
+// ---------------------------------------------------------------- 审计
 const audits = ref<AuditLog[]>([])
 const auditTotal = ref(0)
 const auditPage = ref(1)
-const auditAction = ref('')
 const auditFailed = ref(false)
-const auditTimeline = ref<AuditTimeline | null>(null)
-const auditTimelineFailed = ref(false)
+const auditLoading = ref(false)
+const auditFilters = ref<AdminAuditFilterOptions>({ categories: [], actors: [] })
+const auditCategory = ref('')
+const auditResult = ref('')
+const auditActor = ref('')
+const auditRange = ref<'all' | '7' | '30'>('30')
+const auditKeyword = ref('')
+const expandedAudit = ref('')
+const auditPageCount = computed(() => Math.max(1, Math.ceil(auditTotal.value / pageSize)))
+
+// ---------------------------------------------------------------- 安全事件
 const incidentOverview = ref<IncidentOverview | null>(null)
 const incidentOverviewFailed = ref(false)
 const incidents = ref<SecurityIncident[]>([])
 const incidentStatus = ref('')
 const incidentSeverity = ref('')
 const incidentsFailed = ref(false)
+
+// ---------------------------------------------------------------- 运行时
 const runtime = ref<RuntimeConfig | null>(null)
 const runtimeForm = ref<Partial<RuntimeConfig>>({})
 const agents = ref<AgentStatus[]>([])
@@ -75,63 +95,6 @@ const knowledge = ref<{ chunks: number; sources: number; synced_at: string | nul
 })
 const runtimeFailed = ref(false)
 
-const loading = ref(true)
-const busyId = ref('')
-
-const selfId = computed(() => auth.user?.id ?? null)
-const pageCount = computed(() => Math.max(1, Math.ceil(total.value / pageSize)))
-const auditPageCount = computed(() => Math.max(1, Math.ceil(auditTotal.value / pageSize)))
-
-// 看板两条折线绑同一张图：一条新增账号、一条登录失败。
-// 颜色走 CSS 变量，深色主题跟着变，不用在脚本里判断 mode
-const trendSeries = computed(() => {
-  const data = analytics.value
-  if (!data) return []
-  // 登录失败样本太少且受扫描器影响，画成 7 日折线没有解释力；只保留新增账号趋势。
-  return [{ name: '新增账号', color: 'var(--color-info)', points: data.new_users_trend }]
-})
-
-const auditActionItems = computed(() =>
-  (analytics.value?.audit_top_actions ?? []).map((item) => ({ label: item.action, value: item.count })),
-)
-
-// 审计折线：后端已经按动作分好线、按天补 0。颜色按序轮转，深色主题自动跟随。
-const AUDIT_SERIES_COLORS = [
-  'var(--color-info)',
-  'var(--color-success)',
-  'var(--color-warning)',
-  'var(--color-danger)',
-  '#8b5cf6',
-  '#0891b2',
-  'var(--color-neutral)',
-]
-const auditSeries = computed(() =>
-  (auditTimeline.value?.series ?? []).map((item, index) => ({
-    name: item.name,
-    color: AUDIT_SERIES_COLORS[index % AUDIT_SERIES_COLORS.length],
-    points: item.points,
-  })),
-)
-
-// 安全事件近 7 天发生趋势，单线，红色表示「事件在增加」这件事本身值得注意。
-const incidentTrendSeries = computed(() => {
-  const data = incidentOverview.value
-  if (!data) return []
-  return [{ name: '新增事件', color: 'var(--color-danger)', points: data.occurred_trend }]
-})
-
-const resolutionPercent = computed(() => {
-  const rate = incidentOverview.value?.resolution_rate ?? 0
-  return Math.round(rate * 100)
-})
-
-// 结果徽标配色：成功用主色，失败/拒绝用危险色，忽略用灰
-function auditResultTone(result: string): string {
-  if (result === 'success') return 'chip-active'
-  if (result === 'fail' || result === 'denied') return 'audit-fail'
-  return 'chip-muted'
-}
-
 const PANEL_TITLES: Record<MenuKey, string> = {
   overview: '管理员总览',
   accounts: '账号与角色',
@@ -143,85 +106,109 @@ const PANEL_TITLES: Record<MenuKey, string> = {
 
 const panelTitle = computed(() => PANEL_TITLES[active.value])
 
-const serviceRows = computed(() => {
-  const data = services.value
-  if (!data) return []
-  return [
-    { label: '断点存储', value: data.checkpointer === 'postgres' ? 'Postgres' : '内存（开发）' },
-    { label: '检索通道', value: data.embedding_backend === 'bge' ? 'BGE-M3 + BM25 混合' : '本地关键词' },
-    { label: '模型接口', value: data.llm_configured ? `已配置（${data.llm_model}）` : '未配置（规则回答）' },
-    { label: '工作流', value: data.graph_loaded ? '已加载' : '未加载' },
-  ]
-})
-
 function msg(reason: unknown): string {
   return reason instanceof Error ? reason.message : '读取管理信息失败'
 }
 
-async function loadActive() {
-  loading.value = true
-  const results = await Promise.allSettled([
-    adminApi.services(),
-    adminApi.overview(),
-    adminApi.analytics(),
-    adminApi.users(page.value, pageSize, {
+// ---------------------------------------------------------------- 总览组装
+
+// 四条线直接来自后端，颜色也由后端给（CSS 变量），深浅主题自动跟随
+const trendSeries = computed(() =>
+  (analytics.value?.trend ?? []).map((item) => ({
+    name: item.label,
+    color: item.color,
+    points: item.points,
+  })),
+)
+
+// 每条线一行摘要：总量、日均、峰值、环比。环比为 null 表示上一周期没有数据，不写 0%
+const trendSummary = computed(() =>
+  (analytics.value?.trend ?? []).map((item: AdminTrendSeries) => ({
+    key: item.key,
+    label: item.label,
+    color: item.color,
+    total: item.total,
+    average: item.average,
+    peak: item.peak,
+    change: item.change_rate,
+  })),
+)
+
+function changeText(value: number | null): string {
+  if (value === null) return '无同期数据'
+  const percent = Math.round(value * 1000) / 10
+  return `${percent > 0 ? '+' : ''}${percent}%`
+}
+
+function changeTone(value: number | null): string {
+  if (value === null || value === 0) return 'var(--color-text-tertiary)'
+  return value > 0 ? 'var(--color-danger)' : 'var(--color-success)'
+}
+
+const successRatePercent = computed(() =>
+  Math.round((analytics.value?.run_quality.success_rate ?? 0) * 100),
+)
+
+const avgDurationText = computed(() => {
+  const value = analytics.value?.run_quality.avg_duration_seconds
+  if (value === null || value === undefined) return '—'
+  return value >= 60 ? `${(value / 60).toFixed(1)} 分钟` : `${value} 秒`
+})
+
+const accountStats = computed(() => {
+  const data = analytics.value?.account
+  if (!data) return []
+  return [
+    { label: '账号总数', value: data.total },
+    { label: '启用', value: data.active },
+    { label: '停用', value: data.disabled },
+    { label: '管理员', value: data.admins },
+  ]
+})
+
+async function loadOverview() {
+  analyticsFailed.value = false
+  try {
+    analytics.value = await adminApi.analytics(analyticsDays.value)
+  } catch (error) {
+    analyticsFailed.value = true
+    toast.error(msg(error))
+  }
+}
+
+function pickRange(days: 7 | 14 | 30) {
+  if (analyticsDays.value === days) return
+  analyticsDays.value = days
+  void loadOverview()
+}
+
+// ---------------------------------------------------------------- 账号
+
+async function loadAccounts() {
+  usersFailed.value = false
+  try {
+    const result = await adminApi.users(page.value, pageSize, {
       keyword: keyword.value || undefined,
       role: roleFilter.value || undefined,
       status: statusFilter.value || undefined,
-    }),
-    adminApi.audits(auditPage.value, pageSize, { action: auditAction.value || undefined }),
-    adminApi.auditTimeline(),
-    adminApi.incidentOverview(),
-    adminApi.incidents(20, incidentStatus.value || undefined, incidentSeverity.value || undefined),
-    adminApi.runtime(),
-    adminApi.agents(),
-    adminApi.workflowStats(),
-    adminApi.knowledge(),
-  ])
+    })
+    users.value = result.items
+    total.value = result.total
+  } catch (error) {
+    usersFailed.value = true
+    toast.error(msg(error))
+  }
+}
 
-  const [svc, ov, an, us, au, at, io, inc, rt, ag, ws, kn] = results
-  const failures: string[] = []
-  if (svc.status === 'fulfilled') services.value = svc.value
-  else { servicesFailed.value = true; failures.push(msg(svc.reason)) }
-  if (ov.status === 'fulfilled') overview.value = ov.value
-  else { overviewFailed.value = true; failures.push(msg(ov.reason)) }
-  if (an.status === 'fulfilled') analytics.value = an.value
-  else { analyticsFailed.value = true; failures.push(msg(an.reason)) }
-  if (us.status === 'fulfilled') { users.value = us.value.items; total.value = us.value.total }
-  else { usersFailed.value = true; failures.push(msg(us.reason)) }
-  if (au.status === 'fulfilled') { audits.value = au.value.items; auditTotal.value = au.value.total }
-  else { auditFailed.value = true; failures.push(msg(au.reason)) }
-  if (at.status === 'fulfilled') auditTimeline.value = at.value
-  else { auditTimelineFailed.value = true; failures.push(msg(at.reason)) }
-  if (io.status === 'fulfilled') incidentOverview.value = io.value
-  else { incidentOverviewFailed.value = true; failures.push(msg(io.reason)) }
-  if (inc.status === 'fulfilled') incidents.value = inc.value
-  else { incidentsFailed.value = true; failures.push(msg(inc.reason)) }
-  if (rt.status === 'fulfilled') { runtime.value = rt.value; runtimeForm.value = { ...rt.value } }
-  else { runtimeFailed.value = true; failures.push(msg(rt.reason)) }
-  if (ag.status === 'fulfilled') agents.value = ag.value
-  if (ws.status === 'fulfilled') workflowStats.value = ws.value
-  if (kn.status === 'fulfilled') knowledge.value = kn.value
-  if (failures.length) toast.error(failures[0])
-  loading.value = false
+function applyAccountFilters() {
+  page.value = 1
+  void loadAccounts()
 }
 
 function goPage(next: number) {
   if (next < 1 || next > pageCount.value || next === page.value) return
   page.value = next
-  void loadActive()
-}
-
-function goAuditPage(next: number) {
-  if (next < 1 || next > auditPageCount.value || next === auditPage.value) return
-  auditPage.value = next
-  void loadActive()
-}
-
-function applyFilters() {
-  page.value = 1
-  auditPage.value = 1
-  void loadActive()
+  void loadAccounts()
 }
 
 async function changeRole(item: AdminUser) {
@@ -273,19 +260,177 @@ async function removeUser(item: AdminUser) {
   }
 }
 
+// ---------------------------------------------------------------- 审计
+
+function auditDateRange(): { date_from?: string; date_to?: string } {
+  if (auditRange.value === 'all') return {}
+  const days = Number(auditRange.value)
+  const end = new Date()
+  const start = new Date()
+  start.setDate(end.getDate() - days + 1)
+  const iso = (value: Date) =>
+    `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`
+  return { date_from: iso(start), date_to: iso(end) }
+}
+
+function auditQuery() {
+  return {
+    category: auditCategory.value || undefined,
+    result: auditResult.value && auditResult.value !== 'abnormal' ? auditResult.value : undefined,
+    abnormal_only: auditResult.value === 'abnormal' || undefined,
+    actor_user_id: auditActor.value || undefined,
+    ...auditDateRange(),
+  }
+}
+
+async function loadAuditFilters() {
+  if (auditFilters.value.categories.length) return
+  try {
+    auditFilters.value = await adminApi.auditFilters()
+  } catch {
+    // 筛选项读失败不挡住列表本身，分类下拉会只剩「全部分类」
+  }
+}
+
+async function loadAudits() {
+  auditLoading.value = true
+  auditFailed.value = false
+  try {
+    await loadAuditFilters()
+    const result = await adminApi.audits(auditPage.value, pageSize, auditQuery())
+    audits.value = result.items
+    auditTotal.value = result.total
+  } catch (error) {
+    auditFailed.value = true
+    toast.error(msg(error))
+  } finally {
+    auditLoading.value = false
+  }
+}
+
+function applyAuditFilters() {
+  auditPage.value = 1
+  void loadAudits()
+}
+
+function goAuditPage(next: number) {
+  if (next < 1 || next > auditPageCount.value || next === auditPage.value) return
+  auditPage.value = next
+  void loadAudits()
+}
+
+function toggleAuditDetail(id: string) {
+  expandedAudit.value = expandedAudit.value === id ? '' : id
+}
+
+async function copyRequestId(value: string | null) {
+  if (!value) return
+  try {
+    await navigator.clipboard.writeText(value)
+    toast.success('请求编号已复制')
+  } catch {
+    toast.error('浏览器不允许复制，请手动选中')
+  }
+}
+
+async function exportAudits() {
+  try {
+    const response = await fetch(adminApi.auditExportUrl(auditQuery()), {
+      headers: { Authorization: `Bearer ${tokens.access}` },
+    })
+    if (!response.ok) throw new Error('导出失败')
+    downloadBlob(await response.blob(), 'audit-logs.csv')
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : '导出失败')
+  }
+}
+
+// 结果徽标配色：成功用主色，失败/拒绝用危险色，忽略用灰
+function auditResultTone(result: string): string {
+  if (result === 'success') return 'chip-active'
+  if (result === 'fail' || result === 'denied') return 'audit-fail'
+  return 'chip-muted'
+}
+
+const auditResultLabels: Record<string, string> = {
+  success: '成功',
+  fail: '失败',
+  denied: '拒绝',
+  ignored: '已忽略',
+}
+
+function auditResultText(row: { result: string; result_label?: string }): string {
+  return row.result_label || auditResultLabels[row.result] || row.result
+}
+
+// ---------------------------------------------------------------- 安全事件
+
+const incidentTrendSeries = computed(() => {
+  const data = incidentOverview.value
+  if (!data) return []
+  return [{ name: '新增事件', color: 'var(--color-danger)', points: data.occurred_trend }]
+})
+
+const resolutionPercent = computed(() => {
+  const rate = incidentOverview.value?.resolution_rate ?? 0
+  return Math.round(rate * 100)
+})
+
+async function loadIncidents() {
+  incidentOverviewFailed.value = false
+  incidentsFailed.value = false
+  const [overviewResult, listResult] = await Promise.allSettled([
+    adminApi.incidentOverview(),
+    adminApi.incidents(20, incidentStatus.value || undefined, incidentSeverity.value || undefined),
+  ])
+  if (overviewResult.status === 'fulfilled') incidentOverview.value = overviewResult.value
+  else {
+    incidentOverviewFailed.value = true
+    toast.error(msg(overviewResult.reason))
+  }
+  if (listResult.status === 'fulfilled') incidents.value = listResult.value
+  else {
+    incidentsFailed.value = true
+    toast.error(msg(listResult.reason))
+  }
+}
+
 async function resolve(item: SecurityIncident) {
   busyId.value = item.id
   try {
     const updated = await adminApi.resolveIncident(item.id)
     incidents.value = incidents.value.map((row) => (row.id === item.id ? updated : row))
     toast.success('事件已处置')
-    // 处置后处置率与未处置数会变，补拉一次可视化数据，避免图还是旧的
-    await loadActive()
+    // 处置后处置率与未处置数会变，补拉一次概况，避免图还是旧的
+    await loadIncidents()
   } catch (error) {
     toast.error(msg(error))
   } finally {
     busyId.value = ''
   }
+}
+
+// ---------------------------------------------------------------- 运行时
+
+async function loadRuntime() {
+  runtimeFailed.value = false
+  const results = await Promise.allSettled([
+    adminApi.runtime(),
+    adminApi.agents(),
+    adminApi.workflowStats(),
+    adminApi.knowledge(),
+  ])
+  const [rt, ag, ws, kn] = results
+  if (rt.status === 'fulfilled') {
+    runtime.value = rt.value
+    runtimeForm.value = { ...rt.value }
+  } else {
+    runtimeFailed.value = true
+    toast.error(msg(rt.reason))
+  }
+  if (ag.status === 'fulfilled') agents.value = ag.value
+  if (ws.status === 'fulfilled') workflowStats.value = ws.value
+  if (kn.status === 'fulfilled') knowledge.value = kn.value
 }
 
 async function saveRuntime() {
@@ -303,7 +448,6 @@ async function saveRuntime() {
     runtime.value = updated
     runtimeForm.value = { ...updated }
     toast.success('运行配置已更新')
-    void loadActive()
   } catch (error) {
     toast.error(msg(error))
   }
@@ -339,14 +483,29 @@ async function saveAgentConfig(name: string) {
     await adminApi.setAgentConfig(name, payload)
     toast.success('Agent 配置已更新')
     closeAgentConfig()
-    void loadActive()
+    await loadRuntime()
   } catch (error) {
     toast.error(msg(error))
   }
 }
 
+// ---------------------------------------------------------------- 加载与切换
+
+async function loadActive() {
+  loading.value = true
+  try {
+    if (active.value === 'overview') await loadOverview()
+    else if (active.value === 'accounts') await loadAccounts()
+    else if (active.value === 'audit') await loadAudits()
+    else if (active.value === 'incidents') await loadIncidents()
+    else if (active.value === 'runtime') await loadRuntime()
+  } finally {
+    loading.value = false
+  }
+}
+
 onMounted(() => {
-  // 知识库面板自己拉数据，不跟着总览那 10 路聚合请求一起跑
+  // 知识库面板自己拉数据，不跟着总览那几路聚合请求一起跑
   if (active.value === 'knowledge') {
     loading.value = false
     return
@@ -361,7 +520,7 @@ watch(active, (next, prev) => {
     loading.value = false
     return
   }
-  if (prev === 'knowledge') void loadActive()
+  if (prev === 'knowledge' || next !== prev) void loadActive()
 })
 
 function formatTime(value: string | null): string {
@@ -370,11 +529,25 @@ function formatTime(value: string | null): string {
   return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString('zh-CN', { hour12: false })
 }
 
+function formatClock(value: string): string {
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleTimeString('zh-CN', { hour12: false })
+}
+
+function formatDay(value: string): string {
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleDateString('zh-CN')
+}
+
 function severityClass(value: string | null): string {
   if (value === 'high' || value === 'critical') return 'level-high'
   if (value === 'medium' || value === 'warning') return 'level-mid'
   if (value === 'low') return 'level-low'
   return 'level-unknown'
+}
+
+function goAudit() {
+  router.push('/admin/audit')
 }
 </script>
 
@@ -399,113 +572,132 @@ function severityClass(value: string | null): string {
       <!-- 知识库 -->
       <AdminKnowledgePanel v-else-if="active === 'knowledge'" />
 
-      <!-- 总览 -->
+      <!-- 总览：趋势为主视图，下半区运行质量与最近操作两列，账号只留一条窄块 -->
       <template v-else-if="active === 'overview'">
         <section class="glass card-pad">
-          <h2 class="card-title">统计总览</h2>
-          <div v-if="overview" class="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-            <div
-              v-for="row in [
-                { label: '用户总数', value: overview.user_total },
-                { label: '管理员', value: overview.admin_total },
-                { label: '待处置事件', value: overview.open_incidents },
-                { label: '今日登录失败', value: overview.login_fail_today },
-                { label: '今日新增账号', value: overview.new_users_today },
-              ]"
-              :key="row.label"
-              class="tile tile-card"
-            >
-              <div class="metric-label">{{ row.label }}</div>
-              <div class="metric-value mt-1">{{ row.value }}</div>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 class="card-title">平台运行趋势</h2>
+              <p class="mt-1 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+                登录、注册与咨询运行的每日次数。点图例可以临时隐藏某条线，看量级小的那条。
+              </p>
+            </div>
+            <div class="flex items-center gap-1">
+              <button
+                v-for="option in ([7, 14, 30] as const)"
+                :key="option"
+                class="chip chip-btn"
+                :class="{ 'is-selected': analyticsDays === option }"
+                :aria-pressed="analyticsDays === option"
+                @click="pickRange(option)"
+              >
+                近 {{ option }} 天
+              </button>
             </div>
           </div>
-          <EmptyState
-            v-else
-            :title="overviewFailed ? '总览读取失败' : '暂无数据'"
-            :description="overviewFailed ? '请稍后点「刷新」重试' : ''"
-          />
-        </section>
 
-        <section class="glass card-pad">
-          <h2 class="card-title">服务状态</h2>
-          <div v-if="serviceRows.length" class="grid gap-3 sm:grid-cols-2">
-            <div
-              v-for="row in serviceRows"
-              :key="row.label"
-              class="tile tile-card flex items-center justify-between"
-            >
-              <span class="text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">{{ row.label }}</span>
-              <span class="text-[13px] font-medium">{{ row.value }}</span>
-            </div>
-          </div>
-          <EmptyState v-else title="服务状态读取失败" description="请稍后点「刷新」重试" />
-        </section>
-        <!-- 数据看板与统计总览同页展示，不再单独占一个管理菜单 -->
-        <template v-if="analytics">
-          <section class="glass card-pad">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <h2 class="card-title">近 {{ analytics.range.days }} 天趋势</h2>
-              <span class="chip">{{ analytics.range.start }} 至 {{ analytics.range.end }}</span>
-            </div>
-            <div class="grid gap-3 sm:grid-cols-2">
-              <div class="tile tile-card">
-                <div class="text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">新增账号</div>
-                <div class="metric-value mt-1">{{ analytics.totals.new_users }}</div>
-              </div>
-              <div class="tile tile-card">
-                <div class="text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">登录失败</div>
-                <div class="metric-value mt-1" :style="{ color: 'var(--color-danger)' }">
-                  {{ analytics.totals.login_fails }}
-                </div>
-              </div>
-            </div>
+          <template v-if="analytics">
             <div class="mt-5">
               <AdminTrendChart :series="trendSeries" />
             </div>
+            <div class="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+              <div v-for="item in trendSummary" :key="item.key" class="tile tile-card">
+                <div class="flex items-center gap-2">
+                  <span class="h-2 w-2 rounded-full" :style="{ background: item.color }" />
+                  <span class="text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">{{ item.label }}</span>
+                </div>
+                <div class="mt-2 flex items-end gap-2">
+                  <span class="metric-value">{{ item.total }}</span>
+                  <span class="pb-1 text-[11px]" :style="{ color: changeTone(item.change) }">
+                    {{ changeText(item.change) }}
+                  </span>
+                </div>
+                <div class="mt-1 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+                  日均 {{ item.average }} · 峰值 {{ item.peak.count }}（{{ item.peak.date }}）
+                </div>
+              </div>
+            </div>
+          </template>
+          <EmptyState
+            v-else
+            :title="analyticsFailed ? '总览读取失败' : '暂无数据'"
+            :description="analyticsFailed ? '请稍后点「刷新」重试' : ''"
+          />
+        </section>
+
+        <div v-if="analytics" class="grid gap-4 lg:grid-cols-2">
+          <section class="glass card-pad">
+            <h2 class="card-title">运行质量</h2>
+            <div class="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <div class="tile tile-card">
+                <div class="metric-label">运行总次数</div>
+                <div class="metric-value mt-1">{{ analytics.run_quality.total }}</div>
+              </div>
+              <div class="tile tile-card">
+                <div class="metric-label">成功率</div>
+                <div class="metric-value mt-1">{{ successRatePercent }}%</div>
+              </div>
+              <div class="tile tile-card">
+                <div class="metric-label">失败次数</div>
+                <div
+                  class="metric-value mt-1"
+                  :style="{ color: analytics.run_quality.failed ? 'var(--color-danger)' : undefined }"
+                >
+                  {{ analytics.run_quality.failed }}
+                </div>
+              </div>
+              <div class="tile tile-card">
+                <div class="metric-label">平均耗时</div>
+                <div class="metric-value mt-1 text-[20px]">{{ avgDurationText }}</div>
+              </div>
+            </div>
+            <div class="mt-4">
+              <AdminRunQualityBars :days="analytics.run_quality.by_day" />
+            </div>
           </section>
 
-          <div class="grid gap-4 lg:grid-cols-2">
-            <section class="glass card-pad">
-              <h2 class="card-title">账号角色分布</h2>
-              <div>
-                <AdminBarChart :items="analytics.users_by_role" empty-text="还没有账号" />
-              </div>
-            </section>
+          <section class="glass card-pad">
+            <div class="flex items-center justify-between">
+              <h2 class="card-title">最近操作</h2>
+              <button class="text-[12px]" type="button" :style="{ color: 'var(--color-text-secondary)' }" @click="goAudit">
+                查看全部
+              </button>
+            </div>
+            <div v-if="analytics.recent_actions.length" class="mt-3 flex flex-col">
+              <button
+                v-for="item in analytics.recent_actions"
+                :key="item.id"
+                type="button"
+                class="flex items-center gap-3 border-b py-2 text-left last:border-b-0"
+                :style="{ borderColor: 'var(--color-border-subtle)' }"
+                @click="goAudit"
+              >
+                <span class="w-[86px] shrink-0 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+                  {{ formatClock(item.created_at) }}
+                </span>
+                <span class="min-w-0 flex-1 truncate text-[12px]">{{ item.action_label }}</span>
+                <span class="shrink-0 text-[11px]" :style="{ color: 'var(--color-text-secondary)' }">
+                  {{ item.actor_username || '系统' }}
+                </span>
+                <span class="chip shrink-0" :class="auditResultTone(item.result)">{{ auditResultText(item) }}</span>
+              </button>
+            </div>
+            <EmptyState v-else title="还没有管理操作" description="角色变更、事件处置、配置修改会记在这里" />
+          </section>
+        </div>
 
-            <section class="glass card-pad">
-              <h2 class="card-title">账号状态</h2>
-              <div>
-                <AdminBarChart :items="analytics.users_by_status" empty-text="还没有账号" />
-              </div>
-            </section>
-
-            <section class="glass card-pad">
-              <h2 class="card-title">审计动作 Top {{ analytics.audit_top_actions.length }}</h2>
-              <div>
-                <AdminBarChart :items="auditActionItems" empty-text="还没有审计记录" />
-              </div>
-            </section>
-
-            <section class="glass card-pad">
-              <h2 class="card-title">安全事件分级</h2>
-              <div>
-                <AdminBarChart :items="analytics.incidents_by_severity" empty-text="没有安全事件" />
-              </div>
-            </section>
-
-            <section class="glass card-pad lg:col-span-2">
-              <h2 class="card-title">工作流运行状态</h2>
-              <div>
-                <AdminBarChart :items="analytics.workflow" empty-text="还没有工作流记录" />
-              </div>
-            </section>
+        <section v-if="analytics" class="glass card-pad-sm">
+          <div class="flex flex-wrap items-center gap-x-8 gap-y-2 px-1">
+            <span class="text-[12px]" :style="{ color: 'var(--color-text-tertiary)' }">账号</span>
+            <div v-for="item in accountStats" :key="item.label" class="flex items-baseline gap-2">
+              <span class="text-[11px]" :style="{ color: 'var(--color-text-secondary)' }">{{ item.label }}</span>
+              <span class="text-[15px] font-semibold tabular-nums">{{ item.value }}</span>
+            </div>
+            <RouterLink to="/admin/accounts" class="ml-auto text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
+              管理账号
+            </RouterLink>
           </div>
-        </template>
-        <EmptyState
-          v-else
-          :title="analyticsFailed ? '看板读取失败' : '暂无数据'"
-          :description="analyticsFailed ? '请稍后点「刷新」重试' : ''"
-        />
+        </section>
       </template>
 
       <!-- 账号 -->
@@ -516,18 +708,18 @@ function severityClass(value: string | null): string {
             <span class="chip">共 {{ total }} 个账号</span>
           </div>
           <div class="mt-3 flex flex-wrap gap-2">
-            <input v-model="keyword" class="field w-auto" placeholder="用户名" @keyup.enter="applyFilters" />
-            <select v-model="roleFilter" class="field w-auto" @change="applyFilters">
+            <input v-model="keyword" class="field w-auto" placeholder="用户名" @keyup.enter="applyAccountFilters" />
+            <select v-model="roleFilter" class="field w-auto" @change="applyAccountFilters">
               <option value="">全部角色</option>
               <option value="user">普通用户</option>
               <option value="admin">管理员</option>
             </select>
-            <select v-model="statusFilter" class="field w-auto" @change="applyFilters">
+            <select v-model="statusFilter" class="field w-auto" @change="applyAccountFilters">
               <option value="">全部状态</option>
               <option value="active">启用</option>
               <option value="disabled">停用</option>
             </select>
-            <button class="btn btn-ghost" type="button" @click="applyFilters">筛选</button>
+            <button class="btn btn-ghost" type="button" @click="applyAccountFilters">筛选</button>
           </div>
           <div v-if="users.length" class="mt-3 flex flex-col gap-2">
             <article
@@ -585,88 +777,117 @@ function severityClass(value: string | null): string {
         </section>
       </template>
 
-      <!-- 审计：折线图集中所有动作，失败明细压在折线图下方 -->
+      <!-- 审计：只审计管理员的管理动作。筛选行 + 计数行 + 密集明细表，行点开看请求编号 -->
       <template v-else-if="active === 'audit'">
         <section class="glass card-pad">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <h2 class="card-title">操作趋势</h2>
-            <span v-if="auditTimeline" class="chip">近 {{ auditTimeline.range.days }} 天累计 {{ auditTimeline.total }} 条</span>
+            <div>
+              <h2 class="card-title">管理员操作审计</h2>
+              <p class="mt-1 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+                只记录管理员对账号、事件、模型与知识库的改动。登录类审计不在这张表里。
+              </p>
+            </div>
+            <button class="btn btn-ghost" type="button" @click="exportAudits">导出 CSV</button>
           </div>
-          <p class="mt-1 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-            每类动作一条线，按天统计。线突然冲高或长期为 0，多半是某类操作异常或链路断了。
-          </p>
-          <div class="mt-4">
-            <AdminTrendChart v-if="auditSeries.length" :series="auditSeries" />
-            <EmptyState
-              v-else
-              :title="auditTimelineFailed ? '操作趋势读取失败' : '近 14 天没有操作记录'"
-              :description="auditTimelineFailed ? '请稍后点「刷新」重试' : ''"
-            />
-          </div>
-        </section>
 
-        <!-- 折线图下方：失败与拒绝明细，管理员直接在这里逐条看日志 -->
-        <section class="glass card-pad">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <h2 class="card-title">失败与拒绝记录</h2>
-            <span v-if="auditTimeline" class="chip" :class="auditTimeline.failure_total ? 'audit-fail' : 'chip-muted'">
-              最近 {{ auditTimeline.failure_total }} 条
-            </span>
-          </div>
-          <div v-if="auditTimeline && auditTimeline.failures.length" class="mt-3 flex flex-col gap-2">
-            <article
-              v-for="item in auditTimeline.failures"
-              :key="item.id"
-              class="tile tile-card flex flex-wrap items-center gap-2"
-            >
-              <span class="chip" :class="auditResultTone(item.result)">{{ item.result }}</span>
-              <span class="text-[13px] font-medium">{{ item.action }}</span>
-              <span class="text-[12px] truncate" :style="{ color: 'var(--color-text-secondary)' }" :title="`${item.resource_type} / ${item.resource_id}`">
-                {{ item.resource_type }} / {{ item.resource_id }}
-              </span>
-              <span class="ml-auto text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-                {{ item.actor_user_id ? item.actor_user_id.slice(0, 8) : '系统' }} · {{ formatTime(item.created_at) }}
-              </span>
-            </article>
-          </div>
-          <EmptyState
-            v-else-if="!auditTimelineFailed"
-            title="没有失败或拒绝记录"
-            description="登录失败、越权拒绝等异常操作会在这里集中显示"
-          />
-          <EmptyState
-            v-else
-            title="失败记录读取失败"
-            description="请稍后点「刷新」重试"
-          />
-        </section>
-
-        <!-- 全部审计记录：折线看趋势、失败看异常，逐条排查时仍需要一张可按动作过滤的表 -->
-        <section class="glass card-pad">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <h2 class="card-title">全部审计记录</h2>
-            <span class="chip">共 {{ auditTotal }} 条</span>
-          </div>
           <div class="mt-3 flex flex-wrap gap-2">
-            <input v-model="auditAction" class="field w-auto" placeholder="动作（如 login）" @keyup.enter="applyFilters" />
-            <button class="btn btn-ghost" type="button" @click="applyFilters">筛选</button>
+            <select v-model="auditRange" class="field w-auto" @change="applyAuditFilters">
+              <option value="7">近 7 天</option>
+              <option value="30">近 30 天</option>
+              <option value="all">全部时间</option>
+            </select>
+            <select v-model="auditCategory" class="field w-auto" @change="applyAuditFilters">
+              <option value="">全部分类</option>
+              <option v-for="item in auditFilters.categories" :key="item.key" :value="item.key">
+                {{ item.label }}
+              </option>
+            </select>
+            <select v-model="auditResult" class="field w-auto" @change="applyAuditFilters">
+              <option value="">全部结果</option>
+              <option value="success">成功</option>
+              <option value="abnormal">只看异常</option>
+            </select>
+            <select v-model="auditActor" class="field w-auto" @change="applyAuditFilters">
+              <option value="">全部操作者</option>
+              <option v-for="item in auditFilters.actors" :key="item.id" :value="item.id">{{ item.username }}</option>
+            </select>
+            <input
+              v-model="auditKeyword"
+              class="field w-auto"
+              placeholder="动作代号（如 delete_user）"
+              @keyup.enter="applyAuditFilters"
+            />
+            <button class="btn btn-ghost" type="button" @click="applyAuditFilters">筛选</button>
           </div>
-          <div v-if="audits.length" class="mt-4 flex flex-col gap-2">
-            <article
-              v-for="item in audits"
-              :key="item.id"
-              class="tile tile-card flex flex-wrap items-center gap-2"
-            >
-              <span class="chip" :class="auditResultTone(item.result)">{{ item.result }}</span>
-              <span class="text-[13px] font-medium">{{ item.action }}</span>
-              <span class="text-[12px] truncate" :style="{ color: 'var(--color-text-secondary)' }" :title="`${item.resource_type} / ${item.resource_id}`">
-                {{ item.resource_type }} / {{ item.resource_id }}
-              </span>
-              <span class="ml-auto text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-                {{ item.actor_user_id ? item.actor_user_id.slice(0, 8) : '系统' }} · {{ formatTime(item.created_at) }}
-              </span>
-            </article>
-            <div v-if="auditPageCount > 1" class="mt-2 flex items-center justify-end gap-2">
+
+          <div class="mt-3 flex items-center gap-2 text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
+            <span>共 {{ auditTotal }} 条</span>
+            <span v-if="auditLoading">读取中</span>
+          </div>
+
+          <div v-if="audits.length" class="mt-2 overflow-x-auto">
+            <table class="w-full min-w-[720px] border-collapse text-[12px]">
+              <thead>
+                <tr :style="{ color: 'var(--color-text-tertiary)' }">
+                  <th class="border-b px-2 py-2 text-left font-normal" :style="{ borderColor: 'var(--color-border)' }">时间</th>
+                  <th class="border-b px-2 py-2 text-left font-normal" :style="{ borderColor: 'var(--color-border)' }">分类</th>
+                  <th class="border-b px-2 py-2 text-left font-normal" :style="{ borderColor: 'var(--color-border)' }">操作</th>
+                  <th class="border-b px-2 py-2 text-left font-normal" :style="{ borderColor: 'var(--color-border)' }">结果</th>
+                  <th class="border-b px-2 py-2 text-left font-normal" :style="{ borderColor: 'var(--color-border)' }">操作者</th>
+                  <th class="border-b px-2 py-2 text-left font-normal" :style="{ borderColor: 'var(--color-border)' }">对象</th>
+                </tr>
+              </thead>
+              <tbody>
+                <template v-for="item in audits" :key="item.id">
+                  <tr
+                    class="cursor-pointer align-top hover:bg-black/[0.03]"
+                    @click="toggleAuditDetail(item.id)"
+                  >
+                    <td class="border-b px-2 py-2 whitespace-nowrap" :style="{ borderColor: 'var(--color-border-subtle)' }">
+                      {{ formatDay(item.created_at) }}
+                      <span class="ml-1" :style="{ color: 'var(--color-text-tertiary)' }">{{ formatClock(item.created_at) }}</span>
+                    </td>
+                    <td class="border-b px-2 py-2 whitespace-nowrap" :style="{ borderColor: 'var(--color-border-subtle)' }">
+                      {{ item.category_label }}
+                    </td>
+                    <td class="border-b px-2 py-2" :style="{ borderColor: 'var(--color-border-subtle)' }">
+                      {{ item.action_label }}
+                      <span class="ml-1 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">{{ item.action }}</span>
+                    </td>
+                    <td class="border-b px-2 py-2" :style="{ borderColor: 'var(--color-border-subtle)' }">
+                      <span class="chip" :class="auditResultTone(item.result)">{{ auditResultText(item) }}</span>
+                    </td>
+                    <td class="border-b px-2 py-2 whitespace-nowrap" :style="{ borderColor: 'var(--color-border-subtle)' }">
+                      {{ item.actor_username || '系统' }}
+                    </td>
+                    <td class="border-b px-2 py-2" :style="{ borderColor: 'var(--color-border-subtle)' }">
+                      {{ item.resource_type }}
+                      <span v-if="item.resource_id" class="ml-1" :style="{ color: 'var(--color-text-tertiary)' }">
+                        {{ item.resource_id }}
+                      </span>
+                    </td>
+                  </tr>
+                  <tr v-if="expandedAudit === item.id">
+                    <td colspan="6" class="border-b px-3 py-2" :style="{ borderColor: 'var(--color-border-subtle)', background: 'var(--color-bg-secondary)' }">
+                      <div class="flex flex-wrap items-center gap-x-6 gap-y-1 text-[11px]" :style="{ color: 'var(--color-text-secondary)' }">
+                        <span>请求编号：{{ item.request_id || '未记录' }}</span>
+                        <button
+                          v-if="item.request_id"
+                          class="underline"
+                          type="button"
+                          @click.stop="copyRequestId(item.request_id)"
+                        >
+                          复制
+                        </button>
+                        <span>记录编号：{{ item.id }}</span>
+                        <span>操作者编号：{{ item.actor_user_id || '系统' }}</span>
+                      </div>
+                    </td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+            <div v-if="auditPageCount > 1" class="mt-3 flex items-center justify-end gap-2">
               <span class="text-[11px]" :style="{ color: 'var(--color-text-secondary)' }">第 {{ auditPage }} / {{ auditPageCount }} 页</span>
               <button class="btn btn-ghost" type="button" :disabled="auditPage <= 1" @click="goAuditPage(auditPage - 1)">上一页</button>
               <button class="btn btn-ghost" type="button" :disabled="auditPage >= auditPageCount" @click="goAuditPage(auditPage + 1)">下一页</button>
@@ -674,8 +895,8 @@ function severityClass(value: string | null): string {
           </div>
           <EmptyState
             v-else
-            :title="auditFailed ? '审计读取失败' : '暂无审计'"
-            :description="auditFailed ? '请稍后点「刷新」重试' : '操作留痕会显示在这里'"
+            :title="auditFailed ? '审计读取失败' : '没有符合条件的记录'"
+            :description="auditFailed ? '请稍后点「刷新」重试' : '换个时间范围或分类再看看'"
           />
         </section>
       </template>
@@ -748,18 +969,18 @@ function severityClass(value: string | null): string {
             <span class="chip">最近 {{ incidents.length }} 条</span>
           </div>
           <div class="mt-3 flex flex-wrap gap-2">
-            <select v-model="incidentStatus" class="field w-auto" @change="applyFilters">
+            <select v-model="incidentStatus" class="field w-auto" @change="loadIncidents">
               <option value="">全部状态</option>
               <option value="open">未处置</option>
               <option value="resolved">已处置</option>
             </select>
-            <select v-model="incidentSeverity" class="field w-auto" @change="applyFilters">
+            <select v-model="incidentSeverity" class="field w-auto" @change="loadIncidents">
               <option value="">全部级别</option>
               <option value="medium">中</option>
               <option value="high">高</option>
               <option value="critical">严重</option>
             </select>
-            <button class="btn btn-ghost" type="button" @click="applyFilters">筛选</button>
+            <button class="btn btn-ghost" type="button" @click="loadIncidents">筛选</button>
           </div>
           <div v-if="incidents.length" class="mt-3 flex flex-col gap-2">
             <article

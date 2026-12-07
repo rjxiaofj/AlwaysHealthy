@@ -79,7 +79,7 @@ class SmartParseOutcome:
 
 
 # 文本类（可直读文字层）与图片类（需要多模态识别）分组，准入时按组分别拿签名校验
-TEXT_SUFFIXES = {"pdf", "docx", "xlsx"}
+TEXT_SUFFIXES = {"pdf", "docx", "xlsx", "pptx"}
 IMAGE_SUFFIXES = {"jpg", "jpeg", "png", "webp"}
 
 
@@ -190,8 +190,29 @@ def _extract_xlsx_text(path: Path) -> str:
     return "\n".join(parts)
 
 
+def _extract_pptx_text(path: Path) -> str:
+    """按页读文本框与表格。图片型 PPT 没有文字层，由调用方落到 unsupported。"""
+    from pptx import Presentation
+
+    presentation = Presentation(str(path))
+    parts: list[str] = []
+    for index, slide in enumerate(presentation.slides, start=1):
+        parts.append(f"# 第 {index} 页")
+        for shape in slide.shapes:
+            if shape.has_text_frame:
+                text = shape.text_frame.text.strip()
+                if text:
+                    parts.append(text)
+            if getattr(shape, "has_table", False):
+                for row in shape.table.rows:
+                    cells = [cell.text.strip() for cell in row.cells if cell.text.strip()]
+                    if cells:
+                        parts.append("\t".join(cells))
+    return "\n".join(parts)
+
+
 def read_text_content(path: Path, suffix: str) -> str:
-    """文本类附件抽取纯文字。docx/xlsx/pdf 分别处理，异常交给调用方判定 failed。"""
+    """文本类附件抽取纯文字。docx/xlsx/pptx/pdf 分别处理，异常交给调用方判定 failed。"""
     if suffix == "pdf":
         text, _ = extract_pdf_text(path)
         return text
@@ -199,6 +220,8 @@ def read_text_content(path: Path, suffix: str) -> str:
         return _extract_docx_text(path)
     if suffix == "xlsx":
         return _extract_xlsx_text(path)
+    if suffix == "pptx":
+        return _extract_pptx_text(path)
     return ""
 
 

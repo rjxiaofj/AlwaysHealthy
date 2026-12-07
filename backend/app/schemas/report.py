@@ -1,0 +1,39 @@
+from datetime import date, datetime
+from uuid import UUID
+
+from pydantic import BaseModel, Field
+
+from app.schemas.chat import FileOut
+
+
+class ReportRecordIn(BaseModel):
+    """用户新建报告记录。标题必填，检查日期与备注可空。"""
+
+    title: str = Field(min_length=1, max_length=128)
+    record_date: date | None = None
+    note: str | None = Field(default=None, max_length=500)
+
+
+class ReportRecordPatchIn(BaseModel):
+    """改记录：字段不传表示不动。"""
+
+    title: str | None = Field(default=None, min_length=1, max_length=128)
+    record_date: date | None = None
+    note: str | None = Field(default=None, max_length=500)
+
+
+class ReportRecordOut(BaseModel):
+    """报告记录卡片。parse_summary 给一句人话状态，不必前端自己拼。"""
+
+    id: UUID
+    title: str
+    record_date: date | None
+    note: str | None
+    file_count: int
+    parse_summary: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class ReportRecordDetailOut(ReportRecordOut):
+    files: list[FileOut]
