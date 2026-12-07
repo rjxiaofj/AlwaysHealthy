@@ -1,6 +1,6 @@
 ---
 source_id: KB_CN_DIABETES_CARE
-title: 2型糖尿病日常管理要点
+title: 中国2型糖尿病防治指南（2020年版）日常管理要点摘录
 issuing_org: 中华医学会糖尿病学分会
 document_type: guideline
 version: "2020"
@@ -9,8 +9,8 @@ effective_status: active
 applicable_population: adult
 target_condition: "糖尿病患者"
 dimensions: [metabolic]
-original_url: null
-license_note: 仅摘录日常管理要点，诊断与用药须由医疗机构负责
+original_url: https://cs.medjournals.cn/article/doi/full/10.3760/cma.j.cn115791-20210221-00095
+license_note: 原文载《中华糖尿病杂志》2021年第13卷第4期第315-409页，DOI 10.3760/cma.j.cn115791-20210221-00095；仅摘录日常管理要点，诊断与用药须由医疗机构负责
 page: null
 ---
 

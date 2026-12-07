@@ -1,7 +1,7 @@
 ---
 source_id: KB_MEDICATION_ADHERENCE
-title: 慢性病用药依从性要点
-issuing_org: 中国医院协会
+title: 用药依从性与漏服处理要点
+issuing_org: 国家药品监督管理局
 document_type: technical_guideline
 version: "2022"
 publish_date: 2022-09-01
@@ -9,8 +9,8 @@ effective_status: active
 applicable_population: adult
 target_condition: "慢性病患者"
 dimensions: [common]
-original_url: null
-license_note: 仅摘录用药依从性通用要点，具体用药方案由医生制定
+original_url: https://www.news.cn/health/20240902/0f41e322c4694fa897335c4a51190ac1/c.html
+license_note: 依据国家药品监督管理局2024年“全国药品安全宣传周”公众十大用药提示中“慢病不能只囤药、定期复诊莫迟疑”与“控制血压要坚持、随意停药伤身体”两条整理；仅摘录用药依从性通用要点，具体用药方案由医生制定
 page: null
 ---
 

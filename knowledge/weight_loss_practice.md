@@ -1,7 +1,7 @@
 ---
 source_id: KB_WEIGHT_LOSS_PRACTICE
-title: 减重饮食与行为管理实操要点
-issuing_org: 中国营养学会
+title: 中国超重/肥胖医学营养治疗指南（2021）减重实操要点
+issuing_org: 中国医疗保健国际交流促进会营养与代谢管理分会
 document_type: technical_guideline
 version: "2023"
 publish_date: 2023-05-01
@@ -9,8 +9,8 @@ effective_status: active
 applicable_population: adult
 target_condition: "超重与肥胖人群"
 dimensions: [lifestyle]
-original_url: null
-license_note: 仅摘录减重行为管理要点，极端节食与药物须由专业机构指导
+original_url: https://xue.sciconf.cn/infomation-detail?id=B29896CF-D9BC-D92C-E1B4-D66021CBD9A3&type=23
+license_note: 原文载《中国医学前沿杂志（电子版）》2021年第13卷第11期第1-55页，DOI 10.12037/YXQY.2021.11-01，期刊官网 yixueqianyan.cn 对爬虫返回 403；此处链接为指南要点发布页；仅摘录减重行为管理要点，极端节食与药物须由专业机构指导
 page: null
 ---
 

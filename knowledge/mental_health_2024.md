@@ -1,16 +1,16 @@
 ---
 source_id: KB_CN_MENTAL_HEALTH_2024
-title: 成人常见心理困扰与求助路径要点
+title: 心理健康促进行动与12356心理援助热线要点
 issuing_org: 国家卫生健康委员会
 document_type: guideline
 version: "2024"
-publish_date: 2024-03-20
+publish_date: 2024-12-06
 effective_status: active
 applicable_population: adult
 target_condition: "成人"
 dimensions: [mental]
-original_url: null
-license_note: 综合公开心理健康科普要点整理，仅用于毕业设计检索演示，不替代诊疗规范
+original_url: https://www.nhc.gov.cn/yzygj/c100068/202412/49a1a65386cd4be582d4702fd0926ee8.shtml
+license_note: 国家卫生健康委《关于应用“12356”全国统一心理援助热线电话号码的通知》（国卫医政函〔2024〕259号），2024年12月6日；仅摘录公开要点供毕业设计检索演示，不替代诊疗规范
 page: null
 ---
 

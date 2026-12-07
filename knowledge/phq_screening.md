@@ -2,15 +2,15 @@
 source_id: KB_PHQ_SCREENING
 title: 患者健康问卷 PHQ-2 与 PHQ-9 筛查说明
 issuing_org: 中华医学会精神病学分会
-document_type: guideline
+document_type: reference
 version: "1.0"
 publish_date: 2020-01-01
 effective_status: active
 applicable_population: adult
 target_condition: "成人"
 dimensions: [mental]
-original_url: null
-license_note: 量表使用需核实中文验证版本与授权条件，此处仅说明筛查解释
+original_url: https://cmhadb.cma-cmc.com.cn/know/v/articleDetail/20/19325.html
+license_note: PHQ-2 与 PHQ-9 条目取自患者健康问卷公开中文版；量表使用需核实中文验证版本与授权条件，此处仅说明筛查解释，不替代临床诊断
 page: null
 ---
 

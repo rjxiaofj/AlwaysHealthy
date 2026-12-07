@@ -9,8 +9,8 @@ effective_status: active
 applicable_population: adult
 target_condition: "高血压患者"
 dimensions: [cardiovascular]
-original_url: https://www.nhc.gov.cn/sps/c100088/202301/f01895a06c5349ef999f25da833c166d/files/1732844468278_20318.pdf
-license_note: 仅摘录公开原则要点供毕业设计检索演示，正式引用请核对原文
+original_url: https://www.nhc.gov.cn/sps/c100088/202301/f01895a06c5349ef999f25da833c166d/files/1732844468193_68545.pdf
+license_note: 国家卫生健康委办公厅2023年1月18日发布《成人高血压食养指南（2023年版）》；仅摘录公开原则要点供毕业设计检索演示，正式引用请核对原文
 page: null
 ---
 

@@ -1,16 +1,16 @@
 ---
 source_id: KB_CN_COLD_HEAT_INJURY_2024
-title: 中暑与寒冷相关损伤的预防与初步处置
-issuing_org: 中国疾病预防控制中心
+title: 高温热浪与低温寒潮公众健康防护要点
+issuing_org: 国家疾病预防控制局
 document_type: guideline
-version: "2024"
-publish_date: 2024-06-20
+version: "2023"
+publish_date: 2023-06-21
 effective_status: active
 applicable_population: general
 target_condition: "全体人群"
 dimensions: [common]
-original_url: null
-license_note: 综合公开应急处置要点整理，仅用于毕业设计检索演示，不替代急救培训
+original_url: https://www.ndcpa.gov.cn/jbkzzx/c100008/common/content/content_1683807837287215104.html
+license_note: 高温部分取自国家疾控局2023年6月21日《高温热浪公众健康防护指南》；寒冷部分取自同一机构《公众气候变化健康适应行动指南》（https://www.ndcpa.gov.cn/jbkzzx/c100040/common/content/content_1877633102445662208.html）；仅摘录公开防护与应急处置要点供毕业设计检索演示，不替代急救培训
 page: null
 ---
 

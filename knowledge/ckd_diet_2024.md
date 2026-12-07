@@ -1,16 +1,16 @@
 ---
-source_id: KB_CN_CKD_DIET_2023
-title: 成人慢性肾脏病食养指南（2023年版）要点摘录
-issuing_org: 国家卫生健康委员会
+source_id: KB_CN_CKD_DIET_2024
+title: 成人慢性肾脏病食养指南（2024年版）要点摘录
+issuing_org: 国家卫生健康委员会办公厅
 document_type: guideline
-version: "2023"
-publish_date: 2023-12-11
+version: "2024"
+publish_date: 2024-02-08
 effective_status: active
 applicable_population: adult
 target_condition: "慢性肾脏病"
 dimensions: [metabolic]
-original_url: https://www.nhc.gov.cn/sps/c100088/202312/3fbdf286857a4235be5749ca7a7b2ac9/files/1732845040404_96165.pdf
-license_note: 仅摘录公开要点供毕业设计检索演示，正式引用请核对原文
+original_url: https://www.nhc.gov.cn/wjw/c100378/202402/afd5dda4bd6745fda10aad8d43a16369/files/1732845128797_75692.pdf
+license_note: 国家卫生健康委办公厅2024年2月7日发布《成人慢性肾脏病食养指南（2024年版）》；仅摘录公开要点供毕业设计检索演示，正式引用请核对原文
 page: null
 ---
 

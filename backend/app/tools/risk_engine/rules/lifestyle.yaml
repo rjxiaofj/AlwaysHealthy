@@ -139,8 +139,8 @@ rules:
     excluded_conditions: []
     risk_level: 中
     rule_source:
-      source_id: KB_CN_SMOKING
-      title: 中国吸烟危害健康报告要点
+      source_id: KB_SMOKING_ALCOHOL
+      title: 中国吸烟危害健康报告2020与控酒要点
       version: "2020"
       page: null
     recommended_action:

@@ -1,16 +1,16 @@
 ---
 source_id: KB_CN_CARDIO_PREVENTION
-title: 心血管疾病一级预防要点
-issuing_org: 中国心血管病预防指南修订委员会
+title: 中国心血管病一级预防指南（2020）要点摘录
+issuing_org: 中华医学会心血管病学分会
 document_type: guideline
-version: "2023"
-publish_date: 2023-03-01
+version: "2020"
+publish_date: 2020-12-24
 effective_status: active
 applicable_population: adult
 target_condition: "心血管疾病风险人群"
 dimensions: [cardiovascular]
-original_url: null
-license_note: 仅摘录一级预防要点，具体用药由医生评估
+original_url: https://cs.medjournals.cn/article/doi/full/10.3760/cma.j.cn112148-20201009-00796
+license_note: 原文载《中华心血管病杂志》2020年第48卷第12期第1000至1038页，DOI 10.3760/cma.j.cn112148-20201009-00796，由中华医学会心血管病学分会联合中国康复医学会心脏预防与康复专业委员会等制定；仅摘录一级预防要点供毕业设计检索演示，具体用药由医生评估
 page: null
 ---
 

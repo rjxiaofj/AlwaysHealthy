@@ -1,16 +1,16 @@
 ---
-source_id: KB_CN_GLUCOSE_MONITORING_2024
-title: 血糖监测与糖化血红蛋白解读要点
+source_id: KB_CN_GLUCOSE_MONITORING_2021
+title: 中国血糖监测临床应用指南（2021年版）要点摘录
 issuing_org: 中华医学会糖尿病学分会
-document_type: reference
-version: "2024"
-publish_date: 2024-04-12
+document_type: guideline
+version: "2021"
+publish_date: 2021-10-27
 effective_status: active
 applicable_population: adult
 target_condition: "糖尿病患者"
 dimensions: [metabolic]
-original_url: null
-license_note: 综合公开监测要点整理，具体目标值以现行指南与医生意见为准，仅用于毕业设计检索演示
+original_url: https://cs.medjournals.cn/article/doi/full/10.3760/cma.j.cn115791-20210810-00436
+license_note: 原文载《中华糖尿病杂志》2021年第13卷第10期第936至948页，DOI 10.3760/cma.j.cn115791-20210810-00436；仅摘录公开要点供毕业设计检索演示，正式引用请核对原文
 page: null
 ---
 

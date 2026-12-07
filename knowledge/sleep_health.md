@@ -1,16 +1,16 @@
 ---
 source_id: KB_CN_SLEEP_HEALTH
-title: 中国成人睡眠健康指南要点
-issuing_org: 中国睡眠研究会
+title: 中国成人失眠诊断与治疗指南（2017版）要点摘录
+issuing_org: 中华医学会神经病学分会睡眠障碍学组
 document_type: guideline
-version: "2022"
-publish_date: 2022-03-01
+version: "2017"
+publish_date: 2017-05-01
 effective_status: active
 applicable_population: adult
 target_condition: "成人"
 dimensions: [sleep]
-original_url: null
-license_note: 仅摘录睡眠卫生与评估要点
+original_url: https://seleguide.yiigle.com/uploads/guide_html/%E4%B8%AD%E5%9B%BD%E6%88%90%E4%BA%BA%E5%A4%B1%E7%9C%A0%E8%AF%8A%E6%96%AD%E4%B8%8E%E6%B2%BB%E7%96%97%E6%8C%87%E5%8D%97(2017%E7%89%88).html
+license_note: 原文载《中华神经科杂志》2017年第50卷第5期第324-328页；仅摘录睡眠卫生与评估要点供毕业设计检索演示，正式引用请核对指南原文
 page: null
 ---
 
@@ -29,6 +29,14 @@ page: null
 卧室保持安静、黑暗与适宜温度。白天适量运动有助于夜间睡眠，但睡前三小时内的剧烈运动可能推迟入睡。
 
 午睡时长控制在三十分钟以内，避免傍晚补觉。
+
+躺下约二十分钟仍无法入睡时，可以起床到另一间房做安静、低刺激的事情，有困意再回床。不要反复看表计算已经躺了多久，越是担心「今晚又睡不着」，越容易形成对睡眠的紧张条件反射。
+
+不要自行长期服用助眠药物。部分非处方助眠产品含有抗组胺成分，长期使用可能产生耐受与日间困倦。是否需要药物干预应由医生评估。
+
+## 睡眠与情绪的关系
+
+持续入睡困难往往与焦虑、抑郁情绪相互影响。若同时存在持续情绪低落、兴趣减退，应同时评估情绪状态，而不是只盯着睡眠时长。长期依赖酒精助眠不可取，酒精可能缩短入睡时间，但会破坏后半夜睡眠结构，加重早醒与日间疲劳。
 
 ## 需要专业评估的表现
 

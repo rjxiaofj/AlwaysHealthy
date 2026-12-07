@@ -167,8 +167,8 @@ rules:
     excluded_conditions: []
     risk_level: 中
     rule_source:
-      source_id: KB_CN_LIPID_2023
-      title: 中国血脂管理指南（2023年）
+      source_id: KB_CN_LIPID_MANAGEMENT
+      title: 血脂异常管理要点摘录
       version: "2023"
       page: null
     recommended_action:
@@ -188,8 +188,8 @@ rules:
     excluded_conditions: []
     risk_level: 中
     rule_source:
-      source_id: KB_CN_LIPID_2023
-      title: 中国血脂管理指南（2023年）
+      source_id: KB_CN_LIPID_MANAGEMENT
+      title: 血脂异常管理要点摘录
       version: "2023"
       page: null
     recommended_action:
@@ -211,8 +211,8 @@ rules:
     excluded_conditions: []
     risk_level: 中
     rule_source:
-      source_id: KB_CN_LIPID_2023
-      title: 中国血脂管理指南（2023年）
+      source_id: KB_CN_LIPID_MANAGEMENT
+      title: 血脂异常管理要点摘录
       version: "2023"
       page: null
     recommended_action:
@@ -234,8 +234,8 @@ rules:
     excluded_conditions: []
     risk_level: 中
     rule_source:
-      source_id: KB_CN_LIPID_2023
-      title: 中国血脂管理指南（2023年）
+      source_id: KB_CN_LIPID_MANAGEMENT
+      title: 血脂异常管理要点摘录
       version: "2023"
       page: null
     recommended_action:

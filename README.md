@@ -12,14 +12,18 @@
 
 模型配置：文本抽取用 `LLM_*`（DeepSeek）；图片与扫描件另需 `VISION_BASE_URL` / `VISION_API_KEY` / `VISION_MODEL`（OpenAI 兼容的多模态端点，如通义 qwen-vl）。`VISION_*` 留空则图片类只保存不识别；`LLM_*` 留空则文本类回落到正则抽取且不调外部模型。
 
-## 华为手表绑定
+## 可穿戴设备
 
-个人中心支持绑定华为手表并同步步数。走华为 Health Kit 云侧 OAuth2 授权码模式，只读取用户授权的**基础步数**（scope `https://www.huawei.com/healthkit/step.read`）。心率、睡眠属于高阶数据，个人开发者账号申请不到，当前不请求、不展示、不伪造；读取通道仍保留在 `WearableDataAdapter` 形状里。
+设备来源按 `docs/rules/wearable.md` 分四类：华为 Health Kit 云侧、小米运动健康云、标准蓝牙设备（Web Bluetooth）、文件导入。四类各走各的通道，`provider` 分别取 `huawei` / `xiaomi` / `bluetooth` / `file`，不得互相冒充；设备台账进 `wearable_devices`，OAuth 令牌只留 `wearable_bindings`。
+
+当前已落地的是华为渠道。走 Health Kit 云侧 OAuth2 授权码模式，只读取用户授权的**基础步数**（scope `https://www.huawei.com/healthkit/step.read`）。心率、睡眠属于高阶数据，个人开发者账号申请不到，当前不请求、不展示、不伪造；读取通道仍保留在 `WearableDataAdapter` 形状里。小米、蓝牙与文件导入尚未实现，只留适配位置与规则，代码里没有入口。
 
 1. 在华为开发者联盟创建应用，开通 Health Service Kit，申请「步数」读权限。回调地址填 `HUAWEI_REDIRECT_URI` 的值，必须与部署配置完全一致。
 2. 在 `deployment/.env` 填 `HUAWEI_CLIENT_ID`、`HUAWEI_CLIENT_SECRET`，按需改 `HUAWEI_REDIRECT_URI` 与 `HUAWEI_FRONTEND_REDIRECT`，然后 `docker compose -f deployment/docker-compose.yml up -d --build`。
-3. 用户端 `8085` 进入个人中心，点「绑定华为手表」，在华为页面同意授权，回跳后点「同步步数」。步数按天汇总写入指标表，状态是 `pending`，只进趋势图，不进入评估快照。
+3. 用户端 `8085` 进入指标趋势页，点「绑定华为手表」，在华为页面同意授权，回跳后点「同步步数」。步数按天汇总写入指标表，状态是 `pending`，只进趋势图，不进入评估快照。
 4. 解绑只删除绑定行与加密令牌，已同步的步数记录保留。access/refresh token 用 `JWT_SECRET` 派生的密钥加密存储，不写日志、不进审计、不回前端；没有凭据时页面显示「未配置」，不会出现可点的绑定按钮。
+
+设备读数一律 `pending`，用户在趋势页逐日确认后才转 `user_confirmed` 并进入评估快照。不提供「全部确认」。
 
 `HUAWEI_WAF_COOKIE` 只在部分网络环境下需要，通常留空。步数同步窗口默认 7 天，由 `HUAWEI_SYNC_DAYS` 控制。
 

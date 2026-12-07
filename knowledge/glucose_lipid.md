@@ -9,8 +9,8 @@ effective_status: active
 applicable_population: adult
 target_condition: "糖尿病与糖代谢异常人群"
 dimensions: [metabolic]
-original_url: null
-license_note: 仅摘录筛检与生活方式要点，诊断须由医疗机构完成
+original_url: https://cs.medjournals.cn/article/doi/full/10.3760/cma.j.cn115791-20210221-00095
+license_note: 原文载《中华糖尿病杂志》2021年第13卷第4期第315-409页，DOI 10.3760/cma.j.cn115791-20210221-00095；仅摘录筛检与生活方式要点，诊断须由医疗机构完成
 page: null
 ---
 

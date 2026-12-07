@@ -1,16 +1,16 @@
 ---
 source_id: KB_CN_MEDICATION_SAFETY_2024
-title: 家庭用药安全与常见误区
+title: 2024年公众十大用药提示要点
 issuing_org: 国家药品监督管理局
 document_type: reference
 version: "2024"
-publish_date: 2024-06-01
+publish_date: 2024-09-02
 effective_status: active
 applicable_population: general
 target_condition: "全体人群"
 dimensions: [common]
-original_url: null
-license_note: 综合公开用药安全科普要点整理，仅用于毕业设计检索演示，不替代药师与医师意见
+original_url: https://www.news.cn/health/20240902/0f41e322c4694fa897335c4a51190ac1/c.html
+license_note: 国家药品监督管理局2024年9月2日发布“全国药品安全宣传周”公众十大用药提示；仅摘录公开要点供毕业设计检索演示，不替代药师与医师意见
 page: null
 ---
 

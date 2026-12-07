@@ -1,16 +1,16 @@
 ---
 source_id: KB_SMOKING_ALCOHOL
-title: 戒烟限酒要点
-issuing_org: 中国疾病预防控制中心
+title: 中国吸烟危害健康报告2020与控酒要点
+issuing_org: 国家卫生健康委员会
 document_type: technical_guideline
-version: "2023"
-publish_date: 2023-01-01
+version: "2020"
+publish_date: 2020-12-01
 effective_status: active
 applicable_population: adult
 target_condition: "成人"
 dimensions: [lifestyle]
-original_url: null
-license_note: 仅摘录戒烟限酒通用要点
+original_url: https://www.hbcdc.com/jkjy/jkzd/yckz/8548.htm
+license_note: 吸烟部分取自国家卫生健康委组织编写《中国吸烟危害健康报告2020》要点，湖北省疾病预防控制中心发布要点提示；控酒部分依据同一报告与《健康中国行动（2019—2030年）》合理膳食行动；仅摘录公开要点
 page: null
 ---
 
