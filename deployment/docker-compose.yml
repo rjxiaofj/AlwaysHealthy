@@ -90,6 +90,14 @@ services:
       HUAWEI_API_BASE: ${HUAWEI_API_BASE:-https://health-api.cloud.huawei.com}
       HUAWEI_WAF_COOKIE: ${HUAWEI_WAF_COOKIE:-}
       HUAWEI_SYNC_DAYS: ${HUAWEI_SYNC_DAYS:-7}
+      # 小米运动健康云。client id / secret / api base 三个都填齐才算配置好，
+      # 少一个前端趋势页就显示「未配置」，不出现授权按钮
+      XIAOMI_CLIENT_ID: ${XIAOMI_CLIENT_ID:-}
+      XIAOMI_CLIENT_SECRET: ${XIAOMI_CLIENT_SECRET:-}
+      XIAOMI_REDIRECT_URI: ${XIAOMI_REDIRECT_URI:-http://127.0.0.1:8087/api/v1/wearables/xiaomi/callback}
+      XIAOMI_FRONTEND_REDIRECT: ${XIAOMI_FRONTEND_REDIRECT:-http://127.0.0.1:8085/trends}
+      XIAOMI_API_BASE: ${XIAOMI_API_BASE:-}
+      XIAOMI_SCOPE: ${XIAOMI_SCOPE:-}
       # BGE 权重与 Chroma 持久化目录都落在挂载卷，容器重建不丢；默认在 E 盘
       HF_HOME: /srv/model_cache
       HF_ENDPOINT: ${HF_ENDPOINT:-https://hf-mirror.com}
