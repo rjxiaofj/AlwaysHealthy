@@ -1,12 +1,12 @@
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.timeutil import business_now, business_today
-from app.db.models import Notification
+from app.db.models import HealthPlan, Notification
 from app.repositories import chat as chat_repo
 from app.repositories import plan as plan_repo
 from app.services import tracking_service
@@ -29,10 +29,60 @@ def _time_passed(scheduled_time: str | None, now) -> bool:
     return now.hour > hour or (now.hour == hour and now.minute >= minute)
 
 
+async def _resolve_stale(session: AsyncSession, user_id: UUID) -> int:
+    """把「所挂计划已经不再生效」的未读提醒标已读，返回处理条数。
+
+    计划状态只有 draft/pending_review/active 三种会出现待办；一旦变成
+    cancelled / completed / superseded，挂在它上面的三类提醒都没有可执行的动作了：
+
+    - `task_due` 的 related_object_id 是 task_id，要先经 plan_version 上溯到 plan
+    - `task_overdue` / `plan_end` 的 related_object_id 直接就是 plan_id
+
+    只标已读不删行：提醒中心「全部」里还能查到这条通知，用户能回溯。
+    """
+    rows = await chat_repo.unread_notifications_of_user(session, user_id)
+    if not rows:
+        return 0
+
+    task_ids = {row.related_object_id for row in rows if row.notification_type == "task_due" and row.related_object_id}
+    plan_ids = {row.related_object_id for row in rows if row.notification_type in ("task_overdue", "plan_end") and row.related_object_id}
+    # task_due 的 related_object_id 是任务 id，要换成所属计划才能判断计划还在不在
+    task_plan = await chat_repo.plan_ids_of_tasks(session, task_ids)
+    plan_ids.update(task_plan.values())
+
+    if not plan_ids:
+        return 0
+    alive = set(
+        await session.scalars(
+            select(HealthPlan.id).where(HealthPlan.id.in_(plan_ids), HealthPlan.status == "active")
+        )
+    )
+    stamp = datetime.now(UTC)
+    changed = 0
+    for row in rows:
+        if row.notification_type == "task_due":
+            owner = task_plan.get(row.related_object_id) if row.related_object_id else None
+        else:
+            owner = row.related_object_id
+        # 查不到归属的提醒不动：宁可留着，也不要凭猜测把别人的记录标已读
+        if owner is None or owner in alive:
+            continue
+        row.read_at = stamp
+        changed += 1
+    return changed
+
+
 async def sync(session: AsyncSession, user_id: UUID) -> None:
     """提醒在用户访问时生成，平台没有后台调度进程。"""
+    # 先收掉失效计划留下的未读提醒，再决定要不要生成新的。
+    # 这一步必须在「没有生效计划就 return」之前：计划取消后正是那条提前返回
+    # 路径，原来旧提醒就永远卡在未读里。
+    resolved = await _resolve_stale(session, user_id)
+
     plan = await plan_repo.active_plan(session, user_id)
     if plan is None or plan.current_version_id is None:
+        if resolved:
+            await session.commit()
         return
 
     today = business_today()
@@ -102,7 +152,7 @@ async def sync(session: AsyncSession, user_id: UUID) -> None:
 
     for item in created:
         session.add(item)
-    if created or cleared:
+    if created or cleared or resolved:
         try:
             await session.commit()
         except IntegrityError:

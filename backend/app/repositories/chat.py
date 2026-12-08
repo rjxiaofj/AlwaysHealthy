@@ -9,8 +9,10 @@ from app.db.models import (
     ConversationMessage,
     EmergencyEvent,
     FileAsset,
+    HealthPlanVersion,
     HealthReport,
     Notification,
+    PlanTask,
     ReportRecord,
     SecurityAuditLog,
     WorkflowRun,
@@ -97,6 +99,34 @@ async def unread_task_reminders(
 
 async def notification_by_dedup(session: AsyncSession, dedup_key: str) -> Notification | None:
     return await session.scalar(select(Notification).where(Notification.dedup_key == dedup_key))
+
+
+async def unread_notifications_of_user(session: AsyncSession, user_id: UUID) -> list[Notification]:
+    """当前用户全部未读提醒。
+
+    清理已失效计划的提醒时不能只看今天：计划取消后，过去几天生成的未读提醒同样
+    已经没有可执行的动作，留在未读里只会让铃铛一直报数。
+    """
+    rows = await session.scalars(
+        select(Notification).where(Notification.user_id == user_id, Notification.read_at.is_(None))
+    )
+    return list(rows)
+
+
+async def plan_ids_of_tasks(session: AsyncSession, task_ids: set[UUID]) -> dict[UUID, UUID]:
+    """批量查 task_id → plan_id 的归属。
+
+    任务级提醒的 related_object_id 存的是 task_id，要判断它属于哪个计划，
+    必须经过 plan_version 再上到 plan。逐条查会变成 N+1，这里一次查完。
+    """
+    if not task_ids:
+        return {}
+    rows = await session.execute(
+        select(PlanTask.id, HealthPlanVersion.plan_id)
+        .join(HealthPlanVersion, HealthPlanVersion.id == PlanTask.plan_version_id)
+        .where(PlanTask.id.in_(task_ids))
+    )
+    return {task_id: plan_id for task_id, plan_id in rows}
 
 
 async def files_of(
