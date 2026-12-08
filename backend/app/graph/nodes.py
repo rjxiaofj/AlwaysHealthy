@@ -79,6 +79,11 @@ async def collect_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
     allergy_text = _last_text(state) + "。" + (supplement or "")
     allergy_updates = data_collector.extract_allergens(allergy_text)
 
+    # 既往史的抽取走另一条口径。它与过敏源的关键差别：condition_code 会被
+    # 规则引擎的 cvd_history 直接消费，AI 擅自把「血压高」改写成 hypertension
+    # 就等于改判定结果。所以这一项只产出候选，必须过确认卡才落库。
+    history_updates = data_collector.extract_histories(allergy_text)
+
     # 档案维护轮（比如只说了「我对花生过敏」）：只落过敏源，不追问问卷，也不进评估。
     maintenance = state.get("user_intent") == "profile_maintenance"
     if maintenance:
@@ -95,6 +100,8 @@ async def collect_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
             "human_feedback": "",
             "profile_note": "",
             "allergy_updates": allergy_updates,
+            # 维护轮里说了病史也要过确认卡，不因为是维护轮就直接落库
+            "history_updates": history_updates,
             "reply": reply,
             "current_stage": "data_collector",
         }
@@ -117,8 +124,63 @@ async def collect_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
         # 抽不出字段的补充仍要在评估局限里留一句，不能因为结构化为空就整段丢掉
         "profile_note": supplement if supplement and not corrected else "",
         "allergy_updates": allergy_updates,
+        "history_updates": history_updates,
         "reply": reply,
         "current_stage": "data_collector",
+    }
+
+
+def _history_candidates(state: HealthState) -> list[dict[str, str]]:
+    """把本轮抽到的既往史候选摊平成一串，每项带一个稳定 id。
+
+    id 用「类型-序号」，不用编码本身：同一句里可能同时出现「我爸有高血压」和
+    「我本人没有高血压」，编码相同但这是两条完全不同的事，拿编码当 id 会撞。
+    """
+    updates = state.get("history_updates") or {}
+    items: list[dict[str, str]] = []
+    index = 0
+    for action in ("add", "remove"):
+        for item in updates.get(action) or []:
+            items.append({**item, "id": f"h{index}", "action": action})
+            index += 1
+    return items
+
+
+async def review_history_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
+    """既往史确认点。
+
+    AI 可以从对话里认出病名，但不能替用户决定记成什么。用户说了「血压高」，
+    规范名「高血压」只作为建议摆出来，改不改、记不记都由用户点。
+    被拒绝（verbatim）时按原话保留，不丢条目——用户说过的事实不该被 AI 的
+    规范化建议顺手抹掉。
+    """
+    items = _history_candidates(state)
+    if not items:
+        return {"approval_status": "skip", "current_stage": "history_review"}
+
+    decision = interrupt(
+        {
+            "approval_type": "history",
+            "summary": {"items": items},
+            "message": "识别到你在描述自己的或家族的病史，请逐条确认怎么记录",
+        }
+    )
+    payload = decision if isinstance(decision, dict) else {}
+    # 整卡「都不记」：直接丢掉全部候选，不进档案
+    if payload.get("decision") == "reject":
+        return {"approval_status": "reject", "history_resolved": [], "current_stage": "history_review"}
+    choices = {str(item.get("id")): str(item.get("choice") or "") for item in payload.get("choices") or []}
+    # 前端漏传的条目一律按原话记：宁可留一条原话，也不要悄悄丢掉用户说过的病
+    resolved: list[dict[str, str]] = []
+    for item in items:
+        choice = choices.get(item["id"]) or "verbatim"
+        if choice not in ("normalized", "verbatim", "drop"):
+            choice = "verbatim"
+        resolved.append({**item, "resolution": choice})
+    return {
+        "approval_status": "approve",
+        "history_resolved": resolved,
+        "current_stage": "history_review",
     }
 
 

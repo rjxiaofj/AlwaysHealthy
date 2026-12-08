@@ -280,3 +280,161 @@ def extract_allergens(text: str) -> dict[str, list[str]]:
     added = [name for name in added if name not in removed]
 
     return {"add": added, "remove": removed}
+
+# 既往史：从对话里认「我有高血压」「家族里有人得过糖尿病」这一类表述。
+# 与过敏源同一套做法：先按病名定位，再把病名原样留下。
+#
+# 一条硬规矩：这里不做同义归并。用户说「血压高」，就落 custom:血压高，展示也是
+# 「血压高」。规范名只作为建议另给（suggested_code / suggested_label），改不改由
+# 用户在确认卡上点；被拒绝就按原话保留。直接改写成规范名等于替用户改口供，
+# 而 cvd_history 等风险判定是直接吃 condition_code 的，改了会连带改判定结果。
+_HISTORY_NEG = re.compile(r"(?:没有|没|无|不是|不再|已无|排除|否认|并无)\s*(?:得|患|有|查出)?\s*$")
+_HISTORY_CURE = ("好了", "没了", "痊愈", "治愈", "控制住了", "降到正常", "不犯了", "没有了")
+
+# 家族线索词。只往回看 14 个字符，再远就跨句了
+_FAMILY_MARKS = (
+    "家族", "家父", "家母", "父亲", "母亲", "爸", "妈", "爷爷", "奶奶", "外婆", "外公",
+    "姥姥", "兄弟", "姐妹", "哥哥", "姐姐", "弟弟", "妹妹", "叔叔", "姑姑", "舅舅", "姨",
+)
+
+# 病名往右延展时遇到这些字符就停，否则会把整句吞成一个病名
+_HISTORY_BREAK = set(" \t\n\u3000，,。.；;、！!？?的了是在有和与及或也没不")
+
+# 自称本人/家族的明确说法。「我爸有高血压」这类由 _FAMILY_MARKS 认，
+# 这里补的是「本人」「我自己」这种反向说法：说了本人就不该再算家族
+_SELF_MARKS = ("本人", "我自己", "我本人")
+
+
+# 分句符。家族线索只在同一个分句内有效：「我家族里有糖尿病，我脂肪肝」里的
+# 「家族」不能管到后半句的「脂肪肝」
+_CLAUSE_BREAK = re.compile(r"[，,。.；;！!？?\n]")
+
+
+def _history_type_of(text: str, start: int) -> str:
+    """看命中的病名之前有没有家族线索，区分本人还是家族。
+
+    只看同一个分句内的前文，且不超过 14 个字符。跨分句往后找会把
+    「我爸有高血压，我前段时间查出脂肪肝」里的脂肪肝也判成家族项。
+    """
+    window = text[max(0, start - 14) : start]
+    pieces = _CLAUSE_BREAK.split(window)
+    window = pieces[-1] if pieces else window
+    for mark in _SELF_MARKS:
+        if mark in window:
+            return "personal"
+    for mark in _FAMILY_MARKS:
+        if mark in window:
+            return "family"
+    return "personal"
+
+
+def _history_extend(text: str, end: int) -> int:
+    """把命中的病名往右延展到中文字串末尾。
+
+    「高血压二期」里「高血压」是表的命中项，但用户说的是五个字。不延展就等于
+    把用户的说法截短成规范名，那是没有经确认的改写。
+    """
+    index = end
+    while index < len(text) and "\u4e00" <= text[index] <= "\u9fa5" and text[index] not in _HISTORY_BREAK:
+        # 痊愈词是句子层面的，不属于病名：「脂肪肝好了」不能延展成「脂肪肝好」
+        if any(text.startswith(word, index) for word in _HISTORY_CURE):
+            break
+        index += 1
+    return index
+
+
+def _history_removed(text: str, start: int, end: int) -> bool:
+    """判断这次提到的病名是不是「没有了」。
+
+    两种说法：病名前有否定词（「我没有高血压」），病名后有痊愈词（「高血压好了」）。
+    只认明确表述，含糊说法（「血压有点不稳」）不猜。
+    """
+    if _HISTORY_NEG.search(text[max(0, start - 8) : start]):
+        return True
+    tail = text[end : end + 6]
+    return any(word in tail for word in _HISTORY_CURE)
+
+
+def _history_name_table() -> dict[str, str | None]:
+    """候选病名表：名字 → 直接可落的编码，None 表示要另给规范建议。
+
+    规范中文名（高血压）直接映到标准编码，这类说法本身已经规范，不产生建议；
+    别名（血压高）映到 None，落库用 custom: 原话，同时给一条规范建议。
+    """
+    from app.tools.histories import HISTORY_ALIASES, HISTORY_CODES
+
+    table: dict[str, str | None] = {}
+    for code, label in HISTORY_CODES.items():
+        table[label] = code
+    for alias in HISTORY_ALIASES:
+        # 别名与规范名同名时以规范名为准，不要覆盖成需要建议
+        if alias not in table:
+            table[alias] = None
+    return table
+
+
+def extract_histories(text: str) -> dict[str, list[dict[str, str]]]:
+    """从一句话里抽出提到的既往史条目。
+
+    返回 {"add": [...], "remove": [...]}。每一项是
+    {"history_type", "condition_code", "condition_label", "suggested_code", "suggested_label"}。
+    condition_code 是直接可落库的值：规范名落标准编码，其余落 custom:<原话>；
+    condition_label 只在自定义条目上有值，就是用户说的那个病名。
+    """
+    from app.tools.histories import CUSTOM_PREFIX, HISTORY_ALIASES, HISTORY_CODES
+
+    found: dict[str, list[dict[str, str]]] = {"add": [], "remove": []}
+    if not (text or "").strip():
+        return found
+
+    table = _history_name_table()
+    spans: list[tuple[int, int, str]] = []
+    for name in table:
+        for match in re.finditer(re.escape(name), text):
+            end = _history_extend(text, match.end())
+            spans.append((match.start(), end, name))
+
+    # 先按起点、再按长度贪心取，重叠的短匹配直接丢掉：
+    # 「心血管疾病」与「心血管」都能命中同一段文本，不能因此落两条
+    spans.sort(key=lambda item: (item[0], -(item[1] - item[0])))
+    # 两套终点都要留：落库的病名用延展后的终点（「高血压二期」整段保留），
+    # 痊愈词判断必须用命中段的原始终点，否则延展会把「脂肪肝好了」的「好」
+    # 吞进病名，后面的「了」就再也匹配不上「好了」。
+    taken: list[tuple[int, int, int, str]] = []
+    for start, end, name in spans:
+        if any(start < other_end and end > other_start for other_start, other_end, *_ in taken):
+            continue
+        taken.append((start, start + len(name), end, name))
+
+    for start, hit_end, end, name in sorted(taken, key=lambda item: item[0]):
+        spoken = text[start:end].strip()
+        history_type = _history_type_of(text, start)
+
+        standard = table.get(name)
+        if standard and spoken == name:
+            code, label, suggested = standard, "", ""
+        else:
+            # 表里有规范名，用户说的是另一种说法：原话落 custom，另给建议
+            code = CUSTOM_PREFIX + spoken
+            label = spoken
+            alias_code = HISTORY_ALIASES.get(name) or standard or ""
+            suggested = alias_code
+        item = {
+            "history_type": history_type,
+            "condition_code": code,
+            "condition_label": label,
+            "suggested_code": suggested,
+            "suggested_label": HISTORY_CODES.get(suggested, "") if suggested else "",
+        }
+        if _history_removed(text, start, hit_end):
+            found["remove"].append(item)
+        else:
+            found["add"].append(item)
+
+    # 同句自相矛盾时以最终态为准：说要移除的不再被加回去
+    removed = {f"{item['history_type']}:{item['condition_code']}" for item in found["remove"]}
+    found["add"] = [
+        item for item in found["add"] if f"{item['history_type']}:{item['condition_code']}" not in removed
+    ]
+    return found
+

@@ -36,6 +36,13 @@ class HealthState(TypedDict, total=False):
     profile_note: str
     # 本轮对话里被说出的过敏源增删，由 collect_node 产出、_save_profile 落库
     allergy_updates: dict[str, list[str]]
+    # 本轮对话里被说出的既往史增删。与过敏源不同，这一项必须过确认卡才落库：
+    # condition_code 参与风险判定，AI 擅自改写成规范名或凭空添一条都算改判定口径。
+    # 每一项 {"history_type", "condition_code", "condition_label",
+    #        "suggested_code", "suggested_label"}；确认卡回传 resolution 后才落
+    history_updates: dict[str, list[dict[str, str]]]
+    # 确认卡回传后逐条带 resolution 的版本，由 review_history_node 产出、落库用
+    history_resolved: list[dict[str, str]]
 
     emergency_triggered: bool
     emergency_reason: str

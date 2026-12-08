@@ -10,17 +10,14 @@ from app.core.timeutil import business_today
 from app.db.models import HealthProfile, MedicalHistory
 from app.repositories import health as repo
 from app.schemas.health import MedicalHistoryOut, ProfileOut, ProfilePatch
+from app.tools.histories import (
+    CUSTOM_PREFIX,
+    HISTORY_CODES,
+    HISTORY_OPTIONS,
+    display_name,
+    is_custom_code as is_custom,
+)
 from app.tools.metrics import SNAPSHOT_METRICS
-
-HISTORY_CODES = {
-    "hypertension": "高血压",
-    "diabetes": "糖尿病",
-    "chd": "冠心病",
-    "stroke": "脑卒中",
-    "cvd": "心血管疾病",
-    "dyslipidemia": "血脂异常",
-}
-
 
 def age_of(birth_date: date | None) -> int | None:
     if not birth_date:
@@ -91,11 +88,21 @@ async def patch_profile(session: AsyncSession, user_id: UUID, data: ProfilePatch
     return profile
 
 
+def is_custom_code(condition_code: str) -> bool:
+    return is_custom(condition_code)
+
+
 async def add_history(session: AsyncSession, user_id: UUID, payload) -> MedicalHistory:
+    code = (payload.condition_code or "").strip()
+    label = (getattr(payload, "condition_label", None) or "").strip() or None
+    # 自定义条目没给 label 时，用编码本身剥掉前缀顶上，避免出现「有 code 无 name」
+    if label is None and is_custom_code(code):
+        label = code[len(CUSTOM_PREFIX) :] or None
     record = MedicalHistory(
         user_id=user_id,
         history_type=payload.history_type,
-        condition_code=payload.condition_code,
+        condition_code=code,
+        condition_label=label,
         description=payload.description,
     )
     session.add(record)
@@ -114,6 +121,76 @@ async def delete_history(session: AsyncSession, user_id: UUID, history_id: UUID)
         raise NotFound("既往史记录不存在")
     await session.delete(row)
     await session.commit()
+
+
+async def add_histories(
+    session: AsyncSession, user_id: UUID, items: list[dict[str, str]]
+) -> tuple[int, int]:
+    """按确认卡的选择落库既往史条目，返回 (新增条数, 移除条数)。
+
+    item 的 key：history_type、condition_code、condition_label、resolution。
+    resolution 三种：
+    - normalized：用 suggested_code 顶替 condition_code，落标准编码，label 留空
+    - verbatim：原样落，自定义条目保留 custom: 前缀与原话 label
+    - drop：跳过
+    先删后加，让「我爸有高血压，我本人没有了」这类同句翻转的最终态生效。
+    """
+    existing = await repo.histories_of(session, user_id)
+    removed = 0
+    added = 0
+    for item in items:
+        history_type = (item.get("history_type") or "personal").strip()
+        code = (item.get("condition_code") or "").strip()
+        if not code:
+            continue
+        resolution = item.get("resolution") or "verbatim"
+        if resolution == "drop":
+            continue
+        target_code = code
+        target_label = (item.get("condition_label") or "").strip() or None
+        if resolution == "normalized":
+            suggested = (item.get("suggested_code") or "").strip()
+            # 没有建议值时 normalized 与 verbatim 等价，不能落一个空编码
+            if suggested:
+                target_code = suggested
+                target_label = None
+        # 同类型同编码已有则先删掉，让「说没有了」和「改口径」都只留一条
+        for row in existing:
+            if row.history_type == history_type and (row.condition_code or "").strip() == target_code:
+                await session.delete(row)
+                removed += 1
+        session.add(
+            MedicalHistory(
+                user_id=user_id,
+                history_type=history_type,
+                condition_code=target_code,
+                condition_label=target_label,
+                description=item.get("description") or None,
+            )
+        )
+        added += 1
+    await session.flush()
+    return added, removed
+
+
+async def remove_histories(session: AsyncSession, user_id: UUID, items: list[dict[str, str]]) -> int:
+    """按确认卡里的移除项删库，返回删掉的条数。"""
+    if not items:
+        return 0
+    wanted = {
+        ((item.get("history_type") or "personal").strip(), (item.get("condition_code") or "").strip())
+        for item in items
+    }
+    existing = await repo.histories_of(session, user_id)
+    removed = 0
+    for row in existing:
+        key = (row.history_type, (row.condition_code or "").strip())
+        if key in wanted:
+            await session.delete(row)
+            removed += 1
+    if removed:
+        await session.flush()
+    return removed
 
 
 async def allergy_names(session: AsyncSession, user_id: UUID) -> list[str]:

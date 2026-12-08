@@ -268,7 +268,13 @@ class GraphService:
             )
             await session.commit()
 
-        decision = {"decision": payload.decision, "feedback": payload.feedback or ""}
+        decision = {
+            "decision": payload.decision,
+            "feedback": payload.feedback or "",
+            # 既往史确认卡按条目回传选择。这一项只在 approval_type=history 时有值，
+            # 缺项由 review_history_node 兜底成 verbatim
+            "choices": [item.model_dump() for item in (payload.history_choices or [])],
+        }
         yield ("run_started", {"run_id": str(run_id), "conversation_id": str(ctx.conversation.id)})
         # 确认卡片补答后继续的是评估/计划长链，按长预算收口
         async for event in self._stream(Command(resume=decision), ctx, resume=True, budget=self.settings.workflow_timeout_long):
@@ -357,6 +363,8 @@ class GraphService:
         async with SessionLocal() as session:
             if node == "collect":
                 await self._save_profile(session, ctx, update)
+            elif node == "review_history":
+                await self._save_history(session, ctx, update)
             elif node == "plan":
                 await self._save_plan(session, ctx, update.get("plan_draft") or {})
             elif node == "report":
@@ -420,6 +428,24 @@ class GraphService:
             await profile_service.remove_allergy(session, ctx.conversation.user_id, name)
         for name in allergy_updates.get("add", []):
             await profile_service.add_allergy(session, ctx.conversation.user_id, name)
+
+    async def _save_history(self, session, ctx: RunContext, update: dict[str, Any]) -> None:
+        """把既往史确认结果落库。
+
+        只有走过确认卡的条目才在这里落；collect 轮产出的只是候选，不落库。
+        add 与 remove 分开走：同一句里「我爸有高血压，我本人没有高血压」两边都有。
+        """
+        resolved = update.get("history_resolved") or []
+        if not resolved:
+            return
+        # 增删方向由候选本身带（action），不靠落库时反推：同一句里
+        # 「我爸有高血压，我本人没有高血压」两条编码相同，反推一定判错
+        adds = [item for item in resolved if item.get("action") == "add"]
+        removals = [item for item in resolved if item.get("action") == "remove"]
+        if adds:
+            await profile_service.add_histories(session, ctx.conversation.user_id, adds)
+        if removals:
+            await profile_service.remove_histories(session, ctx.conversation.user_id, removals)
 
     async def _save_plan(self, session, ctx: RunContext, draft: dict[str, Any]) -> None:
         if not draft:

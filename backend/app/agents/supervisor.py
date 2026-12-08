@@ -146,6 +146,11 @@ def detect(text: str) -> str:
     # 用户显然是想做评估，顺带一句过敏不能把整轮降级成只改档案。
     if len(data_collector.extract(text)) >= 2:
         return "assessment"
+    # 纯病史陈述（「我爸有高血压」「我以前脂肪肝」）：没有成串指标，但用户确实在
+    # 提供档案内容。归到 consult 会被检索口径当闲聊，病史一句也落不下来
+    history = data_collector.extract_histories(text)
+    if history["add"] or history["remove"]:
+        return "assessment"
     # 维护档案：纯说「我对花生过敏」「更新我的档案」，没有成串指标。
     # 但如果是在提问（「过敏了怎么办」），那是咨询，不能只悄悄改档案不回答。
     if any(word in text for word in KEYWORDS["profile_update"]):

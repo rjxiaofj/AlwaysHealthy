@@ -47,7 +47,19 @@ def route_intent(state: HealthState) -> str:
 
 
 def route_after_collect(state: HealthState) -> str:
+    # 抽到了既往史候选就先去确认卡：condition_code 参与风险判定，AI 不能代用户改口径。
+    # 确认完再回到原来的下一步，所以这里只插入一个前置节点，不改主线。
+    updates = state.get("history_updates") or {}
+    if updates.get("add") or updates.get("remove"):
+        return "review_history"
     # 档案维护轮（改过敏源、更正资料）落库后直接收口，不追问问卷也不进评估。
+    if state.get("user_intent") == "profile_maintenance":
+        return "end"
+    return "validate"
+
+
+def route_after_history(state: HealthState) -> str:
+    # 确认完回到原主线：维护轮直接收口，其余进校验
     if state.get("user_intent") == "profile_maintenance":
         return "end"
     return "validate"
@@ -102,6 +114,7 @@ def build_main_graph(deps: GraphDeps, checkpointer=None):
     graph.add_node("supervisor", partial(nodes.supervisor_node, deps=deps))
     graph.add_node("emergency", partial(nodes.emergency_node, deps=deps))
     graph.add_node("collect", partial(nodes.collect_node, deps=deps))
+    graph.add_node("review_history", partial(nodes.review_history_node, deps=deps))
     graph.add_node("validate", partial(nodes.validate_node, deps=deps))
     graph.add_node("review_profile", partial(nodes.review_profile_node, deps=deps))
     graph.add_node("assess", partial(nodes.assess_node, deps=deps))
@@ -135,6 +148,11 @@ def build_main_graph(deps: GraphDeps, checkpointer=None):
     graph.add_conditional_edges(
         "collect",
         route_after_collect,
+        {"end": END, "validate": "validate", "review_history": "review_history"},
+    )
+    graph.add_conditional_edges(
+        "review_history",
+        route_after_history,
         {"end": END, "validate": "validate"},
     )
     graph.add_conditional_edges(
