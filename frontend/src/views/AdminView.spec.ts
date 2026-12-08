@@ -470,10 +470,11 @@ describe('审计面板', () => {
     expect(wrapper.text()).toContain('删除账号')
     expect(wrapper.text()).toContain('账号管理')
     expect(wrapper.text()).toContain('root')
-    // 旧的折线图与失败记录块都不在了
+    // 旧的折线图与失败记录块都不在了。表格里的 chevron 图标也是 svg，
+    // 所以只在表格外查，否则会把展开箭头误当成图表
     expect(wrapper.text()).not.toContain('操作趋势')
     expect(wrapper.text()).not.toContain('失败与拒绝记录')
-    expect(wrapper.findAll('svg path')).toHaveLength(0)
+    expect(wrapper.findAll('svg').filter((item) => !item.element.closest('.audit-table'))).toHaveLength(0)
   })
 
   it('筛选条件转成接口参数，只看异常走 abnormal_only', async () => {
@@ -515,6 +516,60 @@ describe('审计面板', () => {
     expect(mocks.auditExportUrl).toHaveBeenCalled()
     const urlCalls = mocks.auditExportUrl.mock.calls
     expect(urlCalls[urlCalls.length - 1]?.[0]).toMatchObject({ result: 'success' })
+  })
+
+  it('动作代号进得了查询，点筛选不会白点', async () => {
+    const { wrapper } = mountAdmin(null, 'audit')
+    await flushPromises()
+
+    // 这个框之前只绑了 v-model 没进 auditQuery，填了也没作用
+    const input = wrapper.get('input[aria-label="动作代号"]')
+    await input.setValue('delete_user')
+    await buttonByText(wrapper, '筛选')!.trigger('click')
+    await flushPromises()
+
+    const calls = mocks.audits.mock.calls
+    expect(calls[calls.length - 1]?.[2]).toMatchObject({ action: 'delete_user' })
+  })
+
+  it('重置把五个筛选项一次性清空并重新拉取', async () => {
+    const { wrapper } = mountAdmin(null, 'audit')
+    await flushPromises()
+
+    await wrapper.findAll('select')[1].setValue('account')
+    await wrapper.get('input[aria-label="动作代号"]').setValue('delete_user')
+    await flushPromises()
+
+    await buttonByText(wrapper, '重置')!.trigger('click')
+    await flushPromises()
+
+    const calls = mocks.audits.mock.calls
+    const query = calls[calls.length - 1]?.[2] ?? {}
+    expect(query.action).toBeUndefined()
+    expect(query.category).toBeUndefined()
+    expect(query.abnormal_only).toBeUndefined()
+    expect((wrapper.get('input[aria-label="动作代号"]').element as HTMLInputElement).value).toBe('')
+  })
+
+  it('没有填任何条件时重置按钮是禁用的', async () => {
+    const { wrapper } = mountAdmin(null, 'audit')
+    await flushPromises()
+
+    const range = wrapper.findAll('select')[0]
+    await range.setValue('all')
+    await flushPromises()
+    expect(buttonByText(wrapper, '重置')!.attributes('disabled')).toBeDefined()
+  })
+
+  it('展开行带 is-open 标记，箭头跟着转', async () => {
+    const { wrapper } = mountAdmin(null, 'audit')
+    await flushPromises()
+
+    expect(wrapper.find('.audit-row').classes()).not.toContain('is-open')
+    await wrapper.find('.audit-row').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.audit-row').classes()).toContain('is-open')
+    expect(wrapper.find('.audit-chevron').classes()).toContain('is-open')
   })
 })
 

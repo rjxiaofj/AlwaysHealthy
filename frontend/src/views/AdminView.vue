@@ -21,6 +21,7 @@ import AdminBarChart from '@/components/AdminBarChart.vue'
 import AdminKnowledgePanel from '@/components/AdminKnowledgePanel.vue'
 import AdminRunQualityBars from '@/components/AdminRunQualityBars.vue'
 import AdminTrendChart from '@/components/AdminTrendChart.vue'
+import AppIcon from '@/components/AppIcon.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useToastStore } from '@/stores/toast'
@@ -274,12 +275,33 @@ function auditDateRange(): { date_from?: string; date_to?: string } {
 
 function auditQuery() {
   return {
+    // 动作代号输入框之前只绑了值没进查询，点「筛选」等于白点，导出也跟着少这一条
+    action: auditKeyword.value.trim() || undefined,
     category: auditCategory.value || undefined,
     result: auditResult.value && auditResult.value !== 'abnormal' ? auditResult.value : undefined,
     abnormal_only: auditResult.value === 'abnormal' || undefined,
     actor_user_id: auditActor.value || undefined,
     ...auditDateRange(),
   }
+}
+
+// 有没有填筛选项决定「重置」按钮亮不亮，也决定计数行要不要提示「已筛选」
+const auditFiltered = computed(
+  () =>
+    !!auditKeyword.value.trim() ||
+    !!auditCategory.value ||
+    !!auditResult.value ||
+    !!auditActor.value ||
+    auditRange.value !== 'all',
+)
+
+function resetAuditFilters() {
+  auditKeyword.value = ''
+  auditCategory.value = ''
+  auditResult.value = ''
+  auditActor.value = ''
+  auditRange.value = 'all'
+  applyAuditFilters()
 }
 
 async function loadAuditFilters() {
@@ -427,7 +449,6 @@ async function loadRuntime() {
     toast.error(msg(rt.reason))
   }
   if (ag.status === 'fulfilled') agents.value = ag.value
-  if (ws.status === 'fulfilled') workflowStats.value = ws.value
   if (kn.status === 'fulfilled') knowledge.value = kn.value
 }
 
@@ -788,43 +809,50 @@ function goAudit() {
             <button class="btn btn-ghost" type="button" @click="exportAudits">导出 CSV</button>
           </div>
 
-          <div class="mt-3 flex flex-wrap gap-2">
-            <select v-model="auditRange" class="field w-auto" @change="applyAuditFilters">
+          <div class="mt-3 flex flex-wrap items-center gap-2">
+            <select v-model="auditRange" class="field w-auto" aria-label="时间范围" @change="applyAuditFilters">
               <option value="7">近 7 天</option>
               <option value="30">近 30 天</option>
               <option value="all">全部时间</option>
             </select>
-            <select v-model="auditCategory" class="field w-auto" @change="applyAuditFilters">
+            <select v-model="auditCategory" class="field w-auto" aria-label="分类" @change="applyAuditFilters">
               <option value="">全部分类</option>
               <option v-for="item in auditFilters.categories" :key="item.key" :value="item.key">
                 {{ item.label }}
               </option>
             </select>
-            <select v-model="auditResult" class="field w-auto" @change="applyAuditFilters">
+            <select v-model="auditResult" class="field w-auto" aria-label="结果" @change="applyAuditFilters">
               <option value="">全部结果</option>
               <option value="success">成功</option>
               <option value="abnormal">只看异常</option>
             </select>
-            <select v-model="auditActor" class="field w-auto" @change="applyAuditFilters">
+            <select v-model="auditActor" class="field w-auto" aria-label="操作者" @change="applyAuditFilters">
               <option value="">全部操作者</option>
               <option v-for="item in auditFilters.actors" :key="item.id" :value="item.id">{{ item.username }}</option>
             </select>
             <input
               v-model="auditKeyword"
-              class="field w-auto"
+              class="field w-auto min-w-[190px]"
+              aria-label="动作代号"
               placeholder="动作代号（如 delete_user）"
               @keyup.enter="applyAuditFilters"
             />
-            <button class="btn btn-ghost" type="button" @click="applyAuditFilters">筛选</button>
+            <button class="btn btn-primary" type="button" @click="applyAuditFilters">筛选</button>
+            <button class="btn btn-ghost" type="button" :disabled="!auditFiltered" @click="resetAuditFilters">
+              重置
+            </button>
           </div>
 
-          <div class="mt-3 flex items-center gap-2 text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
-            <span>共 {{ auditTotal }} 条</span>
-            <span v-if="auditLoading">读取中</span>
+          <div class="mt-3 flex flex-wrap items-center justify-between gap-2 text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
+            <span>
+              共 {{ auditTotal }} 条
+              <span v-if="auditLoading" class="ml-1" :style="{ color: 'var(--color-text-tertiary)' }">读取中</span>
+            </span>
+            <span v-if="auditFiltered" class="chip chip-muted">已按条件筛选</span>
           </div>
 
           <div v-if="audits.length" class="mt-2 overflow-x-auto">
-            <table class="w-full min-w-[720px] border-collapse text-[12px]">
+            <table class="audit-table w-full min-w-[760px] border-collapse text-[12px]">
               <thead>
                 <tr :style="{ color: 'var(--color-text-tertiary)' }">
                   <th class="border-b px-2 py-2 text-left font-normal" :style="{ borderColor: 'var(--color-border)' }">时间</th>
@@ -833,15 +861,17 @@ function goAudit() {
                   <th class="border-b px-2 py-2 text-left font-normal" :style="{ borderColor: 'var(--color-border)' }">结果</th>
                   <th class="border-b px-2 py-2 text-left font-normal" :style="{ borderColor: 'var(--color-border)' }">操作者</th>
                   <th class="border-b px-2 py-2 text-left font-normal" :style="{ borderColor: 'var(--color-border)' }">对象</th>
+                  <th class="w-[28px] border-b" :style="{ borderColor: 'var(--color-border)' }" />
                 </tr>
               </thead>
               <tbody>
                 <template v-for="item in audits" :key="item.id">
                   <tr
-                    class="cursor-pointer align-top hover:bg-black/[0.03]"
+                    class="audit-row cursor-pointer align-top"
+                    :class="{ 'is-open': expandedAudit === item.id }"
                     @click="toggleAuditDetail(item.id)"
                   >
-                    <td class="border-b px-2 py-2 whitespace-nowrap" :style="{ borderColor: 'var(--color-border-subtle)' }">
+                    <td class="border-b px-2 py-2 whitespace-nowrap tabular-nums" :style="{ borderColor: 'var(--color-border-subtle)' }">
                       {{ formatDay(item.created_at) }}
                       <span class="ml-1" :style="{ color: 'var(--color-text-tertiary)' }">{{ formatClock(item.created_at) }}</span>
                     </td>
@@ -864,9 +894,17 @@ function goAudit() {
                         {{ item.resource_id }}
                       </span>
                     </td>
+                    <td class="border-b px-2 py-2 text-center" :style="{ borderColor: 'var(--color-border-subtle)' }">
+                      <AppIcon
+                        name="chevron-right"
+                        :size="13"
+                        class="audit-chevron"
+                        :class="{ 'is-open': expandedAudit === item.id }"
+                      />
+                    </td>
                   </tr>
                   <tr v-if="expandedAudit === item.id">
-                    <td colspan="6" class="border-b px-3 py-2" :style="{ borderColor: 'var(--color-border-subtle)', background: 'var(--color-bg-secondary)' }">
+                    <td colspan="7" class="border-b px-3 py-2" :style="{ borderColor: 'var(--color-border-subtle)', background: 'var(--color-bg-secondary)' }">
                       <div class="flex flex-wrap items-center gap-x-6 gap-y-1 text-[11px]" :style="{ color: 'var(--color-text-secondary)' }">
                         <span>请求编号：{{ item.request_id || '未记录' }}</span>
                         <button
@@ -1121,5 +1159,32 @@ function goAudit() {
 .audit-fail {
   background: color-mix(in srgb, var(--color-danger) 16%, transparent);
   color: var(--color-danger);
+}
+
+/* 明细表：行悬停给一层极淡底色，展开行用左侧竖线标出来，
+   避免展开后只剩一块灰底分不清是哪一行被点开 */
+.audit-table .audit-row {
+  transition: background 120ms ease;
+}
+
+.audit-table .audit-row:hover {
+  background: var(--color-surface-active);
+}
+
+.audit-table .audit-row.is-open {
+  background: color-mix(in srgb, var(--color-primary) 6%, transparent);
+}
+
+.audit-chevron {
+  display: inline-block;
+  color: var(--color-text-tertiary);
+  transition:
+    transform 160ms ease,
+    color 160ms ease;
+}
+
+.audit-chevron.is-open {
+  transform: rotate(90deg);
+  color: var(--color-primary);
 }
 </style>
