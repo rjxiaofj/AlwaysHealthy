@@ -191,8 +191,13 @@ export type KnowledgeSourcePayload = {
 export const profileApi = {
   get: () => api<Profile>('/profiles/me'),
   patch: (payload: ProfilePatchBody) => api<Profile>('/profiles/me', { method: 'PATCH', body: payload }),
-  addHistory: (payload: { history_type: string; condition_code: string; description?: string }) =>
-    api<{ id: string }>('/profiles/me/histories', { body: payload }),
+  addHistory: (payload: {
+    history_type: string
+    condition_code: string
+    /** 自定义病名的展示名。预置编码留空 */
+    condition_label?: string
+    description?: string
+  }) => api<{ id: string }>('/profiles/me/histories', { body: payload }),
   deleteHistory: (id: string) =>
     api<null>(`/profiles/me/histories/${id}`, { method: 'DELETE' }),
   upload: (file: File) => {

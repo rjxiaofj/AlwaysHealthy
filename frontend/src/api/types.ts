@@ -244,6 +244,8 @@ export interface MedicalHistory {
   id: string
   history_type: string
   condition_code: string
+  /** 自定义病名的展示名，就是用户那句话。预置编码为 null */
+  condition_label?: string | null
   description: string | null
   recorded_at: string
 }
@@ -709,10 +711,27 @@ export interface WearableSyncResult {
 
 export interface ConfirmationPayload {
   run_id: string
-  approval_type: 'profile' | 'plan'
+  approval_type: 'profile' | 'plan' | 'history'
   message: string
   summary: Record<string, unknown>
   assessment_id: string | null
   plan_id: string | null
   plan_version_id: string | null
 }
+
+/** 既往史确认卡上的一条候选。id 由后端生成，回传时原样带回 */
+export interface HistoryCandidate {
+  id: string
+  /** add 表示新记一条，remove 表示用户说这个病已经没有了 */
+  action: 'add' | 'remove'
+  history_type: 'personal' | 'family' | 'allergy'
+  condition_code: string
+  /** 自定义条目的展示名，就是用户说的那句话；预置编码为空 */
+  condition_label: string
+  /** 规范名建议。为空表示这条没有可改写的说法 */
+  suggested_code: string
+  suggested_label: string
+}
+
+/** 三选：按规范名记 / 按原话记 / 不记 */
+export type HistoryChoice = 'normalized' | 'verbatim' | 'drop'

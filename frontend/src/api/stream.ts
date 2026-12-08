@@ -191,11 +191,13 @@ export function streamMessageWithImages(
 export function streamResume(
   runId: string,
   payload: {
-    approval_type: 'profile' | 'plan'
+    approval_type: 'profile' | 'plan' | 'history'
     decision: 'approve' | 'modify' | 'reject'
     business_id?: string | null
     version_id?: string | null
     feedback?: string | null
+    /** approval_type=history 时按条目回传；缺项后端按「按原话记」兜底 */
+    history_choices?: { id: string; choice: 'normalized' | 'verbatim' | 'drop' }[]
   },
   onEvent: StreamHandler,
   signal?: AbortSignal,
