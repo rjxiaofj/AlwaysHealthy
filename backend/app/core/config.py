@@ -81,11 +81,24 @@ class Settings(BaseSettings):
     huawei_sync_days: int = 7
     huawei_timeout_seconds: float = 20.0
 
+    # 小米运动健康云。通道骨架已留，客户端未实现；配置缺失时前端隐藏入口。
+    # 企业审核通过前不请求、不展示、不伪造数据
+    xiaomi_client_id: str = ""
+    xiaomi_client_secret: str = ""
+    xiaomi_redirect_uri: str = "http://127.0.0.1:8087/api/v1/wearables/xiaomi/callback"
+    xiaomi_frontend_redirect: str = "http://127.0.0.1:8085/trends"
+    xiaomi_api_base: str = ""
+    xiaomi_scope: str = ""
+
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     @property
     def huawei_configured(self) -> bool:
         return bool(self.huawei_client_id and self.huawei_client_secret and self.huawei_redirect_uri)
+
+    @property
+    def xiaomi_configured(self) -> bool:
+        return bool(self.xiaomi_client_id and self.xiaomi_client_secret and self.xiaomi_api_base)
 
     @model_validator(mode="after")
     def _reject_dev_secret_in_prod(self) -> "Settings":

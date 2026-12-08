@@ -21,7 +21,7 @@ from app.db.models import (
     User,
     WorkflowRun,
 )
-from app.integrations.wearable import QUALITY_VERIFIED, SOURCE_WEARABLE
+from app.integrations.wearable import QUALITY_USER_CONFIRMED, QUALITY_VERIFIED, SOURCE_WEARABLE
 
 
 async def get_user(session: AsyncSession, user_id: UUID) -> User | None:
@@ -94,14 +94,16 @@ async def latest_metrics(session: AsyncSession, user_id: UUID, codes: tuple[str,
 
 
 def _counting_for_assessment(row: HealthMetricRecord) -> bool:
-    """设备读数只有标记 verified 才进评估快照。
+    """设备读数只有被核验或用户逐日确认后才进评估快照。
 
     否则第一次拉取手环就会把估算心率替换掉用户手动录入的血压记录。
-    判断只看 quality_status 列，不看 measurement_context，避免两份真相。
+    两种放行理由分开记：verified 是人工/体检解析的核验结果，user_confirmed 是
+    用户在趋势页逐日点过确认。判断只看 quality_status 列，不看 measurement_context，
+    避免两份真相。
     """
     if row.source_type != SOURCE_WEARABLE:
         return True
-    return row.quality_status == QUALITY_VERIFIED
+    return row.quality_status in (QUALITY_VERIFIED, QUALITY_USER_CONFIRMED)
 
 
 async def assessment_of(session: AsyncSession, user_id: UUID, assessment_id: UUID) -> RiskAssessment | None:

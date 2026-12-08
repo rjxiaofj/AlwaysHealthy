@@ -86,6 +86,29 @@ class WearableBinding(Base, TimestampMixin):
     last_error: Mapped[str | None] = mapped_column(String(255))
 
 
+class WearableDevice(Base, TimestampMixin):
+    """设备台账。四类来源都进这张表，与只装 OAuth 令牌的 wearable_bindings 分开。
+
+    分开的理由：wearable_bindings.access_token_enc 是 NOT NULL，蓝牙设备与文件
+    导入根本没有令牌，硬塞进去就得让令牌列可空，那等于给「无令牌也能插一行」开口子。
+    """
+
+    __tablename__ = "wearable_devices"
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    provider: Mapped[str] = mapped_column(String(32))
+    device_name: Mapped[str] = mapped_column(String(64))
+    device_model: Mapped[str | None] = mapped_column(String(64))
+    # 厂商侧的设备标识；蓝牙是浏览器生成的本地标识，文件导入留空
+    external_id: Mapped[str | None] = mapped_column(String(128))
+    status: Mapped[str] = mapped_column(String(24), default="pending_auth")
+    # 能力标签数组，例如 ["steps", "heart_rate"]，只声明设备能提供什么
+    capibility: Mapped[list[Any]] = mapped_column(Json, default=list)
+    last_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str | None] = mapped_column(String(255))
+
+
 class WearableOAuthState(Base):
     """OAuth 回调状态。只存随机值的哈希，用过即删，不在 URL 里携带用户身份。"""
 
@@ -124,6 +147,9 @@ class MedicalHistory(Base):
     user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     history_type: Mapped[str] = mapped_column(String(16))
     condition_code: Mapped[str] = mapped_column(String(64))
+    # 用户自定义病症的显示名。condition_code 落 custom:<hash> 之类，真正展示的是这一列；
+    # 预置编码的条目这里留空，展示时查 HISTORY_CODES
+    condition_label: Mapped[str | None] = mapped_column(String(64))
     description: Mapped[str | None] = mapped_column(Text)
     recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -142,6 +168,10 @@ class HealthMetricRecord(Base):
     source_type: Mapped[str] = mapped_column(String(16), default="manual")
     measurement_context: Mapped[dict[str, Any]] = mapped_column(Json, default=dict)
     quality_status: Mapped[str] = mapped_column(String(16), default="valid")
+    # 设备读数要用户在趋势页逐日确认过才进评估快照，这两个字段就是确认凭据。
+    # 不提供批量默认确认，所以每条都要落确认人与确认时刻
+    verified_by_user_id: Mapped[UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 

@@ -41,7 +41,7 @@ from app.schemas.health import (
 from app.schemas.plan import AdjustmentOut, PendingTaskOut, PendingVersionOut, PlanOut, TaskOut, VersionOut
 from app.schemas.report import ReportRecordDetailOut, ReportRecordOut
 from app.schemas.tracking import SummaryOut, TrendOut, TrendPoint
-from app.schemas.wearable import WearableStatusOut, WearableSyncOut
+from app.schemas.wearable import PendingMetricOut, WearableDeviceOut, WearableStatusOut, WearableSyncOut
 from tests.helpers import activate_plan
 
 TYPES_FILE = Path(__file__).resolve().parents[3] / "frontend" / "src" / "api" / "types.ts"
@@ -132,6 +132,8 @@ MAPPED: dict[str, type[BaseModel]] = {
     "MetricPoint": TrendPoint,
     "TrackingSummary": SummaryOut,
     "WearableStatus": WearableStatusOut,
+    "WearableDevice": WearableDeviceOut,
+    "PendingReading": PendingMetricOut,
     "WearableSyncResult": WearableSyncOut,
 }
 
@@ -153,6 +155,7 @@ NO_MODEL: dict[str, str] = {
     "ExtractedField": "同上",
     "ExtractedProfileField": "file_service.get_extracted 拼 dict，同 ExtractedDocument",
     "ConfirmationPayload": "SSE 事件里的确认卡片，不经过模型序列化",
+    "HistoryCandidate": "确认卡 summary.items 的一条，由 graph 节点拼 dict，随 SSE 下发不进模型",
     "ServiceStatus": "GET /health/services 在端点里直接拼 dict，运行时见 test_admin_service_status_keys",
     "SecurityIncident": "security_repo.as_dict 拼 dict，运行时见 test_security_incident_keys",
     "RuntimeConfig": "runtime_config.snapshot 拼 dict，运行时见 test_admin_runtime_keys",

@@ -1,7 +1,11 @@
-"""华为手表绑定与步数同步。
+"""可穿戴设备接入：绑定、同步、设备台账与读数写入。
 
-绑定状态只表达授权是否可用，不表达“设备在线”。没有授权就没有数据，
-所有设备读数以 pending 写入，是否进入评估由质量状态列决定，不由这里决定。
+四类来源各走各的通道，`provider` 分别取 `huawei` / `xiaomi` / `bluetooth` / `file`，
+不互相冒充。绑定状态只表达授权是否可用，不表达「设备在线」；没有授权就没有数据。
+
+所有设备读数一律以 `pending` 写入，是否进入评估快照由质量状态列决定，不由这里决定。
+用户在趋势页逐日确认后才转 `user_confirmed`，确认动作落 `verified_by_user_id` 与
+`verified_at`，一次性消费，不提供批量默认确认。
 """
 
 from datetime import UTC, datetime, timedelta
@@ -14,20 +18,38 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.crypto import decrypt_secret, encrypt_secret
-from app.core.exceptions import Conflict
+from app.core.exceptions import Conflict, NotFound
 from app.core.logging import get_logger
 from app.core.timeutil import as_utc
-from app.db.models import HealthMetricRecord, User, WearableBinding, WearableOAuthState
+from app.db.models import HealthMetricRecord, User, WearableBinding, WearableDevice, WearableOAuthState
 from app.integrations.huawei_health import HuaweiHealthClient, HuaweiHealthError, day_end_utc
-from app.integrations.wearable import QUALITY_PENDING, SOURCE_WEARABLE
+from app.integrations.wearable import QUALITY_PENDING, QUALITY_USER_CONFIRMED, SOURCE_WEARABLE
 from app.repositories import wearable as wearable_repo
-from app.schemas.wearable import WearableStatusOut, WearableSyncOut
+from app.schemas.wearable import (
+    WearableDeviceOut,
+    WearableReadingIn,
+    WearableStatusOut,
+    WearableSyncOut,
+)
 
 log = get_logger(__name__)
 
-PROVIDER = "huawei"
+PROVIDER_HUAWEI = wearable_repo.PROVIDER_HUAWEI
+PROVIDER_XIAOMI = wearable_repo.PROVIDER_XIAOMI
+PROVIDER_BLUETOOTH = wearable_repo.PROVIDER_BLUETOOTH
+PROVIDER_FILE = wearable_repo.PROVIDER_FILE
+# 旧名保留：华为通道的调用方与测试都按这个名字引用
+PROVIDER = PROVIDER_HUAWEI
+
 STATE_TTL_SECONDS = 600
 SYNC_METRIC = "steps"
+
+# 设备状态：只表达台账里的设备处境，不用来表达医疗结论
+DEVICE_PENDING_AUTH = "pending_auth"
+DEVICE_CONNECTED = "connected"
+DEVICE_PAUSED = "paused"
+DEVICE_UNBOUND = "unbound"
+DEVICE_STATUSES = (DEVICE_PENDING_AUTH, DEVICE_CONNECTED, DEVICE_PAUSED, DEVICE_UNBOUND)
 
 
 def _client() -> HuaweiHealthClient:
@@ -38,11 +60,15 @@ def _state_hash(raw: str) -> str:
     return sha256(raw.encode()).hexdigest()
 
 
+# ---------- 华为：绑定状态 ----------
+
+
 async def status_for_session(session: AsyncSession, user_id: UUID) -> WearableStatusOut:
     settings = get_settings()
-    binding = await wearable_repo.binding_of(session, user_id, PROVIDER)
+    binding = await wearable_repo.binding_of(session, user_id, PROVIDER_HUAWEI)
+    devices = await wearable_repo.devices_of(session, user_id)
     return WearableStatusOut(
-        provider=PROVIDER,
+        provider=PROVIDER_HUAWEI,
         configured=settings.huawei_configured,
         bound=binding is not None and binding.status == "connected",
         status=binding.status if binding else "unbound",
@@ -51,19 +77,20 @@ async def status_for_session(session: AsyncSession, user_id: UUID) -> WearableSt
         last_sync_at=binding.last_sync_at if binding else None,
         last_error=binding.last_error if binding else None,
         sync_metric=SYNC_METRIC,
+        devices=[WearableDeviceOut.model_validate(item) for item in devices],
     )
 
 
 async def issue_state(session: AsyncSession, user_id: UUID) -> str:
     """生成一次性随机 state，库里只留哈希。URL 里不携带任何用户身份。"""
     now = datetime.now(UTC)
-    await wearable_repo.purge_expired_states(session, user_id, PROVIDER, now)
+    await wearable_repo.purge_expired_states(session, user_id, PROVIDER_HUAWEI, now)
     raw = token_urlsafe(32)
     await wearable_repo.add_state(
         session,
         WearableOAuthState(
             user_id=user_id,
-            provider=PROVIDER,
+            provider=PROVIDER_HUAWEI,
             state_hash=_state_hash(raw),
             expires_at=now + timedelta(seconds=STATE_TTL_SECONDS),
             created_at=now,
@@ -87,7 +114,7 @@ async def handle_callback(session: AsyncSession, code: str, state: str) -> Weara
     if not client.configured:
         raise Conflict("华为健康服务未配置")
 
-    state_row = await wearable_repo.state_of(session, _state_hash(state), PROVIDER)
+    state_row = await wearable_repo.state_of(session, _state_hash(state), PROVIDER_HUAWEI)
     if state_row is None or as_utc(state_row.expires_at) <= datetime.now(UTC):
         raise Conflict("绑定状态已过期或无效，请重新发起绑定")
     user_id = state_row.user_id
@@ -106,9 +133,9 @@ async def handle_callback(session: AsyncSession, code: str, state: str) -> Weara
         raise Conflict(exc.message) from exc
 
     now = datetime.now(UTC)
-    binding = await wearable_repo.binding_of(session, user_id, PROVIDER)
+    binding = await wearable_repo.binding_of(session, user_id, PROVIDER_HUAWEI)
     if binding is None:
-        binding = WearableBinding(user_id=user_id, provider=PROVIDER)
+        binding = WearableBinding(user_id=user_id, provider=PROVIDER_HUAWEI)
         session.add(binding)
     binding.status = "connected"
     binding.access_token_enc = encrypt_secret(token.access_token)
@@ -120,19 +147,48 @@ async def handle_callback(session: AsyncSession, code: str, state: str) -> Weara
     binding.scope = token.scope or client.scope
     binding.external_user_id = token.open_id
     binding.last_error = None
+
+    # 绑定成功同时补一条设备台账行。绑定了却不在台账里，趋势页的设备卡片就没有来源
+    device = await wearable_repo.device_of_external(session, user_id, PROVIDER_HUAWEI, token.open_id or user_id.hex)
+    if device is None:
+        session.add(
+            WearableDevice(
+                user_id=user_id,
+                provider=PROVIDER_HUAWEI,
+                device_name="华为手表",
+                device_model="HUAWEI WATCH",
+                external_id=token.open_id or user_id.hex,
+                status=DEVICE_CONNECTED,
+                capibility=["steps"],
+            )
+        )
+    else:
+        device.status = DEVICE_CONNECTED
+        device.last_error = None
+
     await session.commit()
     await session.refresh(binding)
     return binding
 
 
-async def unbind(session: AsyncSession, user_id: UUID) -> bool:
-    removed = await wearable_repo.delete_binding(session, user_id, PROVIDER)
+async def unbind(session: AsyncSession, user_id: UUID, provider: str = PROVIDER_HUAWEI) -> bool:
+    """解除绑定时只删绑定行与令牌，设备台账行转 unbound 保留。
+
+    已同步的读数不删：那是用户的历史记录，解绑不等于把历史抹掉。
+    """
+    removed = await wearable_repo.delete_binding(session, user_id, provider)
+    for device in await wearable_repo.devices_of(session, user_id):
+        if device.provider == provider:
+            device.status = DEVICE_UNBOUND
+            device.last_error = None
     if removed:
         await session.commit()
     return removed
 
 
-async def _usable_access_token(session: AsyncSession, binding: WearableBinding, client: HuaweiHealthClient) -> str:
+async def _usable_access_token(
+    session: AsyncSession, binding: WearableBinding, client: HuaweiHealthClient
+) -> str:
     access_token = decrypt_secret(binding.access_token_enc)
     if access_token is None:
         binding.status = "reauth_required"
@@ -170,9 +226,55 @@ async def _usable_access_token(session: AsyncSession, binding: WearableBinding, 
     return access_token
 
 
+# ---------- 华为：步数同步 ----------
+
+
+async def _upsert_metric(
+    session: AsyncSession,
+    user_id: UUID,
+    metric_code: str,
+    value: float,
+    unit: str,
+    measured_at: datetime,
+    provider: str,
+    device_type: str,
+) -> bool:
+    """按 user + metric + source + measured_at 幂等写入。返回是否新增。
+
+    重复同步命中同一行并覆盖值，不新增重复记录；已经确认过的行不退回 pending，
+    否则用户确认过的数据会被下一次同步悄悄打回未确认。
+    """
+    existing = await session.scalar(
+        select(HealthMetricRecord).where(
+            HealthMetricRecord.user_id == user_id,
+            HealthMetricRecord.metric_code == metric_code,
+            HealthMetricRecord.source_type == SOURCE_WEARABLE,
+            HealthMetricRecord.measured_at == measured_at,
+        )
+    )
+    if existing is None:
+        session.add(
+            HealthMetricRecord(
+                user_id=user_id,
+                metric_code=metric_code,
+                value=value,
+                unit=unit,
+                measured_at=measured_at,
+                quality_status=QUALITY_PENDING,
+                measurement_context={"provider": provider, "device_type": device_type},
+                source_type=SOURCE_WEARABLE,
+            )
+        )
+        return True
+    existing.value = value
+    if existing.quality_status == QUALITY_PENDING:
+        existing.quality_status = QUALITY_PENDING
+    return False
+
+
 async def sync_steps(session: AsyncSession, user_id: UUID) -> WearableSyncOut:
     settings = get_settings()
-    binding = await wearable_repo.binding_of(session, user_id, PROVIDER)
+    binding = await wearable_repo.binding_of(session, user_id, PROVIDER_HUAWEI)
     if binding is None or binding.status != "connected":
         raise Conflict("尚未绑定华为手表")
     client = _client()
@@ -193,41 +295,171 @@ async def sync_steps(session: AsyncSession, user_id: UUID) -> WearableSyncOut:
     updated = 0
     for day, total in days:
         measured_at = day_end_utc(day)
-        existing = await session.scalar(
-            select(HealthMetricRecord).where(
-                HealthMetricRecord.user_id == user_id,
-                HealthMetricRecord.metric_code == SYNC_METRIC,
-                HealthMetricRecord.source_type == SOURCE_WEARABLE,
-                HealthMetricRecord.measured_at == measured_at,
-            )
-        )
-        if existing is None:
-            session.add(
-                HealthMetricRecord(
-                    user_id=user_id,
-                    metric_code=SYNC_METRIC,
-                    value=total,
-                    unit="步",
-                    measured_at=measured_at,
-                    quality_status=QUALITY_PENDING,
-                    measurement_context={"provider": PROVIDER, "device_type": "huawei-watch"},
-                    source_type=SOURCE_WEARABLE,
-                )
-            )
+        if await _upsert_metric(
+            session,
+            user_id,
+            SYNC_METRIC,
+            float(total),
+            "步",
+            measured_at,
+            PROVIDER_HUAWEI,
+            "huawei-watch",
+        ):
             written += 1
         else:
-            existing.value = total
-            existing.quality_status = QUALITY_PENDING
             updated += 1
 
     synced_at = datetime.now(UTC)
     binding.last_sync_at = synced_at
     binding.last_error = None
+    for device in await wearable_repo.devices_of(session, user_id):
+        if device.provider == PROVIDER_HUAWEI:
+            device.last_sync_at = synced_at
+            device.status = DEVICE_CONNECTED
     await session.commit()
     return WearableSyncOut(
-        provider=PROVIDER,
+        provider=PROVIDER_HUAWEI,
         written=written,
         updated=updated,
         days=len(days),
         last_sync_at=synced_at,
     )
+
+
+# ---------- 蓝牙：浏览器直连后回传 ----------
+
+
+async def ingest_bluetooth(session: AsyncSession, user_id: UUID, payload: WearableReadingIn) -> dict:
+    """接收浏览器通过 Web Bluetooth 读到的标准 GATT 读数。
+
+    配对不经后端，浏览器直接连设备；这里只做去重落库。蓝牙设备不需要令牌，
+    因此不进 wearable_bindings，只进 wearable_devices。
+    """
+    external_id = (payload.external_id or "").strip()
+    if not external_id:
+        raise Conflict("蓝牙设备缺少本地标识")
+
+    device = await wearable_repo.device_of_external(session, user_id, PROVIDER_BLUETOOTH, external_id)
+    if device is None:
+        device = WearableDevice(
+            user_id=user_id,
+            provider=PROVIDER_BLUETOOTH,
+            device_name=payload.device_name or "蓝牙设备",
+            device_model=payload.device_model,
+            external_id=external_id,
+            status=DEVICE_CONNECTED,
+            capibility=[payload.metric_code],
+        )
+        session.add(device)
+    else:
+        device.status = DEVICE_CONNECTED
+        device.last_error = None
+        merged = list(device.capibility or [])
+        if payload.metric_code not in merged:
+            merged.append(payload.metric_code)
+        device.capibility = merged
+
+    is_new = await _upsert_metric(
+        session,
+        user_id,
+        payload.metric_code,
+        float(payload.value),
+        payload.unit,
+        payload.measured_at,
+        PROVIDER_BLUETOOTH,
+        payload.device_model or "bluetooth-device",
+    )
+    device.last_sync_at = datetime.now(UTC)
+    await session.commit()
+    return {"written": 1 if is_new else 0, "updated": 0 if is_new else 1, "device_id": str(device.id)}
+
+
+# ---------- 小米：通道骨架 ----------
+
+
+async def xiaomi_status(session: AsyncSession, user_id: UUID) -> WearableStatusOut:
+    """小米通道的绑定状态。
+
+    接口形状与华为同构，但客户端未落地：配置缺失时 `configured=False`，
+    前端隐藏入口，不出现可点的按钮，也不生成演示绑定。
+    """
+    settings = get_settings()
+    binding = await wearable_repo.binding_of(session, user_id, PROVIDER_XIAOMI)
+    return WearableStatusOut(
+        provider=PROVIDER_XIAOMI,
+        configured=settings.xiaomi_configured,
+        bound=binding is not None and binding.status == "connected",
+        status=binding.status if binding else "unbound",
+        scope=binding.scope if binding else (settings.xiaomi_scope or None),
+        access_expires_at=binding.access_expires_at if binding else None,
+        last_sync_at=binding.last_sync_at if binding else None,
+        last_error=binding.last_error if binding else None,
+        sync_metric=SYNC_METRIC,
+        devices=[
+            WearableDeviceOut.model_validate(item)
+            for item in await wearable_repo.devices_of(session, user_id)
+            if item.provider == PROVIDER_XIAOMI
+        ],
+    )
+
+
+async def xiaomi_authorize_url(session: AsyncSession, user_id: UUID) -> str:
+    raise Conflict("小米运动健康通道尚未接入，配置 XIAOMI_CLIENT_ID 后仍需实现客户端")
+
+
+# ---------- 设备台账 ----------
+
+
+async def list_devices(session: AsyncSession, user_id: UUID) -> list[WearableDeviceOut]:
+    rows = await wearable_repo.devices_of(session, user_id)
+    return [WearableDeviceOut.model_validate(item) for item in rows]
+
+
+async def delete_device(session: AsyncSession, user_id: UUID, device_id: UUID) -> bool:
+    if not await wearable_repo.delete_device(session, user_id, device_id):
+        raise NotFound("设备不存在")
+    await session.commit()
+    return True
+
+
+# ---------- 读数确认流转 ----------
+
+
+async def pending_metrics(session: AsyncSession, user_id: UUID, days: int = 30) -> list[HealthMetricRecord]:
+    """待确认的设备读数。只列 pending，已确认的不再重复出现。"""
+    rows = await session.scalars(
+        select(HealthMetricRecord)
+        .where(
+            HealthMetricRecord.user_id == user_id,
+            HealthMetricRecord.source_type == SOURCE_WEARABLE,
+            HealthMetricRecord.quality_status == QUALITY_PENDING,
+        )
+        .order_by(HealthMetricRecord.measured_at.desc())
+        .limit(days * 6)
+    )
+    return list(rows)
+
+
+async def confirm_metric(session: AsyncSession, user_id: UUID, metric_id: UUID) -> HealthMetricRecord:
+    """用户逐日确认一条设备读数。
+
+    确认动作绑定 user_id + 指标记录 ID + 业务日期 + 操作类型，一次性消费。
+    重复确认同一条不报错但不再改动，避免用户连点把确认时刻刷掉。
+    """
+    row = await session.scalar(
+        select(HealthMetricRecord).where(
+            HealthMetricRecord.id == metric_id,
+            HealthMetricRecord.user_id == user_id,
+        )
+    )
+    if row is None:
+        raise NotFound("指标记录不存在")
+    if row.source_type != SOURCE_WEARABLE:
+        raise Conflict("只有设备读数需要确认")
+
+    if row.quality_status == QUALITY_PENDING:
+        row.quality_status = QUALITY_USER_CONFIRMED
+        row.verified_by_user_id = user_id
+        row.verified_at = datetime.now(UTC)
+        await session.commit()
+    return row

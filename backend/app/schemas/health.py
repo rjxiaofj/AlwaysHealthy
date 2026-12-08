@@ -79,8 +79,30 @@ class ProfilePatch(BaseModel):
 
 class MedicalHistoryIn(BaseModel):
     history_type: Literal["personal", "family", "allergy"]
+    # 预置编码见 profile_service.HISTORY_CODES；用户自己命名的病症落 custom:<名称>。
+    # 自定义条目的真实展示名放 condition_label，所以这里只做长度与字符检查
     condition_code: str = Field(min_length=1, max_length=64)
+    # 自定义病症的展示名。预置编码留空即可，展示时查编码表
+    condition_label: str | None = Field(default=None, max_length=64)
     description: str | None = None
+
+    @field_validator("condition_code")
+    @classmethod
+    def _no_blank(cls, value: str) -> str:
+        # 纯空格能过 min_length=1，但落库后等于一条没有名字的记录
+        value = value.strip()
+        if not value:
+            raise ValueError("病症编码不能为空")
+        return value
+
+    @field_validator("condition_label")
+    @classmethod
+    def _trim_label(cls, value: str | None) -> str | None:
+        # 空串当作没填，避免库里出现「有 label 但 label 是空」的中间态
+        if value is None:
+            return None
+        value = value.strip()
+        return value or None
 
 
 class MedicalHistoryOut(BaseModel):
@@ -89,6 +111,8 @@ class MedicalHistoryOut(BaseModel):
     id: UUID
     history_type: str
     condition_code: str
+    # 自定义条目（condition_code 以 custom: 开头）只有这一列有值
+    condition_label: str | None = None
     description: str | None
     recorded_at: datetime
 

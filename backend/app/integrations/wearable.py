@@ -22,10 +22,13 @@ QUALITY_VALID = "valid"
 QUALITY_VERIFIED = "verified"
 QUALITY_PENDING = "pending"
 QUALITY_REJECTED = "rejected"
+# 设备读数被用户在趋势页逐日确认后落到这个状态，此后才进评估快照。
+# 单独一个状态而不是直接写 verified：verified 留给人工录入与体检解析的核验结果
+QUALITY_USER_CONFIRMED = "user_confirmed"
 # 设备能声明的三态。valid 留给人工录入与确认后的体检解析结果，
-# 设备读数不该自称可信，只能由核验流程改成 verified
+# 设备读数不该自称可信，只能由核验流程改成 verified 或 user_confirmed
 QUALITY_STATUSES = (QUALITY_VERIFIED, QUALITY_PENDING, QUALITY_REJECTED)
-ALL_QUALITY_STATUSES = (QUALITY_VALID, *QUALITY_STATUSES)
+ALL_QUALITY_STATUSES = (QUALITY_VALID, QUALITY_USER_CONFIRMED, *QUALITY_STATUSES)
 
 SOURCE_WEARABLE = "wearable"
 
