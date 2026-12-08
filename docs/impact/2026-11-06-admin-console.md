@@ -121,13 +121,13 @@
 - `GET /admin/audit-logs`：分页 + `action` / `actor_user_id` / `result` 过滤。
 - `GET /admin/incidents`：`status` / `severity` 过滤。
 - `GET /admin/runtime`、`PATCH /admin/runtime`：回显与修改运行时配置，审计只记改的字段名、不记 key 明文。
-- `GET /admin/agents`、`GET /admin/workflow-stats`、`GET /admin/knowledge`：Agent 清单、工作流状态统计、知识库 chunk 数。
+- `GET /admin/agents`、`GET /admin/knowledge`：Agent 清单、知识库 chunk 数。`GET /admin/workflow-stats` 已下线（工作流状态计数看了不指引动作，模型与 Agent 面板只留模型参数、Agent 清单与知识库索引三项）。
 
 **前端**
 
 - `AdminView.vue` 改为侧边栏多菜单（总览 / 账号 / 审计 / 安全事件 / 模型与 Agent），九路接口 `Promise.allSettled` 各自降级。
 - 账号视图：搜索/筛选、停用启用、删除（`window.prompt` 输入用户名二次确认）、角色变更（`window.confirm`）。
-- 模型与 Agent 视图：模型参数表单（key 明文回显）、Agent 清单、工作流统计、知识库 chunk 数。
+- 模型与 Agent 视图：模型参数表单（key 明文回显）、Agent 清单、知识库索引三项计数。工作流运行统计整块已删，对应 `adminApi.workflowStats` 一并移除。
 
 ### 验证
 

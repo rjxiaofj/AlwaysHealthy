@@ -148,7 +148,6 @@ export const adminApi = {
       `/admin/agents/${encodeURIComponent(name)}`,
       { method: 'PATCH', body: payload },
     ),
-  workflowStats: () => api<Record<string, number>>('/admin/workflow-stats'),
   knowledge: () => api<{ chunks: number; sources: number; synced_at: string | null }>('/admin/knowledge'),
   knowledgeSources: (filters?: { keyword?: string; effective_status?: string }) =>
     api<AdminKnowledgeList>('/admin/knowledge/sources', { params: filters }),

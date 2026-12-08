@@ -30,7 +30,6 @@ const mocks = vi.hoisted(() => ({
   runtime: vi.fn(),
   setRuntime: vi.fn(),
   agents: vi.fn(),
-  workflowStats: vi.fn(),
   knowledge: vi.fn(),
   knowledgeSources: vi.fn(),
   knowledgeDetail: vi.fn(),
@@ -70,7 +69,6 @@ vi.mock('@/api', () => ({
     runtime: mocks.runtime,
     setRuntime: mocks.setRuntime,
     agents: mocks.agents,
-    workflowStats: mocks.workflowStats,
     knowledge: mocks.knowledge,
     knowledgeSources: mocks.knowledgeSources,
     knowledgeDetail: mocks.knowledgeDetail,
@@ -271,9 +269,6 @@ beforeEach(() => {
       model_config: {},
     },
   ])
-  mocks.workflowStats
-    .mockReset()
-    .mockResolvedValue({ running: 0, waiting_user: 0, cancelled: 0, failed: 0, completed: 1 })
   mocks.knowledge.mockReset().mockResolvedValue({ chunks: 48, sources: 14, synced_at: '2026-11-30T08:00:00Z' })
   mocks.knowledgeSources.mockReset().mockResolvedValue({ items: [], total: 0, chunks: 48 })
   mocks.knowledgeDetail.mockReset().mockResolvedValue({
@@ -308,6 +303,25 @@ describe('后台面板路由', () => {
     expect(wrapper.text()).toContain('总调度')
     expect(wrapper.text()).toContain('索引切片 48')
     expect(wrapper.text()).toContain('知识源 14 份')
+  })
+
+  it('模型与 Agent 面板显示参数表单与 Agent 清单', async () => {
+    const { wrapper } = mountAdmin(null, 'runtime')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('模型参数')
+    expect(wrapper.text()).toContain('总调度')
+    expect(wrapper.text()).toContain('索引切片 48')
+    expect(wrapper.text()).toContain('知识源 14 份')
+  })
+
+  it('模型与 Agent 面板不再显示工作流运行统计', async () => {
+    const { wrapper } = mountAdmin(null, 'runtime')
+    await flushPromises()
+
+    // 工作流运行统计整块下线：管理员关心的是知识库索引与 Agent 清单，
+    // workflow_runs 的五个状态计数看了也不指引任何动作
+    expect(wrapper.text()).not.toContain('工作流运行统计')
   })
 
   it('接口读失败时不停在加载中，并弹提示', async () => {

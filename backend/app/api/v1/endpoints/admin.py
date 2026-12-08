@@ -309,15 +309,6 @@ async def update_agent_config(
     return ok(request, data, "Agent 配置已更新")
 
 
-@router.get("/workflow-stats")
-async def workflow_stats(
-    request: Request,
-    user: User = Depends(admin_user),
-    session: AsyncSession = Depends(db_session),
-):
-    return ok(request, await admin_service.workflow_stats(session))
-
-
 @router.get("/knowledge")
 async def knowledge_status(
     request: Request,

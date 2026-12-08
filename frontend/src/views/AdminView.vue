@@ -87,7 +87,6 @@ const agents = ref<AgentStatus[]>([])
 // 当前正在编辑端点配置的 Agent 名（空串表示没展开任何配置表单）
 const editingAgent = ref('')
 const agentForm = ref<AgentModelConfig>({})
-const workflowStats = ref<Record<string, number>>({})
 const knowledge = ref<{ chunks: number; sources: number; synced_at: string | null }>({
   chunks: 0,
   sources: 0,
@@ -417,10 +416,9 @@ async function loadRuntime() {
   const results = await Promise.allSettled([
     adminApi.runtime(),
     adminApi.agents(),
-    adminApi.workflowStats(),
     adminApi.knowledge(),
   ])
-  const [rt, ag, ws, kn] = results
+  const [rt, ag, kn] = results
   if (rt.status === 'fulfilled') {
     runtime.value = rt.value
     runtimeForm.value = { ...rt.value }
@@ -1107,18 +1105,8 @@ function goAudit() {
         </section>
 
         <section class="glass card-pad">
-          <h2 class="card-title">工作流运行统计</h2>
-          <div v-if="Object.keys(workflowStats).length" class="grid gap-2 sm:grid-cols-3">
-            <div
-              v-for="(value, key) in workflowStats"
-              :key="key"
-              class="tile tile-card"
-            >
-              <span class="text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">{{ key }}</span>
-              <span class="ml-2 text-[13px] font-medium">{{ value }}</span>
-            </div>
-          </div>
-          <div class="mt-4 flex flex-wrap gap-3 text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
+          <h2 class="card-title">知识库索引</h2>
+          <div class="flex flex-wrap gap-3 text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
             <span>知识源 {{ knowledge.sources }} 份</span>
             <span>索引切片 {{ knowledge.chunks }}</span>
             <span>最近同步 {{ knowledge.synced_at ? new Date(knowledge.synced_at).toLocaleString('zh-CN') : '尚未同步' }}</span>

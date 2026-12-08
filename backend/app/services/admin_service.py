@@ -2,7 +2,7 @@ from datetime import UTC, datetime, time as dtime, timedelta
 from typing import NoReturn
 from uuid import UUID
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import runtime_config
@@ -745,14 +745,6 @@ def set_agent_config(*, actor: User, session: AsyncSession, name: str, payload, 
         "label": _AGENT_BY_NAME[name]["label"],
         "model_config": runtime_config.agent_override(name),
     }
-
-
-async def workflow_stats(session: AsyncSession) -> dict:
-    from app.db.models import WorkflowRun
-
-    rows = await session.execute(select(WorkflowRun.status))
-    statuses = [row[0] for row in rows]
-    return {s: statuses.count(s) for s in ("running", "waiting_user", "cancelled", "failed", "completed")}
 
 
 async def knowledge_status(session: AsyncSession, retriever) -> dict:

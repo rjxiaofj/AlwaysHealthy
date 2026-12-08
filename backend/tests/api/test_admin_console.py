@@ -690,9 +690,9 @@ async def test_update_agent_config_unknown_agent(client, monkeypatch) -> None:
     assert response.status_code == 404
 
 
-async def test_workflow_stats_returns_counts(client, monkeypatch) -> None:
+async def test_workflow_stats_endpoint_removed(client, monkeypatch) -> None:
+    """工作流运行统计整块下线，端点随后一并删掉，重新加回来必须先砍掉这个用例。"""
     tokens, _ = await _admin(client, monkeypatch)
     response = await client.get("/api/v1/admin/workflow-stats", headers=_headers(tokens))
-    assert response.status_code == 200
-    assert set(response.json()["data"]) == {"running", "waiting_user", "cancelled", "failed", "completed"}
+    assert response.status_code == 404
 
