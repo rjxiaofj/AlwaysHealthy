@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.timeutil import business_today
@@ -15,6 +15,7 @@ from app.schemas.plan import (
     PlanAdjustIn,
     PlanApproveIn,
     PlanGenerateIn,
+    PlanRenameIn,
     PlanShiftIn,
     TaskPatchIn,
 )
@@ -65,10 +66,24 @@ async def generate_plan(
 @router.get("/plans")
 async def list_plans(
     request: Request,
+    include_cancelled: bool = Query(default=False, description="连已取消计划一起返回，用于折叠的历史区"),
     user: User = Depends(current_user),
     session: AsyncSession = Depends(db_session),
 ):
-    return ok(request, await plan_service.list_plans(session, user.id))
+    return ok(request, await plan_service.list_plans(session, user.id, include_cancelled))
+
+
+@router.patch("/plans/{plan_id}/title")
+async def rename_plan(
+    plan_id: UUID,
+    payload: PlanRenameIn,
+    request: Request,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(db_session),
+):
+    """改计划名称。只动标题，不建新版本、不碰任务与打卡记录。"""
+    plan = await plan_service.rename_plan(session, user.id, plan_id, payload.title)
+    return ok(request, {"id": str(plan.id), "title": plan.title}, "计划名称已更新")
 
 
 @router.get("/plans/{plan_id}")

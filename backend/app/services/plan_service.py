@@ -20,6 +20,10 @@ from app.repositories import plan as repo
 MAX_DURATION = 30
 MIN_DURATION = 7
 
+# 主列表不展示的计划状态。已取消的计划按用户口径「留一个地方展示」，
+# 用 include_cancelled=true 单独取出来放进折叠的历史区
+HIDDEN_PLAN_STATUSES = ("cancelled", "archived", "completed", "superseded")
+
 
 async def persist_draft(
     session: AsyncSession,
@@ -677,9 +681,17 @@ async def detail(session: AsyncSession, user_id: UUID, plan_id: UUID) -> dict[st
     }
 
 
-async def list_plans(session: AsyncSession, user_id: UUID) -> list[dict[str, Any]]:
+async def list_plans(session: AsyncSession, user_id: UUID, include_cancelled: bool = False) -> list[dict[str, Any]]:
+    """计划列表。
+
+    已取消的计划默认不进主列表（用户口径：留一个地方展示，不要占着主列表），
+    但可以用 include_cancelled=true 单独取出来放进折叠的历史区。
+    已归档与已完成的走同一条路径，主列表只留 draft / pending_review / active。
+    """
     await close_expired(session, user_id)
     plans = await repo.plans_of(session, user_id)
+    if not include_cancelled:
+        plans = [plan for plan in plans if plan.status not in HIDDEN_PLAN_STATUSES]
     return [
         {
             "id": plan.id,
@@ -693,3 +705,23 @@ async def list_plans(session: AsyncSession, user_id: UUID) -> list[dict[str, Any
         }
         for plan in plans
     ]
+
+
+async def rename_plan(session: AsyncSession, user_id: UUID, plan_id: UUID, title: str) -> HealthPlan:
+    """改计划标题。只动 health_plans.title，不建新版本、不碰任务与打卡。
+
+    改名是展示层的事，不该让用户手上正在执行的计划冒出一个新版本，
+    更不该把已有的打卡记录挂到另一个版本上。
+    """
+    plan = await repo.plan_of(session, user_id, plan_id)
+    if plan is None:
+        raise NotFound("计划不存在")
+    cleaned = (title or "").strip()
+    if not cleaned:
+        raise Conflict("计划名称不能为空")
+    if len(cleaned) > 128:
+        raise Conflict("计划名称不能超过 128 个字")
+    plan.title = cleaned
+    await session.commit()
+    await session.refresh(plan)
+    return plan

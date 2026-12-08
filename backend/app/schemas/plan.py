@@ -85,6 +85,12 @@ class PlanApproveIn(BaseModel):
     version_id: UUID
 
 
+class PlanRenameIn(BaseModel):
+    """改计划名称。只改展示标题，不触发新版本，也不影响任务与打卡。"""
+
+    title: str = Field(min_length=1, max_length=128)
+
+
 class PlanAdjustIn(BaseModel):
     reason: str = Field(min_length=2, max_length=200)
 
