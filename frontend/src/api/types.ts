@@ -670,6 +670,33 @@ export interface WearableStatus {
   last_sync_at: string | null
   last_error: string | null
   sync_metric: string
+  /** 这台 provider 下的设备台账。四类来源都进这里 */
+  devices?: WearableDevice[]
+}
+
+/** 设备台账的一行。capibility 是本代码库既有拼法，不要改成 capability */
+export interface WearableDevice {
+  id: string
+  provider: 'huawei' | 'xiaomi' | 'bluetooth' | 'file'
+  device_name: string
+  device_model: string | null
+  external_id: string | null
+  status: string
+  capibility: string[]
+  last_sync_at: string | null
+  last_error: string | null
+}
+
+/** 待确认的设备读数。用户在趋势页逐日确认后才进评估快照 */
+export interface PendingReading {
+  id: string
+  metric_code: string
+  label: string
+  value: number
+  unit: string
+  measured_at: string
+  provider: string | null
+  device_type: string | null
 }
 
 export interface WearableSyncResult {

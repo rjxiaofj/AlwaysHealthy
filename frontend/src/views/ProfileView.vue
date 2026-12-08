@@ -1,59 +1,20 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
 
-import { consentApi, profileApi, wearableApi } from '@/api'
-import type { ConsentRecord, EmergencyEvent, Profile, WearableStatus } from '@/api/types'
+import { consentApi, profileApi } from '@/api'
+import type { ConsentRecord, EmergencyEvent, Profile } from '@/api/types'
 import AccountSettings from '@/components/AccountSettings.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import { useToastStore } from '@/stores/toast'
 import { ageSource, buildProfilePatch, formFromProfile } from '@/views/profileLogic'
 
 const toast = useToastStore()
-const route = useRoute()
-const router = useRouter()
 const profile = ref<Profile | null>(null)
 const consents = ref<ConsentRecord[]>([])
 const emergencies = ref<EmergencyEvent[]>([])
-const wearable = ref<WearableStatus | null>(null)
-const wearableBusy = ref('')
 const busy = ref(false)
 const deletingHistory = ref('')
 const ageInfo = computed(() => (profile.value ? ageSource(profile.value) : { text: '', hint: '' }))
-
-const wearableLabels: Record<string, string> = {
-  connected: '已绑定',
-  unbound: '未绑定',
-  reauth_required: '需重新授权',
-  error: '同步异常',
-}
-
-const wearableLabel = computed(() => {
-  if (!wearable.value) return '读取失败'
-  if (!wearable.value.configured) return '未配置'
-  return wearableLabels[wearable.value.status] || wearable.value.status
-})
-
-const wearableTone = computed(() => {
-  if (!wearable.value?.configured) return 'chip-muted'
-  if (wearable.value.bound) return 'chip-active'
-  if (wearable.value.status === 'reauth_required' || wearable.value.status === 'error') return 'chip-muted'
-  return 'chip-muted'
-})
-
-// 绑定流程可视化：三步，按当前状态高亮「进行到哪一步」。
-// done 已完成的步、active 当前应做的步、todo 还没到的步
-const huaweiSteps = computed(() => {
-  const w = wearable.value
-  const configured = !!w?.configured
-  const bound = !!w?.bound
-  const synced = !!(w?.last_sync_at && !w?.last_error)
-  return [
-    { key: 'config', title: '配置华为凭据', desc: '部署侧填写 Client ID 与密钥', state: configured ? 'done' : 'active' },
-    { key: 'auth', title: '授权绑定手表', desc: '跳转华为账号页授权步数读取', state: bound ? 'done' : configured ? 'active' : 'todo' },
-    { key: 'sync', title: '同步步数', desc: '拉取近 7 天步数进入趋势图', state: synced ? 'done' : bound ? 'active' : 'todo' },
-  ] as const
-})
 
 const consentOptions = [
   { type: 'health_data', label: '健康数据处理', desc: '保存并使用健康档案与指标记录生成评估' },
@@ -74,8 +35,21 @@ const form = ref({
   drinking_frequency: '',
 })
 
-const history = ref({ history_type: 'personal', condition_code: 'hypertension', description: '' })
+const history = ref({
+  history_type: 'personal',
+  condition_code: 'hypertension',
+  custom_label: '',
+  description: '',
+})
+const historyBusy = ref(false)
 
+// 自定义选项的哨兵值。选到它时展示输入框，提交时把编码包成 custom:<原话>
+const CUSTOM_OPTION = '__custom__'
+const CUSTOM_PREFIX = 'custom:'
+const isCustomHistory = computed(() => history.value.condition_code === CUSTOM_OPTION)
+
+// 与后端 tools/histories.HISTORY_CODES 同一份编码。
+// chd / stroke / cvd 三项被规则引擎直接消费，只许加不许改口径
 const conditions = [
   { code: 'hypertension', label: '高血压' },
   { code: 'diabetes', label: '糖尿病' },
@@ -83,22 +57,93 @@ const conditions = [
   { code: 'chd', label: '冠心病' },
   { code: 'stroke', label: '脑卒中' },
   { code: 'cvd', label: '心血管疾病' },
+  { code: 'fatty_liver', label: '脂肪肝' },
+  { code: 'ckd', label: '慢性肾脏病' },
+  { code: 'hyperuricemia', label: '高尿酸血症' },
+  { code: 'gout', label: '痛风' },
+  { code: 'copd', label: '慢性阻塞性肺疾病' },
+  { code: 'asthma', label: '哮喘' },
+  { code: 'thyroid', label: '甲状腺疾病' },
+  { code: 'osteoporosis', label: '骨质疏松' },
+  { code: 'anemia', label: '贫血' },
+  { code: 'arrhythmia', label: '心律失常' },
+  { code: 'heart_failure', label: '心力衰竭' },
+  { code: 'gastric_ulcer', label: '消化性溃疡' },
+  { code: 'gastritis', label: '慢性胃炎' },
+  { code: 'depression', label: '抑郁障碍' },
+  { code: 'anxiety', label: '焦虑障碍' },
+  { code: 'sleep_apnea', label: '睡眠呼吸暂停' },
 ]
+
+// 口语别名与规范名的对照。用途只有一个：给用户一条建议，不自动改写
+const historyAliases: Record<string, string> = {
+  高血压病: 'hypertension',
+  血压高: 'hypertension',
+  血糖高: 'diabetes',
+  血脂高: 'dyslipidemia',
+  高血脂: 'dyslipidemia',
+  心梗: 'chd',
+  心肌梗死: 'chd',
+  脑梗: 'stroke',
+  中风: 'stroke',
+  尿酸高: 'hyperuricemia',
+  慢阻肺: 'copd',
+  甲减: 'thyroid',
+  甲亢: 'thyroid',
+  甲亢甲减: 'thyroid',
+  心律不齐: 'arrhythmia',
+  心衰: 'heart_failure',
+  胃溃疡: 'gastric_ulcer',
+  胃炎: 'gastritis',
+  抑郁症: 'depression',
+  焦虑症: 'anxiety',
+}
+
+// 自定义病名对应的规范建议。找不到就返回 null，不猜
+const historySuggestion = computed(() => {
+  const name = history.value.custom_label.trim()
+  if (!name) return null
+  const direct = conditions.find((item) => item.code === name || item.label === name)
+  if (direct) return direct
+  const alias = historyAliases[name]
+  if (alias) return conditions.find((item) => item.code === alias) || null
+  // 「高血压二期」这类带后缀的说法，用包含关系认主干
+  const contains = conditions.find((item) => item.label.length >= 3 && (name.includes(item.label) || item.label.includes(name)))
+  if (contains) return contains
+  for (const [aliasName, code] of Object.entries(historyAliases)) {
+    if (aliasName.length >= 3 && (name.includes(aliasName) || aliasName.includes(name))) {
+      return conditions.find((item) => item.code === code) || null
+    }
+  }
+  return null
+})
+
+function useSuggestedName() {
+  const suggestion = historySuggestion.value
+  if (!suggestion) return
+  history.value.condition_code = suggestion.code
+  history.value.custom_label = ''
+}
+
+function historyLabel(item: { condition_code: string; condition_label?: string | null }): string {
+  // 自定义条目展示的是用户原话，不是 custom: 前缀；老数据没 label 时剥掉前缀顶
+  if (item.condition_code.startsWith(CUSTOM_PREFIX)) {
+    return (item.condition_label || '').trim() || item.condition_code.slice(CUSTOM_PREFIX.length)
+  }
+  return conditions.find((entry) => entry.code === item.condition_code)?.label || item.condition_code
+}
 
 async function load() {
   try {
-    const [data, consentList, emergencyList, wearableStatus] = await Promise.all([
+    const [data, consentList, emergencyList] = await Promise.all([
       profileApi.get(),
       consentApi.list(),
       // 急救事件是附加信息，读不到不该把整个档案页拖成空白
       profileApi.emergencyEvents().catch(() => []),
-      // 华为状态读失败只影响这张卡，不挡其它内容
-      wearableApi.status().catch(() => null),
     ])
     profile.value = data
     consents.value = consentList
     emergencies.value = emergencyList
-    wearable.value = wearableStatus
     form.value = formFromProfile(data)
   } catch (error) {
     // 不接住的话首屏只剩几个空状态，看着像「我什么都没填」，其实是没读出来
@@ -119,17 +164,34 @@ async function save() {
 }
 
 async function addHistory() {
+  let code = history.value.condition_code
+  let label: string | undefined
+  if (code === CUSTOM_OPTION) {
+    const spoken = history.value.custom_label.trim()
+    if (!spoken) {
+      toast.error('先写下你的说法，哪怕不规范也可以')
+      return
+    }
+    // 用户没点「改用规范名」时，原话原样落库。这是「被拒绝按原话保留」的手工录入落点
+    code = CUSTOM_PREFIX + spoken
+    label = spoken
+  }
+  historyBusy.value = true
   try {
     await profileApi.addHistory({
       history_type: history.value.history_type,
-      condition_code: history.value.condition_code,
+      condition_code: code,
+      condition_label: label,
       description: history.value.description || undefined,
     })
     history.value.description = ''
+    history.value.custom_label = ''
     toast.success('已记录')
     await load()
   } catch (error) {
     toast.error(error instanceof Error ? error.message : '记录失败')
+  } finally {
+    historyBusy.value = false
   }
 }
 
@@ -168,76 +230,7 @@ function consentStatusText(status: string) {
   return status
 }
 
-function wearableTime(value: string | null) {
-  return value ? new Date(value).toLocaleString('zh-CN') : '尚未同步'
-}
-
-async function connectWearable() {
-  if (!wearable.value?.configured) {
-    toast.error('当前部署未配置华为凭据，请先在部署环境填写 HUAWEI_CLIENT_ID 与 HUAWEI_CLIENT_SECRET')
-    return
-  }
-  wearableBusy.value = 'authorize'
-  try {
-    const data = await wearableApi.authorize()
-    // 授权在华为自己的页面完成，回跳由后端回调接收
-    window.location.assign(data.url)
-  } catch (error) {
-    toast.error(error instanceof Error ? error.message : '发起授权失败')
-  } finally {
-    wearableBusy.value = ''
-  }
-}
-
-async function refreshWearable() {
-  wearable.value = await wearableApi.status().catch(() => null)
-}
-
-async function syncWearable() {
-  wearableBusy.value = 'sync'
-  try {
-    const result = await wearableApi.sync()
-    toast.success(`步数同步完成：新增 ${result.written} 天，更新 ${result.updated} 天`)
-    await refreshWearable()
-  } catch (error) {
-    toast.error(error instanceof Error ? error.message : '同步失败')
-    await refreshWearable()
-  } finally {
-    wearableBusy.value = ''
-  }
-}
-
-async function unbindWearable() {
-  if (!window.confirm('解除绑定后不再读取华为步数，已同步的记录保留。继续？')) return
-  wearableBusy.value = 'unbind'
-  try {
-    await wearableApi.unbind()
-    toast.success('已解除华为手表绑定')
-    await refreshWearable()
-  } catch (error) {
-    toast.error(error instanceof Error ? error.message : '解绑失败')
-  } finally {
-    wearableBusy.value = ''
-  }
-}
-
-async function applyWearableCallback() {
-  const result = route.query.wearable
-  if (typeof result !== 'string') return
-  if (result === 'connected') {
-    toast.success('华为手表已绑定，可以同步步数了')
-  } else if (result === 'error') {
-    const message = typeof route.query.message === 'string' ? route.query.message : '华为绑定失败'
-    toast.error(message)
-  }
-  // 回调参数只用来提示一次，留在地址栏会让刷新重复弹
-  await router.replace({ path: '/profile' })
-}
-
-onMounted(async () => {
-  await load()
-  await applyWearableCallback()
-})
+onMounted(load)
 </script>
 
 <template>
@@ -255,7 +248,7 @@ onMounted(async () => {
       </div>
     </section>
 
-    <div class="grid items-stretch gap-4 xl:grid-cols-2">
+    <div class="grid items-stretch gap-4">
       <section class="glass card-pad">
         <div class="card-head">
           <h2 class="card-title">头像与昵称</h2>
@@ -263,91 +256,6 @@ onMounted(async () => {
         <div class="flex-1">
           <AccountSettings />
         </div>
-      </section>
-
-      <section class="glass card-pad flex flex-col">
-        <div class="card-head">
-          <h2 class="card-title">华为手表</h2>
-          <span class="chip" :class="wearableTone">{{ wearableLabel }}</span>
-        </div>
-        <template v-if="wearable">
-          <p class="text-[12px] leading-relaxed" :style="{ color: 'var(--color-text-secondary)' }">
-            通过华为 Health Kit 读取你授权的基础步数。心率、睡眠属于高阶数据，需要企业资质，当前不读取也不展示。
-          </p>
-
-          <!-- 可视化三步流程：图标+连线显示进度，比一段状态文字直观 -->
-          <ol class="mt-4 flex items-stretch">
-            <li
-              v-for="(step, index) in huaweiSteps"
-              :key="step.key"
-              class="huawei-step flex flex-1 flex-col items-center text-center"
-              :class="`is-${step.state}`"
-              :data-state="step.state"
-            >
-              <div class="flex w-full items-center">
-                <span class="huawei-line" :class="{ 'is-hidden': index === 0 }" />
-                <span class="huawei-dot">
-                  <AppIcon v-if="step.state === 'done'" name="check" :size="14" />
-                  <span v-else class="text-[11px] font-semibold">{{ index + 1 }}</span>
-                </span>
-                <span class="huawei-line" :class="{ 'is-hidden': index === huaweiSteps.length - 1 }" />
-              </div>
-              <p class="mt-2 text-[12px] font-medium">{{ step.title }}</p>
-              <p class="mt-0.5 px-1 text-[10.5px] leading-snug" :style="{ color: 'var(--color-text-tertiary)' }">
-                {{ step.desc }}
-              </p>
-            </li>
-          </ol>
-
-          <p v-if="!wearable.configured" class="mt-3 text-[11px] leading-relaxed" :style="{ color: 'var(--color-text-tertiary)' }">
-            当前部署未配置华为凭据。在 deployment/.env 填写 HUAWEI_CLIENT_ID、HUAWEI_CLIENT_SECRET 和回调地址后重建后端，这里才会出现绑定入口。
-          </p>
-          <p v-else-if="wearable.bound" class="mt-3 text-[11px] leading-relaxed" :style="{ color: 'var(--color-text-tertiary)' }">
-            最近同步 {{ wearableTime(wearable.last_sync_at) }} · 授权到期
-            {{ wearableTime(wearable.access_expires_at) }}
-          </p>
-          <p v-else class="mt-3 text-[11px] leading-relaxed" :style="{ color: 'var(--color-text-tertiary)' }">
-            尚未绑定。点绑定后会跳到华为账号授权页，授权完成回到这里同步步数。
-          </p>
-          <p v-if="wearable.last_error" class="mt-2 text-[11px]" :style="{ color: 'var(--color-danger)' }">
-            {{ wearable.last_error }}
-          </p>
-          <p class="mt-2 text-[11px] leading-relaxed" :style="{ color: 'var(--color-text-tertiary)' }">
-            设备读数先记为待核验，只进趋势图，不进入评估快照。
-          </p>
-          <div class="mt-auto flex flex-wrap gap-2 pt-3">
-            <button
-              v-if="wearable.configured && !wearable.bound"
-              class="btn btn-primary"
-              type="button"
-              :disabled="wearableBusy === 'authorize'"
-              @click="connectWearable"
-            >
-              {{ wearableBusy === 'authorize' ? '正在跳转' : '绑定华为手表' }}
-            </button>
-            <button
-              v-if="wearable.bound && wearable.configured"
-              class="btn btn-primary"
-              type="button"
-              :disabled="wearableBusy === 'sync'"
-              @click="syncWearable"
-            >
-              {{ wearableBusy === 'sync' ? '同步中' : '同步步数' }}
-            </button>
-            <button
-              v-if="wearable.bound"
-              class="btn btn-ghost"
-              type="button"
-              :disabled="wearableBusy === 'unbind'"
-              @click="unbindWearable"
-            >
-              {{ wearableBusy === 'unbind' ? '解绑中' : '解除绑定' }}
-            </button>
-          </div>
-        </template>
-        <p v-else class="text-[12px]" :style="{ color: 'var(--color-text-tertiary)' }">
-          读取华为绑定状态失败，可刷新页面重试。
-        </p>
       </section>
     </div>
 
@@ -426,36 +334,66 @@ onMounted(async () => {
       </section>
 
       <section class="glass card-pad">
-        <h2 class="card-title">既往史与家族史</h2>
-          <div class="grid gap-2 sm:grid-cols-[110px_1fr]">
-            <select v-model="history.history_type" class="field">
-              <option value="personal">本人</option>
-              <option value="family">家族</option>
-            </select>
-            <select v-model="history.condition_code" class="field">
-              <option v-for="item in conditions" :key="item.code" :value="item.code">{{ item.label }}</option>
-            </select>
-          </div>
-          <input v-model="history.description" class="field mt-2" placeholder="补充说明，可留空" />
-          <button class="btn btn-ghost mt-2" @click="addHistory">添加记录</button>
+        <h2 class="card-title">既往史</h2>
+        <p class="text-[11px]" style="color: var(--color-text-tertiary)">
+          记的是已经确诊的病，不是这次的症状。病史里的冠心病、脑卒中、心血管疾病会直接影响评估结论。
+        </p>
 
-          <ul class="mt-3 flex flex-col gap-1">
-            <li v-for="item in profile?.medical_histories || []" :key="item.id" class="flex items-center justify-between gap-2 text-[12px]">
-              <span>
-                {{ item.history_type === 'family' ? '家族' : item.history_type === 'allergy' ? '过敏' : '本人' }} ·
-                {{ conditions.find((c) => c.code === item.condition_code)?.label || item.condition_code }}
-                <span v-if="item.description" :style="{ color: 'var(--color-text-tertiary)' }"> · {{ item.description }}</span>
-              </span>
-              <button
-                class="btn btn-ghost !px-2 !py-1 text-[11px]"
-                :disabled="deletingHistory === item.id"
-                @click="removeHistory(item)"
-              >
-                {{ deletingHistory === item.id ? '删除中' : '删除' }}
-              </button>
-            </li>
-          </ul>
-        </section>
+        <div class="mt-3 grid gap-2 sm:grid-cols-[110px_1fr]">
+          <select v-model="history.history_type" class="field" aria-label="记录对象">
+            <option value="personal">本人</option>
+            <option value="family">家族</option>
+          </select>
+          <!-- 选项按常见慢病在前；最后一档是自定义，选了才出现输入框 -->
+          <select v-model="history.condition_code" class="field" aria-label="病名">
+            <option v-for="item in conditions" :key="item.code" :value="item.code">{{ item.label }}</option>
+            <option :value="CUSTOM_OPTION">其他（自己填）</option>
+          </select>
+        </div>
+
+        <input
+          v-if="isCustomHistory"
+          v-model="history.custom_label"
+          class="field mt-2"
+          maxlength="64"
+          placeholder="按你平常的说法写，例如「甲状腺结节术后」"
+        />
+        <!-- 自定义病名有规范名时给一条建议，改不改由用户点，默认不改 -->
+        <div
+          v-if="isCustomHistory && historySuggestion"
+          class="mt-2 rounded-[10px] p-2 text-[11px]"
+          style="background: var(--color-surface); border: 1px solid var(--color-border)"
+        >
+          规范名是「{{ historySuggestion.label }}」。用规范名可以对齐评估口径，但你的说法也会照原样保留。
+          <button class="btn btn-ghost !px-2 !py-0.5 text-[11px]" type="button" @click="useSuggestedName">
+            改用「{{ historySuggestion.label }}」
+          </button>
+        </div>
+        <input v-model="history.description" class="field mt-2" placeholder="补充说明，可留空" />
+        <button class="btn btn-ghost mt-2" :disabled="historyBusy" @click="addHistory">
+          {{ historyBusy ? '添加中' : '添加记录' }}
+        </button>
+
+        <ul class="mt-3 flex flex-col gap-1">
+          <li v-for="item in profile?.medical_histories || []" :key="item.id" class="flex items-center justify-between gap-2 text-[12px]">
+            <span>
+              {{ item.history_type === 'family' ? '家族' : item.history_type === 'allergy' ? '过敏' : '本人' }} ·
+              {{ historyLabel(item) }}
+              <span v-if="item.description" style="color: var(--color-text-tertiary)"> · {{ item.description }}</span>
+            </span>
+            <button
+              class="btn btn-ghost !px-2 !py-1 text-[11px]"
+              :disabled="deletingHistory === item.id"
+              @click="removeHistory(item)"
+            >
+              {{ deletingHistory === item.id ? '删除中' : '删除' }}
+            </button>
+          </li>
+        </ul>
+        <p v-if="!(profile?.medical_histories || []).length" class="mt-2 text-[11px]" style="color: var(--color-text-tertiary)">
+          还没有记录。也可以直接在对话里说「我有高血压，我爸有糖尿病」，AI 会认出来，等你确认后再记。
+        </p>
+      </section>
     </div>
 
     <div class="grid items-stretch gap-4 xl:grid-cols-2">

@@ -7,7 +7,8 @@ import { useToastStore } from '@/stores/toast'
 import ProfileView from '@/views/ProfileView.vue'
 
 /**
- * 档案页首屏：档案、授权、急救事件、华为状态四路并发读取。
+ * 档案页首屏：档案、授权、急救事件三路并发读取。华为手表卡已迁到指标趋势页，
+ * 这里不再请求 /wearables/huawei，否则等于把绑定入口又塞回个人中心。
  * 体检资料与历史报告已迁到报告中心，档案页不再请求 files / reports，
  * 这条约束要钉住，否则以后又会有人把上传入口塞回来。
  */
@@ -17,10 +18,6 @@ const mocks = vi.hoisted(() => ({
   emergencyEvents: vi.fn(),
   reports: vi.fn(),
   consents: vi.fn(),
-  wearableStatus: vi.fn(),
-  wearableAuthorize: vi.fn(),
-  wearableSync: vi.fn(),
-  wearableUnbind: vi.fn(),
 }))
 
 vi.mock('@/api', () => ({
@@ -34,12 +31,6 @@ vi.mock('@/api', () => ({
   },
   reportApi: { list: mocks.reports },
   consentApi: { list: mocks.consents, set: vi.fn() },
-  wearableApi: {
-    status: mocks.wearableStatus,
-    authorize: mocks.wearableAuthorize,
-    sync: mocks.wearableSync,
-    unbind: mocks.wearableUnbind,
-  },
   authApi: { avatar: vi.fn(), uploadAvatar: vi.fn(), me: vi.fn() },
 }))
 
@@ -72,28 +63,12 @@ const emptyProfile = {
   medical_histories: [],
 }
 
-const wearableUnconfigured = {
-  provider: 'huawei',
-  configured: false,
-  bound: false,
-  status: 'unbound',
-  scope: null,
-  access_expires_at: null,
-  last_sync_at: null,
-  last_error: null,
-  sync_metric: 'steps',
-}
-
 beforeEach(() => {
   mocks.get.mockReset().mockResolvedValue(emptyProfile)
   mocks.files.mockReset().mockResolvedValue([])
   mocks.emergencyEvents.mockReset().mockResolvedValue([])
   mocks.reports.mockReset().mockResolvedValue([])
   mocks.consents.mockReset().mockResolvedValue([])
-  mocks.wearableStatus.mockReset().mockResolvedValue(wearableUnconfigured)
-  mocks.wearableAuthorize.mockReset()
-  mocks.wearableSync.mockReset()
-  mocks.wearableUnbind.mockReset()
 })
 
 describe('档案页首屏', () => {
@@ -156,44 +131,4 @@ describe('档案页首屏', () => {
     expect(text).toContain('健康数据处理')
   })
 
-  it('未配置华为凭据时只说明，不放绑定按钮', async () => {
-    const { wrapper } = await mountProfile()
-    await flushPromises()
-
-    expect(wrapper.text()).toContain('未配置')
-    expect(wrapper.text()).toContain('HUAWEI_CLIENT_ID')
-    const button = wrapper.findAll('button').find((item) => item.text() === '绑定华为手表')
-    expect(button).toBeUndefined()
-  })
-
-  it('已配置未绑定时给绑定按钮，已绑定时给同步与解绑', async () => {
-    mocks.wearableStatus.mockResolvedValue({
-      ...wearableUnconfigured,
-      configured: true,
-      scope: 'https://www.huawei.com/healthkit/step.read',
-    })
-    const { wrapper } = await mountProfile()
-    await flushPromises()
-    expect(wrapper.findAll('button').some((item) => item.text() === '绑定华为手表')).toBe(true)
-
-    mocks.wearableStatus.mockResolvedValue({
-      ...wearableUnconfigured,
-      configured: true,
-      bound: true,
-      status: 'connected',
-      last_sync_at: '2026-12-01T08:00:00Z',
-    })
-    const bound = await mountProfile()
-    await flushPromises()
-    expect(bound.wrapper.findAll('button').some((item) => item.text() === '同步步数')).toBe(true)
-    expect(bound.wrapper.findAll('button').some((item) => item.text() === '解除绑定')).toBe(true)
-  })
-
-  it('回调带回 connected 时提示一次并清掉查询参数', async () => {
-    const { pinia, router } = await mountProfile({ wearable: 'connected' })
-    await flushPromises()
-
-    expect(useToastStore(pinia).items.map((item) => item.text)).toContain('华为手表已绑定，可以同步步数了')
-    expect(router.currentRoute.value.query.wearable).toBeUndefined()
-  })
 })

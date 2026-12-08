@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 
-import { trackingApi } from '@/api'
-import type { FeedbackRecord, MetricRow, Trend } from '@/api/types'
+import { trackingApi, wearableApi } from '@/api'
+import type { FeedbackRecord, MetricRow, PendingReading, Trend, WearableDevice, WearableStatus } from '@/api/types'
+import type { Bluetooth as BluetoothApi } from '@/types/bluetooth'
 import EmptyState from '@/components/EmptyState.vue'
 import MultiTrendChart from '@/components/MultiTrendChart.vue'
 import TrendChart from '@/components/TrendChart.vue'
@@ -267,7 +268,198 @@ async function submit() {
   }
 }
 
-onMounted(reloadAll)
+// ---------- 设备与数据来源 ----------
+// 设备绑定原在个人中心，用户口径是「指标趋势这里才是录入和看数的地方」，
+// 所以整块迁到这里。四类来源并列，每类只暴露它自己真能做的动作。
+
+const providerTabs = [
+  { key: 'huawei', label: '华为手表', hint: 'Health Kit 授权，只读基础步数' },
+  { key: 'xiaomi', label: '小米运动健康', hint: '通道骨架已留，客户端还没接入' },
+  { key: 'bluetooth', label: '蓝牙设备', hint: '浏览器直连标准 GATT 服务' },
+  { key: 'file', label: '文件导入', hint: '体检报告在个人中心上传后确认写入' },
+] as const
+type ProviderKey = (typeof providerTabs)[number]['key']
+
+const provider = ref<ProviderKey>('huawei')
+const huawei = ref<WearableStatus | null>(null)
+const xiaomi = ref<WearableStatus | null>(null)
+const devices = ref<WearableDevice[]>([])
+const pendingReadings = ref<PendingReading[]>([])
+const deviceBusy = ref('')
+// 蓝牙配对过程中的一句话状态。配不上时这里说的是浏览器给的拒绝原因，
+// 比一个转不停的按钮有用
+const bluetoothState = ref('')
+
+const providerDevices = computed(() => devices.value.filter((item) => item.provider === provider.value))
+const providerLabel: Record<string, string> = {
+  huawei: '华为',
+  xiaomi: '小米',
+  bluetooth: '蓝牙',
+  file: '文件',
+}
+const deviceStatusLabels: Record<string, string> = {
+  pending_auth: '待授权',
+  connected: '已连接',
+  paused: '已暂停',
+  unbound: '已解绑',
+  error: '异常',
+}
+
+function deviceTime(value: string | null): string {
+  if (!value) return '未同步'
+  return new Date(value).toLocaleString('zh-CN')
+}
+
+async function loadDevices() {
+  // 四路各自兜底：任何一路读失败只影响它那块，不能把趋势图一起拖成空白
+  const [huaweiStatus, xiaomiStatus, deviceList, pendingList] = await Promise.all([
+    wearableApi.status().catch(() => null),
+    wearableApi.xiaomiStatus().catch(() => null),
+    wearableApi.devices().catch(() => []),
+    wearableApi.pending(days.value).catch(() => []),
+  ])
+  huawei.value = huaweiStatus
+  xiaomi.value = xiaomiStatus
+  devices.value = deviceList
+  pendingReadings.value = pendingList
+}
+
+async function connectHuawei() {
+  if (!huawei.value?.configured) {
+    toast.error('当前部署未配置华为凭据，请先在部署环境填写 HUAWEI_CLIENT_ID 与 HUAWEI_CLIENT_SECRET')
+    return
+  }
+  deviceBusy.value = 'huawei-auth'
+  try {
+    const data = await wearableApi.authorize()
+    // 授权在华为自己的页面完成，回跳由后端回调接收，再跳回本页
+    window.location.href = data.url
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : '华为授权发起失败')
+    deviceBusy.value = ''
+  }
+}
+
+async function syncHuawei() {
+  deviceBusy.value = 'huawei-sync'
+  try {
+    const result = await wearableApi.sync()
+    toast.success(`已同步 ${result.days} 天步数，新增 ${result.written} 条，更新 ${result.updated} 条`)
+    await Promise.all([loadDevices(), reloadAll()])
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : '同步失败')
+  } finally {
+    deviceBusy.value = ''
+  }
+}
+
+async function unbindHuawei() {
+  if (!window.confirm('解除绑定后不再读取华为步数，已同步的记录保留。继续？')) return
+  deviceBusy.value = 'huawei-unbind'
+  try {
+    await wearableApi.unbind()
+    toast.success('已解除华为手表绑定')
+    await loadDevices()
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : '解绑失败')
+  } finally {
+    deviceBusy.value = ''
+  }
+}
+
+async function connectXiaomi() {
+  deviceBusy.value = 'xiaomi-auth'
+  try {
+    const data = await wearableApi.xiaomiAuthorize()
+    window.location.href = data.url
+  } catch (error) {
+    // 后端在通道未实现时会明确回一句，照原样给用户看，不要编一个「网络错误」
+    toast.error(error instanceof Error ? error.message : '小米通道暂未接入')
+  } finally {
+    deviceBusy.value = ''
+  }
+}
+
+async function removeDevice(item: WearableDevice) {
+  if (!window.confirm(`移除设备「${item.device_name}」？已同步的读数不会被删除。`)) return
+  deviceBusy.value = item.id
+  try {
+    await wearableApi.removeDevice(item.id)
+    toast.success('设备已移除')
+    await loadDevices()
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : '移除失败')
+  } finally {
+    deviceBusy.value = ''
+  }
+}
+
+// 心率测量的标准 GATT 服务与特征值
+const HEART_RATE_SERVICE = 'heart_rate'
+const HEART_RATE_CHARACTERISTIC = 'heart_rate_measurement'
+
+async function pairBluetooth() {
+  const bluetooth = (navigator as Navigator & { bluetooth?: BluetoothApi }).bluetooth
+  if (!bluetooth) {
+    toast.error('当前浏览器不支持 Web Bluetooth，请用 Chrome 或 Edge，并确保页面是 https 或 localhost')
+    return
+  }
+  deviceBusy.value = 'bluetooth'
+  bluetoothState.value = '正在选择设备'
+  try {
+    const device = await bluetooth.requestDevice({
+      filters: [{ services: [HEART_RATE_SERVICE] }],
+      optionalServices: [HEART_RATE_SERVICE],
+    })
+    bluetoothState.value = `正在连接 ${device.name || '设备'}`
+    const server = await device.gatt?.connect()
+    if (!server) throw new Error('设备没有提供 GATT 服务')
+    const service = await server.getPrimaryService(HEART_RATE_SERVICE)
+    const characteristic = await service.getCharacteristic(HEART_RATE_CHARACTERISTIC)
+    bluetoothState.value = '正在读取心率'
+    const value = await characteristic.readValue()
+    // 心率测量值：flags 在第一个字节，bit0 置位时值占两个字节（uint16 小端）
+    const flags = value.getUint8(0)
+    const heartRate = flags & 0x01 ? value.getUint16(1, true) : value.getUint8(1)
+    await wearableApi.ingestBluetooth({
+      external_id: device.id,
+      device_name: device.name || '蓝牙心率设备',
+      metric_code: 'heart_rate',
+      value: heartRate,
+      unit: 'bpm',
+      measured_at: new Date().toISOString(),
+    })
+    toast.success(`已记录心率 ${heartRate} bpm，等待你在下面确认`)
+    bluetoothState.value = ''
+    await Promise.all([loadDevices(), reloadAll()])
+  } catch (error) {
+    // 用户在浏览器选择框里点取消抛的是 NotFoundError，不该报成失败
+    const name = error instanceof DOMException ? error.name : ''
+    bluetoothState.value = ''
+    if (name === 'NotFoundError') return
+    toast.error(error instanceof Error ? error.message : '蓝牙读取失败')
+  } finally {
+    deviceBusy.value = ''
+  }
+}
+
+async function confirmReading(item: PendingReading) {
+  deviceBusy.value = item.id
+  try {
+    await wearableApi.confirmReading(item.id)
+    toast.success(`${item.label} ${item.value} ${item.unit} 已确认`)
+    await Promise.all([loadDevices(), reloadAll()])
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : '确认失败')
+  } finally {
+    deviceBusy.value = ''
+  }
+}
+
+onMounted(() => {
+  reloadAll()
+  loadDevices()
+})
 </script>
 
 <template>
@@ -494,6 +686,187 @@ onMounted(reloadAll)
         </section>
       </div>
     </div>
+
+    <section class="glass card-pad">
+      <div class="card-head">
+        <div class="min-w-0">
+          <h2 class="card-title">设备与数据来源</h2>
+          <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+            设备读数先记为待确认，只进趋势图；你逐条确认后才会参与评估
+          </p>
+        </div>
+      </div>
+
+      <div class="mt-3 flex flex-wrap gap-2">
+        <button
+          v-for="tab in providerTabs"
+          :key="tab.key"
+          class="chip chip-btn"
+          :class="{ 'is-selected': provider === tab.key }"
+          :aria-pressed="provider === tab.key"
+          @click="provider = tab.key"
+        >
+          {{ tab.label }}
+        </button>
+      </div>
+
+      <!-- 华为：Health Kit 授权，只读步数 -->
+      <div v-if="provider === 'huawei'" class="mt-3">
+        <p v-if="!huawei" class="text-[12px]" :style="{ color: 'var(--color-text-tertiary)' }">
+          读取华为绑定状态失败，可刷新页面重试。
+        </p>
+        <template v-else>
+          <p class="text-[12px] leading-relaxed" :style="{ color: 'var(--color-text-secondary)' }">
+            通过华为 Health Kit 读取你授权的基础步数。心率、睡眠属于高阶数据，需要企业资质，当前不读取也不展示。
+          </p>
+          <p v-if="!huawei.configured" class="mt-2 text-[11px] leading-relaxed" :style="{ color: 'var(--color-text-tertiary)' }">
+            当前部署未配置华为凭据。填写 HUAWEI_CLIENT_ID、HUAWEI_CLIENT_SECRET 与回调地址后重建后端，这里才会出现绑定入口。
+          </p>
+          <p v-else-if="huawei.bound" class="mt-2 text-[11px] leading-relaxed" :style="{ color: 'var(--color-text-tertiary)' }">
+            最近同步 {{ deviceTime(huawei.last_sync_at) }} · 授权到期 {{ deviceTime(huawei.access_expires_at) }}
+          </p>
+          <p v-else class="mt-2 text-[11px] leading-relaxed" :style="{ color: 'var(--color-text-tertiary)' }">
+            尚未绑定。点绑定后跳到华为账号授权页，授权完成回到这里同步步数。
+          </p>
+          <p v-if="huawei.last_error" class="mt-2 text-[11px]" :style="{ color: 'var(--color-danger)' }">
+            {{ huawei.last_error }}
+          </p>
+          <div class="mt-3 flex flex-wrap gap-2">
+            <button
+              v-if="huawei.configured && !huawei.bound"
+              class="btn btn-primary"
+              type="button"
+              :disabled="deviceBusy === 'huawei-auth'"
+              @click="connectHuawei"
+            >
+              {{ deviceBusy === 'huawei-auth' ? '正在跳转' : '绑定华为手表' }}
+            </button>
+            <button
+              v-if="huawei.configured && huawei.bound"
+              class="btn btn-primary"
+              type="button"
+              :disabled="deviceBusy === 'huawei-sync'"
+              @click="syncHuawei"
+            >
+              {{ deviceBusy === 'huawei-sync' ? '同步中' : '同步步数' }}
+            </button>
+            <button
+              v-if="huawei.bound"
+              class="btn btn-ghost"
+              type="button"
+              :disabled="deviceBusy === 'huawei-unbind'"
+              @click="unbindHuawei"
+            >
+              {{ deviceBusy === 'huawei-unbind' ? '解绑中' : '解除绑定' }}
+            </button>
+          </div>
+        </template>
+      </div>
+
+      <!-- 小米：通道骨架，客户端未接入时只说明，不给假按钮 -->
+      <div v-else-if="provider === 'xiaomi'" class="mt-3">
+        <p class="text-[12px] leading-relaxed" :style="{ color: 'var(--color-text-secondary)' }">
+          小米运动健康云的接口需要小米开放平台的企业资质。后端通道与设备台账已经留好，客户端与授权页还没接入。
+        </p>
+        <p v-if="xiaomi && !xiaomi.configured" class="mt-2 text-[11px] leading-relaxed" :style="{ color: 'var(--color-text-tertiary)' }">
+          当前部署未配置小米凭据（XIAOMI_CLIENT_ID、XIAOMI_CLIENT_SECRET、XIAOMI_API_BASE）。配置齐了这里才会出现授权入口。
+        </p>
+        <div v-if="xiaomi?.configured" class="mt-3 flex flex-wrap gap-2">
+          <button class="btn btn-primary" type="button" :disabled="deviceBusy === 'xiaomi-auth'" @click="connectXiaomi">
+            {{ deviceBusy === 'xiaomi-auth' ? '正在跳转' : '授权小米账号' }}
+          </button>
+        </div>
+      </div>
+
+      <!-- 蓝牙：浏览器直连，读数回传后一律 pending -->
+      <div v-else-if="provider === 'bluetooth'" class="mt-3">
+        <p class="text-[12px] leading-relaxed" :style="{ color: 'var(--color-text-secondary)' }">
+          用浏览器的 Web Bluetooth 直连设备，不需要手机厂商的数据授权。当前接的是标准心率服务，读到一次读数就回传一次。
+        </p>
+        <p class="mt-2 text-[11px] leading-relaxed" :style="{ color: 'var(--color-text-tertiary)' }">
+          要求 Chrome 或 Edge，页面是 https 或 localhost。配对不在后端完成，后端只做去重落库。
+        </p>
+        <p v-if="bluetoothState" class="mt-2 text-[11px]" :style="{ color: 'var(--color-text-secondary)' }">{{ bluetoothState }}</p>
+        <div class="mt-3">
+          <button class="btn btn-primary" type="button" :disabled="deviceBusy === 'bluetooth'" @click="pairBluetooth">
+            {{ deviceBusy === 'bluetooth' ? '正在读取' : '配对并读一次' }}
+          </button>
+        </div>
+      </div>
+
+      <!-- 文件导入：不在这里重做上传，指回个人中心 -->
+      <div v-else class="mt-3">
+        <p class="text-[12px] leading-relaxed" :style="{ color: 'var(--color-text-secondary)' }">
+          体检报告与化验单在个人中心上传，解析后逐项确认写入。这里显示的是已经落成设备台账的文件来源。
+        </p>
+      </div>
+
+      <!-- 设备清单：四类来源共用一张表 -->
+      <div v-if="providerDevices.length" class="mt-4">
+        <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+          {{ providerLabel[provider] || provider }}下的设备
+        </p>
+        <ul class="mt-2 flex flex-col gap-2">
+          <li v-for="item in providerDevices" :key="item.id" class="tile flex flex-wrap items-center justify-between gap-2">
+            <div class="min-w-0">
+              <p class="text-[13px] font-medium">
+                {{ item.device_name }}
+                <span class="chip chip-muted ml-1">{{ deviceStatusLabels[item.status] || item.status }}</span>
+              </p>
+              <p class="mt-1 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+                {{ item.capibility?.length ? `可读 ${item.capibility.join('、')}` : '未声明能力' }} ·
+                最近同步 {{ deviceTime(item.last_sync_at) }}
+              </p>
+              <p v-if="item.last_error" class="mt-1 text-[11px]" :style="{ color: 'var(--color-danger)' }">{{ item.last_error }}</p>
+            </div>
+            <button
+              class="btn btn-ghost !px-3 !py-1 text-[11px]"
+              type="button"
+              :disabled="deviceBusy === item.id"
+              @click="removeDevice(item)"
+            >
+              {{ deviceBusy === item.id ? '移除中' : '移除设备' }}
+            </button>
+          </li>
+        </ul>
+      </div>
+
+      <!-- 待确认读数：逐日确认，不提供批量默认确认 -->
+      <div v-if="pendingReadings.length" class="mt-4">
+        <div class="flex items-center justify-between">
+          <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+            待确认的设备读数（近 {{ days }} 天，{{ pendingReadings.length }} 条）
+          </p>
+        </div>
+        <ul class="mt-2 flex flex-col gap-2">
+          <li v-for="item in pendingReadings" :key="item.id" class="tile flex flex-wrap items-center justify-between gap-2">
+            <div class="min-w-0">
+              <p class="text-[13px] font-medium">
+                {{ item.label }} {{ item.value }} <span class="text-[11px] font-normal">{{ item.unit }}</span>
+              </p>
+              <p class="mt-1 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+                {{ new Date(item.measured_at).toLocaleString('zh-CN') }}
+                <template v-if="item.provider"> · 来源 {{ providerLabel[item.provider] || item.provider }}</template>
+              </p>
+            </div>
+            <button
+              class="btn btn-primary !px-3 !py-1 text-[11px]"
+              type="button"
+              :disabled="deviceBusy === item.id"
+              @click="confirmReading(item)"
+            >
+              {{ deviceBusy === item.id ? '确认中' : '确认这条' }}
+            </button>
+          </li>
+        </ul>
+        <p class="mt-2 text-[11px] leading-relaxed" :style="{ color: 'var(--color-text-tertiary)' }">
+          确认是逐条操作的，没有一键全部确认。设备读错一次就会错进评估，所以不提供批量放行。
+        </p>
+      </div>
+      <p v-else-if="provider === 'huawei' && huawei?.bound" class="mt-3 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+        没有待确认的读数。同步后新写入的步数会出现在这里。
+      </p>
+    </section>
 
     <section class="glass card-pad">
       <div class="flex items-center justify-between">

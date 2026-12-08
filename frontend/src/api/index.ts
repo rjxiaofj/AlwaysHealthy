@@ -43,6 +43,8 @@ import type {
   TrackingSummary,
   Trend,
   UserInfo,
+  PendingReading,
+  WearableDevice,
   WearableStatus,
   WearableSyncResult,
 } from './types'
@@ -337,4 +339,27 @@ export const wearableApi = {
   authorize: () => api<{ url: string }>('/wearables/huawei/authorize'),
   sync: () => api<WearableSyncResult>('/wearables/huawei/sync', { body: {} }),
   unbind: () => api<null>('/wearables/huawei', { method: 'DELETE' }),
+  // 小米。通道骨架已在后端留好，客户端未接入时 configured=false，前端据此隐藏入口
+  xiaomiStatus: () => api<WearableStatus>('/wearables/xiaomi'),
+  xiaomiAuthorize: () => api<{ url: string }>('/wearables/xiaomi/authorize'),
+  // 设备台账：四类来源都从这里读，趋势页的设备清单用它
+  devices: () => api<WearableDevice[]>('/wearables/devices'),
+  removeDevice: (id: string) => api<null>(`/wearables/devices/${id}`, { method: 'DELETE' }),
+  // 浏览器 Web Bluetooth 读到读数后回传，后端一律落 pending
+  ingestBluetooth: (payload: {
+    external_id: string
+    device_name: string
+    device_model?: string | null
+    metric_code: string
+    value: number
+    unit: string
+    measured_at?: string
+  }) => api<{ id: string; status: string }>('/wearables/bluetooth/ingest', { body: payload }),
+  // 待确认读数与逐条确认：确认过才进评估快照
+  pending: (days = 30) => api<PendingReading[]>(`/wearables/pending?days=${days}`),
+  confirmReading: (id: string) =>
+    api<{ id: string; quality_status: string; verified_at: string | null }>(
+      `/wearables/pending/${id}/confirm`,
+      { body: {} },
+    ),
 }
