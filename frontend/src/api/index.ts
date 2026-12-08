@@ -238,8 +238,11 @@ export const assessmentApi = {
 export const planApi = {
   generate: (durationDays: number, goal?: string) =>
     api<Plan>('/plans/generate', { body: { duration_days: durationDays, goal } }),
-  list: () => api<PlanSummary[]>('/plans'),
+  list: (includeCancelled?: boolean) =>
+    api<PlanSummary[]>('/plans', { params: includeCancelled ? { include_cancelled: true } : undefined }),
   detail: (id: string) => api<Plan>(`/plans/${id}`),
+  rename: (id: string, title: string) =>
+    api<{ id: string; title: string }>(`/plans/${id}/title`, { method: 'PATCH', body: { title } }),
   approve: (id: string, versionId: string) =>
     api<Plan>(`/plans/${id}/approve`, { body: { version_id: versionId } }),
   adjust: (id: string, reason: string) => api<{ version_id: string }>(`/plans/${id}/adjust`, { body: { reason } }),

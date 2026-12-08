@@ -15,12 +15,16 @@ const mocks = vi.hoisted(() => ({
   list: vi.fn(),
   detail: vi.fn(),
   summary: vi.fn(),
+  rename: vi.fn(),
+  cancel: vi.fn(),
+  reminderList: vi.fn(),
 }))
 
 vi.mock('@/api', () => ({
   planApi: {
     list: mocks.list,
     detail: mocks.detail,
+    rename: mocks.rename,
     generate: vi.fn(),
     approve: vi.fn(),
     rejectVersion: vi.fn(),
@@ -28,10 +32,11 @@ vi.mock('@/api', () => ({
     adjustmentFeedback: vi.fn(),
     adjust: vi.fn(),
     shift: vi.fn(),
-    cancel: vi.fn(),
+    cancel: mocks.cancel,
     patchTask: vi.fn(),
     checkin: vi.fn(),
   },
+  reminderApi: { list: mocks.reminderList, read: vi.fn(), readAll: vi.fn() },
   trackingApi: { summary: mocks.summary, reassessment: vi.fn() },
   assessmentApi: { create: vi.fn() },
   reportApi: { createTracking: vi.fn() },
@@ -82,9 +87,16 @@ const trackingSummary = {
 }
 
 beforeEach(() => {
-  mocks.list.mockReset().mockResolvedValue([planSummary])
+  // list() 拉主列表，list(true) 连已取消与已归档一起拉给历史区用。
+  // 桩按入参分流，否则两次调用会拿到同一份，历史区就永远是空的
+  mocks.list.mockReset().mockImplementation((includeCancelled?: boolean) =>
+    Promise.resolve(includeCancelled ? [planSummary] : [planSummary]),
+  )
   mocks.detail.mockReset().mockResolvedValue(planDetail)
   mocks.summary.mockReset().mockResolvedValue(trackingSummary)
+  mocks.rename.mockReset()
+  mocks.cancel.mockReset().mockResolvedValue(null)
+  mocks.reminderList.mockReset().mockResolvedValue([])
 })
 
 describe('计划页首屏', () => {
@@ -134,6 +146,112 @@ describe('计划页首屏', () => {
     expect(wrapper.text()).toContain('还没有计划')
     expect(mocks.detail).not.toHaveBeenCalled()
     expect(useToastStore(pinia).items).toHaveLength(0)
+  })
+})
+
+/**
+ * 主列表只放还能执行的计划；已取消与已归档的必须收进折叠区。
+ * 用户口径是「留一个地方展示」，既不能彻底消失，也不能继续占着主列表。
+ */
+describe('历史计划折叠区', () => {
+  const cancelled = {
+    ...planSummary,
+    id: 'p9',
+    title: '已放弃的三周计划',
+    status: 'cancelled',
+    current_version_id: null,
+  }
+
+  it('已取消的计划不进主列表，只在历史折叠区出现', async () => {
+    mocks.list.mockImplementation((includeCancelled?: boolean) =>
+      Promise.resolve(includeCancelled ? [planSummary, cancelled] : [planSummary]),
+    )
+    const { wrapper } = mountPlans()
+    await flushPromises()
+
+    const tabs = wrapper.findAll('.plan-tab')
+    expect(tabs).toHaveLength(1)
+    expect(tabs[0].text()).toContain('两周作息调整')
+
+    const text = wrapper.text()
+    expect(text).toContain('历史计划')
+    expect(text).toContain('展开（1 份）')
+    // 折叠状态下不渲染明细
+    expect(text).not.toContain('已放弃的三周计划')
+  })
+
+  it('展开历史区后能看到已取消计划，点开照样能载入详情', async () => {
+    mocks.list.mockImplementation((includeCancelled?: boolean) =>
+      Promise.resolve(includeCancelled ? [planSummary, cancelled] : [planSummary]),
+    )
+    mocks.detail.mockImplementation((id: string) =>
+      Promise.resolve(id === 'p9' ? { ...planDetail, id: 'p9', title: '已放弃的三周计划', status: 'cancelled' } : planDetail),
+    )
+    const { wrapper } = mountPlans()
+    await flushPromises()
+
+    const expand = wrapper.findAll('button').find((item) => item.text().includes('展开'))!
+    await expand.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('已放弃的三周计划')
+
+    const row = wrapper.findAll('button').find((item) => item.text().includes('已放弃的三周计划'))!
+    await row.trigger('click')
+    await flushPromises()
+    expect(mocks.detail).toHaveBeenCalledWith('p9')
+  })
+})
+
+/**
+ * 改名只动 health_plans.title，不重建版本、不碰任务与打卡。
+ * 前端就地替换列表与详情里的标题，不整页重拉，避免选中状态与打卡地图被刷掉。
+ */
+describe('计划重命名', () => {
+  it('行内改名保存后替换列表标题，且不重新拉取详情', async () => {
+    mocks.rename.mockResolvedValue({ id: 'p1', title: '两周早睡计划' })
+    const { wrapper } = mountPlans()
+    await flushPromises()
+
+    const renameButton = wrapper.findAll('button').find((item) => item.text() === '改名')!
+    await renameButton.trigger('click')
+    await flushPromises()
+
+    const input = wrapper.get('.plan-tab input')
+    await input.setValue('两周早睡计划')
+    const save = wrapper.findAll('button').find((item) => item.text() === '保存')!
+    await save.trigger('click')
+    await flushPromises()
+
+    expect(mocks.rename).toHaveBeenCalledWith('p1', '两周早睡计划')
+    expect(wrapper.text()).toContain('两周早睡计划')
+    expect(mocks.detail).toHaveBeenCalledTimes(1)
+  })
+
+  it('名称为空时不发请求', async () => {
+    const { wrapper } = mountPlans()
+    await flushPromises()
+
+    await wrapper.findAll('button').find((item) => item.text() === '改名')!.trigger('click')
+    await flushPromises()
+    await wrapper.get('.plan-tab input').setValue('   ')
+    await wrapper.findAll('button').find((item) => item.text() === '保存')!.trigger('click')
+    await flushPromises()
+
+    expect(mocks.rename).not.toHaveBeenCalled()
+  })
+
+  it('改名接口失败时把后端文案说出来', async () => {
+    mocks.rename.mockRejectedValue(new Error('计划名称不能超过 128 个字'))
+    const { wrapper, pinia } = mountPlans()
+    await flushPromises()
+
+    await wrapper.findAll('button').find((item) => item.text() === '改名')!.trigger('click')
+    await flushPromises()
+    await wrapper.get('.plan-tab input').setValue('一个特别长的名字')
+    await wrapper.findAll('button').find((item) => item.text() === '保存')!.trigger('click')
+    await flushPromises()
+
+    expect(useToastStore(pinia).items.map((item) => item.text)).toContain('计划名称不能超过 128 个字')
   })
 })
 
@@ -331,5 +449,39 @@ describe('健康管理可视化结构', () => {
 
     expect(wrapper.text()).toContain('任务构成')
     expect(wrapper.text()).toContain('监测')
+  })
+})
+
+/**
+ * 计划取消后，挂在它上面的提醒会被服务端一并收掉。
+ * 前端要跟着重拉一次本地 store，否则顶部铃铛的数字要等下次进页面才降。
+ */
+describe('取消计划后刷新提醒', () => {
+  it('取消成功后重拉提醒，铃铛立刻归零', async () => {
+    mocks.list.mockImplementation((includeCancelled?: boolean) =>
+      Promise.resolve(includeCancelled ? [planSummary, { ...planSummary, status: 'cancelled' }] : [planSummary]),
+    )
+    // 取消后重拉返回空，铃铛归零
+    mocks.reminderList.mockResolvedValue([])
+
+    const { wrapper } = mountPlans()
+    await flushPromises()
+
+    // 计划页自己不在挂载时拉提醒（那是 AppLayout 的事），所以这里从 0 次起步
+    expect(mocks.reminderList).not.toHaveBeenCalled()
+
+    const moreButton = wrapper.findAll('button').find((item) => item.text().includes('更多'))!
+    await moreButton.trigger('click')
+    const cancelButton = wrapper.findAll('button').find((item) => item.text() === '取消计划')!
+    await cancelButton.trigger('click')
+    await flushPromises()
+    // 弹层里的「确认取消计划」才是真正提交的那个
+    const confirm = wrapper.findAll('button').find((item) => item.text() === '确认取消计划')!
+    await confirm.trigger('click')
+    await flushPromises()
+
+    expect(mocks.cancel).toHaveBeenCalledWith('p1')
+    // 修复前 cancelPlan 不碰 reminderStore，这里会是 0 次，顶部铃铛要等下次进页面才降
+    expect(mocks.reminderList).toHaveBeenCalledTimes(1)
   })
 })

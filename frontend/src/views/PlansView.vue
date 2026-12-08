@@ -6,6 +6,7 @@ import { assessmentApi, planApi, reportApi, trackingApi } from '@/api'
 import type { Plan, PlanSummary, Task, TrackingSummary } from '@/api/types'
 import AppIcon from '@/components/AppIcon.vue'
 import EmptyState from '@/components/EmptyState.vue'
+import { useReminderStore } from '@/stores/reminders'
 import { useToastStore } from '@/stores/toast'
 import { useToday } from '@/utils/today'
 import {
@@ -27,9 +28,17 @@ import {
  * 生成、调整、改期、取消这些低频操作收进「更多」弹层，不在首屏堆五组表单。
  */
 const toast = useToastStore()
+const reminders = useReminderStore()
 const router = useRouter()
 const route = useRoute()
 const plans = ref<PlanSummary[]>([])
+// 主列表只装还能执行的计划；已取消与已归档的落到 historyPlans，
+// 由「历史计划」折叠区单独展示，不占主列表的位置
+const historyPlans = ref<PlanSummary[]>([])
+const historyOpen = ref(false)
+const renamingId = ref('')
+const renameDraft = ref('')
+const renameBusy = ref(false)
 const selected = ref<Plan | null>(null)
 const summary = ref<TrackingSummary | null>(null)
 const loading = ref(true)
@@ -319,10 +328,19 @@ function syncPickedDate() {
 async function load(preferId?: string) {
   loading.value = true
   try {
-    plans.value = await planApi.list()
+    // 两路一起拉：主列表只要还能执行的，历史区单取已取消与已归档的。
+    // 分两次请求而不是本地过滤，是因为后端默认就把隐藏状态滤掉了，
+    // 拿回来再筛等于让列表接口白算一遍。
+    const [main, history] = await Promise.all([planApi.list(), planApi.list(true)])
+    plans.value = main
+    historyPlans.value = history.filter((item) => !main.some((kept) => kept.id === item.id))
     // 从提醒中心带 plan 查询参数进来时选中那条计划；不属于当前账号或已删除就退回默认选中
     const wanted = preferId || (typeof route.query.plan === 'string' ? route.query.plan : '')
-    const target = plans.value.some((item) => item.id === wanted) ? wanted : selected.value?.id || plans.value[0]?.id
+    const all = [...plans.value, ...historyPlans.value]
+    // 只有历史计划时也要选中一份，否则主列表空着、历史区点开了却一片空白
+    const target = all.some((item) => item.id === wanted)
+      ? wanted
+      : selected.value?.id || plans.value[0]?.id || historyPlans.value[0]?.id
     selected.value = target ? await planApi.detail(target) : null
     shiftStart.value = selected.value?.start_date || ''
     shiftReason.value = ''
@@ -333,6 +351,44 @@ async function load(preferId?: string) {
     toast.error(error instanceof Error ? error.message : '读取计划失败')
   } finally {
     loading.value = false
+  }
+}
+
+function startRename(item: PlanSummary) {
+  renamingId.value = item.id
+  renameDraft.value = item.title
+}
+
+function cancelRename() {
+  renamingId.value = ''
+  renameDraft.value = ''
+}
+
+// 名字改了只影响列表与详情标题，不重建版本；所以就地替换两份列表里的 title，
+// 不整页重拉，避免打卡地图和选中状态被刷掉
+async function submitRename(item: PlanSummary) {
+  const title = renameDraft.value.trim()
+  if (!title) {
+    toast.error('计划名称不能为空')
+    return
+  }
+  if (title === item.title) {
+    cancelRename()
+    return
+  }
+  renameBusy.value = true
+  try {
+    const updated = await planApi.rename(item.id, title)
+    const patch = (row: PlanSummary) => (row.id === updated.id ? { ...row, title: updated.title } : row)
+    plans.value = plans.value.map(patch)
+    historyPlans.value = historyPlans.value.map(patch)
+    if (selected.value?.id === updated.id) selected.value = { ...selected.value, title: updated.title }
+    cancelRename()
+    toast.success('计划名称已更新')
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : '改名失败')
+  } finally {
+    renameBusy.value = false
   }
 }
 
@@ -387,6 +443,8 @@ async function approve() {
     selected.value = await planApi.approve(selected.value.id, version.id)
     toast.success('新版本已生效')
     await load(selected.value.id)
+    // 确认新计划会把其他 active 计划置为 superseded，那些计划的提醒也会被服务端收掉
+    await reminders.load().catch(() => undefined)
   } catch (error) {
     toast.error(error instanceof Error ? error.message : '确认失败')
   } finally {
@@ -397,11 +455,15 @@ async function approve() {
 async function rejectPending() {
   const version = pendingVersion.value
   if (!selected.value || !version) return
+  const wasAdjustment = pendingIsAdjustment.value
   busy.value = true
   try {
     const plan = await planApi.rejectVersion(selected.value.id, version.id)
-    toast.success(pendingIsAdjustment.value ? '这次调整已作废，计划保持原样' : '计划已取消')
+    toast.success(wasAdjustment ? '这次调整已作废，计划保持原样' : '计划已取消')
     await load(plan.id)
+    // 首次计划的草稿被否，计划本身也取消，提醒会跟着收掉；调整草稿被否则计划还在，
+    // 不重拉也不影响。统一刷一次最省心，多一次请求换不会出现「铃铛不降」的疑惑
+    await reminders.load().catch(() => undefined)
   } catch (error) {
     toast.error(error instanceof Error ? error.message : '作废失败')
   } finally {
@@ -524,6 +586,9 @@ async function cancelPlan() {
     closeDialog()
     toast.success('计划已取消')
     await load(selected.value.id)
+    // 计划取消后，挂在它上面的提醒服务端会一并收掉。本地 store 不重拉的话，
+    // 顶部铃铛的数字要等下一次进页面才变，用户会以为取消没生效
+    await reminders.load().catch(() => undefined)
   } catch (error) {
     toast.error(error instanceof Error ? error.message : '取消失败')
   } finally {
@@ -660,22 +725,111 @@ onUnmounted(() => {
 
     <section v-if="plans.length" class="glass card-pad-sm">
       <div class="plan-tabs scroll-thin flex gap-2 overflow-x-auto">
-        <button
+        <div
           v-for="item in plans"
           :key="item.id"
-          class="plan-tab shrink-0 rounded-[16px] border px-3 py-2 text-left"
+          class="plan-tab shrink-0 rounded-[16px] border px-3 py-2"
           :class="{ 'is-active': item.id === selected?.id }"
-          type="button"
-          @click="load(item.id)"
         >
-          <span class="flex items-center gap-2">
-            <span class="max-w-[168px] truncate text-[12px] font-medium">{{ item.title }}</span>
-            <span class="chip shrink-0" :class="planStatusTone(item.status)">{{ planStatusText(item.status) }}</span>
-          </span>
-          <span class="mt-0.5 block text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-            {{ item.start_date }} 至 {{ item.end_date }}
-          </span>
+          <template v-if="renamingId === item.id">
+            <input
+              v-model="renameDraft"
+              class="field text-[12px]"
+              maxlength="128"
+              :disabled="renameBusy"
+              @keydown.enter.prevent="submitRename(item)"
+              @keydown.esc.prevent="cancelRename"
+            />
+            <div class="mt-1 flex items-center gap-1">
+              <button class="btn btn-primary !px-2 !py-0.5 text-[11px]" type="button" :disabled="renameBusy" @click="submitRename(item)">
+                保存
+              </button>
+              <button class="btn btn-ghost !px-2 !py-0.5 text-[11px]" type="button" :disabled="renameBusy" @click="cancelRename">
+                取消
+              </button>
+            </div>
+          </template>
+          <template v-else>
+            <div class="flex items-center gap-2">
+              <button class="min-w-0 text-left" type="button" @click="load(item.id)">
+                <span class="flex items-center gap-2">
+                  <span class="max-w-[168px] truncate text-[12px] font-medium">{{ item.title }}</span>
+                  <span class="chip shrink-0" :class="planStatusTone(item.status)">{{ planStatusText(item.status) }}</span>
+                </span>
+                <span class="mt-0.5 block text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+                  {{ item.start_date }} 至 {{ item.end_date }}
+                </span>
+              </button>
+              <button
+                class="btn btn-ghost !px-1.5 !py-0.5 text-[11px]"
+                type="button"
+                :aria-label="`重命名 ${item.title}`"
+                @click="startRename(item)"
+              >
+                改名
+              </button>
+            </div>
+          </template>
+        </div>
+      </div>
+    </section>
+
+    <!-- 历史计划：已取消与已归档的收在这里，折叠起来不占主列表 -->
+    <section v-if="historyPlans.length" class="glass card-pad-sm">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h2 class="card-title">历史计划</h2>
+        <button class="btn btn-ghost !px-2 !py-1 text-[11px]" type="button" :aria-expanded="historyOpen" @click="historyOpen = !historyOpen">
+          {{ historyOpen ? '收起' : '展开' }}（{{ historyPlans.length }} 份）
         </button>
+      </div>
+      <p class="mt-1 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+        已取消与已归档的计划留在这里，可以点开看，也可以改名，但不再进主列表。
+      </p>
+      <div v-if="historyOpen" class="scroll-thin mt-3 flex max-h-56 flex-col gap-1.5 overflow-y-auto">
+        <div
+          v-for="item in historyPlans"
+          :key="item.id"
+          class="rounded-[12px] px-2 py-1.5"
+          :style="{ background: 'var(--color-bg-secondary)' }"
+        >
+          <template v-if="renamingId === item.id">
+            <input
+              v-model="renameDraft"
+              class="field text-[12px]"
+              maxlength="128"
+              :disabled="renameBusy"
+              @keydown.enter.prevent="submitRename(item)"
+              @keydown.esc.prevent="cancelRename"
+            />
+            <div class="mt-1 flex items-center gap-1">
+              <button class="btn btn-primary !px-2 !py-0.5 text-[11px]" type="button" :disabled="renameBusy" @click="submitRename(item)">
+                保存
+              </button>
+              <button class="btn btn-ghost !px-2 !py-0.5 text-[11px]" type="button" :disabled="renameBusy" @click="cancelRename">
+                取消
+              </button>
+            </div>
+          </template>
+          <div v-else class="flex items-center justify-between gap-2">
+            <button class="min-w-0 flex-1 text-left" type="button" @click="load(item.id)">
+              <span class="flex items-center gap-2">
+                <span class="truncate text-[12px]">{{ item.title }}</span>
+                <span class="chip shrink-0" :class="planStatusTone(item.status)">{{ planStatusText(item.status) }}</span>
+              </span>
+              <span class="mt-0.5 block text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+                {{ item.start_date }} 至 {{ item.end_date }}
+              </span>
+            </button>
+            <button
+              class="btn btn-ghost !px-2 !py-0.5 text-[11px]"
+              type="button"
+              :aria-label="`重命名 ${item.title}`"
+              @click="startRename(item)"
+            >
+              改名
+            </button>
+          </div>
+        </div>
       </div>
     </section>
 
