@@ -3,9 +3,17 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 
 import { chatApi } from '@/api'
 import { streamMessage, streamMessageWithImages, streamResume } from '@/api/stream'
-import type { ChatMessage, ConfirmationPayload, Conversation, PendingRun } from '@/api/types'
+import type {
+  ChatMessage,
+  ConfirmationPayload,
+  Conversation,
+  HistoryCandidate,
+  HistoryChoice,
+  PendingRun,
+} from '@/api/types'
 import AppIcon from '@/components/AppIcon.vue'
 import AppLogo from '@/components/AppLogo.vue'
+import ConversationItem from '@/components/ConversationItem.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import UserAvatar from '@/components/UserAvatar.vue'
 import { useToastStore } from '@/stores/toast'
@@ -21,6 +29,9 @@ const sending = ref(false)
 const progress = ref('')
 const streamingText = ref('')
 const confirmation = ref<ConfirmationPayload | null>(null)
+// 既往史确认卡的逐条选择。key 是候选 id，value 是三选之一；
+// 卡片出现时按「有建议就先按建议、没建议就按原话」预填，用户不改也能直接提交
+const historyChoices = ref<Record<string, HistoryChoice>>({})
 const feedback = ref('')
 const feedbackOpen = ref(false)
 const scroller = ref<HTMLDivElement | null>(null)
@@ -66,23 +77,54 @@ async function openConversation(id: string) {
   // 落在 waiting_user 运行的 meta 里，这里读回来重新画卡片，用户不用把整段描述再发一遍
   try {
     const detail = await chatApi.detail(id)
-    confirmation.value = confirmationFromPending(detail.pending)
+    const restored = confirmationFromPending(detail.pending)
+    // 刷新后恢复的历史确认卡同样要预填选择，否则一提交就是空的
+    if (restored) setConfirmation(restored)
   } catch {
     // 恢复失败不挡着看历史消息，用户仍可继续发新消息
   }
   await scrollToBottom()
 }
 
+function historyItems(): HistoryCandidate[] {
+  return confirmation.value ? historyItemsOf(confirmation.value) : []
+}
+
+function setConfirmation(payload: ConfirmationPayload) {
+  confirmation.value = payload
+  if (payload.approval_type !== 'history') {
+    historyChoices.value = {}
+    return
+  }
+  // 预填：有规范名建议就先按建议，没有就按原话。用户不动也能直接提交，
+  // 但每一条都摆在眼前，改不改由他自己点 —— 这正是不许 AI 擅自改写的落点
+  const initial: Record<string, HistoryChoice> = {}
+  for (const item of historyItemsOf(payload)) {
+    initial[item.id] = item.suggested_code ? 'normalized' : 'verbatim'
+  }
+  historyChoices.value = initial
+}
+
+function historyItemsOf(payload: ConfirmationPayload): HistoryCandidate[] {
+  const raw = (payload.summary || {}).items
+  if (!Array.isArray(raw)) return []
+  return raw
+    .filter((item) => item && typeof item === 'object')
+    .map((item) => item as HistoryCandidate)
+    .filter((item) => typeof item.id === 'string' && item.id.length > 0)
+}
+
 function confirmationFromPending(pending: PendingRun | null): ConfirmationPayload | null {
   const meta = pending?.meta || {}
   const approvalType = meta.approval_type
-  if (pending?.status !== 'waiting_user' || (approvalType !== 'profile' && approvalType !== 'plan')) {
+  const known = approvalType === 'profile' || approvalType === 'plan' || approvalType === 'history'
+  if (pending?.status !== 'waiting_user' || !known) {
     return null
   }
   const summary = meta.summary
   return {
     run_id: pending.run_id,
-    approval_type: approvalType,
+    approval_type: approvalType as ConfirmationPayload['approval_type'],
     message: typeof meta.message === 'string' ? meta.message : '',
     summary: summary && typeof summary === 'object' ? (summary as Record<string, unknown>) : {},
     assessment_id: typeof meta.assessment_id === 'string' ? meta.assessment_id : null,
@@ -153,7 +195,7 @@ function handleEvent(event: string, data: Record<string, unknown>) {
     streamingText.value += String(data.content || '')
     scrollToBottom()
   } else if (event === 'confirmation_required') {
-    confirmation.value = data as unknown as ConfirmationPayload
+    setConfirmation(data as unknown as ConfirmationPayload)
     feedbackOpen.value = false
     feedback.value = ''
     scrollToBottom()
@@ -172,7 +214,9 @@ async function refreshMessages() {
   if (!confirmation.value) {
     try {
       const detail = await chatApi.detail(activeId.value)
-      confirmation.value = confirmationFromPending(detail.pending)
+      const restored = confirmationFromPending(detail.pending)
+    // 刷新后恢复的历史确认卡同样要预填选择，否则一提交就是空的
+    if (restored) setConfirmation(restored)
     } catch {
       // 读不到 pending 就保持无卡片，不影响消息本身
     }
@@ -282,6 +326,15 @@ async function resume(decision: 'approve' | 'modify' | 'reject') {
 
   sending.value = true
   progress.value = '正在恢复工作流'
+  // 历史确认卡只走 approve 一条路：逐条三选由 choices 表达，
+  // 「不记」就是那条的 drop，不需要再用整卡的 modify/reject
+  const choices =
+    target.approval_type === 'history'
+      ? historyItems().map((item) => ({
+          id: item.id,
+          choice: historyChoices.value[item.id] || 'verbatim',
+        }))
+      : undefined
   try {
     await streamResume(
       target.run_id,
@@ -291,6 +344,7 @@ async function resume(decision: 'approve' | 'modify' | 'reject') {
         business_id: target.plan_id,
         version_id: target.plan_version_id,
         feedback: decision === 'modify' ? feedback.value : null,
+        history_choices: choices,
       },
       handleEvent,
       startStream(),
@@ -388,33 +442,15 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <button class="btn btn-primary mb-3 w-full" @click="newConversation">新建对话</button>
-        <div class="conversation-list scroll-thin flex-1 overflow-y-auto">
-          <div
+        <div class="conversation-list scroll-thin flex flex-1 flex-col gap-1 overflow-y-auto">
+          <ConversationItem
             v-for="item in conversations"
             :key="item.id"
-            class="conversation-item group mb-1 flex w-full items-center gap-1 rounded-[14px] px-3 py-2 text-[12px]"
-            :class="{ 'is-selected': item.id === activeId }"
-            role="button"
-            tabindex="0"
-            @click="openConversation(item.id)"
-            @keydown.enter="openConversation(item.id)"
-          >
-            <div class="min-w-0 flex-1 text-left">
-              <p class="truncate font-medium">{{ item.title }}</p>
-              <p class="truncate text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-                {{ item.last_message || '暂无消息' }}
-              </p>
-            </div>
-            <button
-              class="conversation-del btn btn-ghost shrink-0 !px-1.5"
-              type="button"
-              title="删除对话"
-              :aria-label="`删除对话 ${item.title}`"
-              @click.stop="deleteConversation(item.id)"
-            >
-              <AppIcon name="trash" :size="14" />
-            </button>
-          </div>
+            :conversation="item"
+            :active="item.id === activeId"
+            @select="openConversation"
+            @remove="deleteConversation"
+          />
         </div>
       </div>
     </aside>
@@ -507,7 +543,54 @@ onBeforeUnmount(() => {
 
         <div v-if="confirmation" class="glass-strong card-pad-sm">
           <p class="text-[13px] font-medium">{{ confirmation.message }}</p>
-          <ul class="mt-2 flex flex-col gap-1 text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
+
+          <!-- 既往史确认卡：一条一行，每条三选。改不改、记不记都由用户点 -->
+          <ul v-if="confirmation.approval_type === 'history'" class="mt-3 flex flex-col gap-2">
+            <li
+              v-for="item in historyItems()"
+              :key="item.id"
+              class="rounded-[12px] p-2.5"
+              :style="{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }"
+            >
+              <div class="flex flex-wrap items-center gap-1.5 text-[12px]">
+                <span class="chip chip-muted">{{ item.history_type === 'family' ? '家族' : '本人' }}</span>
+                <span class="font-medium">{{ item.condition_label || item.suggested_label || item.condition_code }}</span>
+                <span v-if="item.action === 'remove'" :style="{ color: 'var(--color-danger)' }">已没有了，要移除</span>
+              </div>
+              <p v-if="item.suggested_label && item.condition_label" class="mt-1 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+                规范名：{{ item.suggested_label }}
+              </p>
+              <div class="mt-2 flex flex-wrap gap-1.5">
+                <button
+                  v-if="item.suggested_code"
+                  class="btn btn-ghost !px-2 !py-1 text-[11px]"
+                  :class="historyChoices[item.id] === 'normalized' ? 'btn-primary' : ''"
+                  :disabled="sending"
+                  @click="historyChoices[item.id] = 'normalized'"
+                >
+                  按规范名记
+                </button>
+                <button
+                  class="btn btn-ghost !px-2 !py-1 text-[11px]"
+                  :class="historyChoices[item.id] === 'verbatim' ? 'btn-primary' : ''"
+                  :disabled="sending"
+                  @click="historyChoices[item.id] = 'verbatim'"
+                >
+                  按原话记
+                </button>
+                <button
+                  class="btn btn-ghost !px-2 !py-1 text-[11px]"
+                  :class="historyChoices[item.id] === 'drop' ? 'btn-primary' : ''"
+                  :disabled="sending"
+                  @click="historyChoices[item.id] = 'drop'"
+                >
+                  不记
+                </button>
+              </div>
+            </li>
+          </ul>
+
+          <ul v-else class="mt-2 flex flex-col gap-1 text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
             <li v-for="line in summaryLines()" :key="line">{{ line }}</li>
           </ul>
 
@@ -518,7 +601,14 @@ onBeforeUnmount(() => {
             placeholder="说明需要调整的地方"
           />
 
-          <div class="mt-3 flex flex-wrap gap-2">
+          <div v-if="confirmation.approval_type === 'history'" class="mt-3 flex flex-wrap gap-2">
+            <button class="btn btn-primary" :disabled="sending" @click="resume('approve')">
+              按上面的选择记录
+            </button>
+            <button class="btn btn-ghost" :disabled="sending" @click="resume('reject')">都不记</button>
+          </div>
+
+          <div v-else class="mt-3 flex flex-wrap gap-2">
             <button class="btn btn-primary" :disabled="sending" @click="resume('approve')">
               {{ confirmation.approval_type === 'profile' ? '信息正确，继续' : '确认启用计划' }}
             </button>
@@ -600,33 +690,15 @@ onBeforeUnmount(() => {
             </div>
           </div>
           <button class="btn btn-primary mb-3 w-full" @click="newConversation">新建对话</button>
-          <div class="scroll-thin flex-1 overflow-y-auto">
-            <div
+          <div class="scroll-thin flex flex-1 flex-col gap-1 overflow-y-auto">
+            <ConversationItem
               v-for="item in conversations"
               :key="item.id"
-              class="conversation-item mb-1 flex w-full items-center gap-1 rounded-[14px] px-3 py-2 text-[12px]"
-              :class="{ 'is-selected': item.id === activeId }"
-              role="button"
-              tabindex="0"
-              @click="openConversation(item.id)"
-              @keydown.enter="openConversation(item.id)"
-            >
-              <div class="min-w-0 flex-1 text-left">
-                <p class="truncate font-medium">{{ item.title }}</p>
-                <p class="truncate text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-                  {{ item.last_message || '暂无消息' }}
-                </p>
-              </div>
-              <button
-                class="conversation-del btn btn-ghost shrink-0 !px-1.5"
-                type="button"
-                title="删除对话"
-                :aria-label="`删除对话 ${item.title}`"
-                @click.stop="deleteConversation(item.id)"
-              >
-                <AppIcon name="trash" :size="14" />
-              </button>
-            </div>
+              :conversation="item"
+              :active="item.id === activeId"
+              @select="openConversation"
+              @remove="deleteConversation"
+            />
           </div>
         </div>
       </div>
@@ -656,41 +728,12 @@ onBeforeUnmount(() => {
   opacity: 0;
 }
 
-/* 会话项占满可用宽度并留出一条滚动条的位置，避免贴边溢出到卡片圆角外 */
+/* 会话项占满可用宽度并留出一条滚动条的位置，避免贴边溢出到卡片圆角外。
+   条目自身的样式（选中态、删除按钮的显隐）在 ConversationItem 里，
+   scoped 样式穿透不进子组件，重复写在这里只会变成死规则。 */
 .conversation-list {
   margin-right: -6px;
   padding-right: 6px;
-}
-
-.conversation-list .conversation-item {
-  display: block;
-  box-sizing: border-box;
-  border: 1px solid transparent;
-  color: var(--color-text-primary);
-  cursor: pointer;
-  transition:
-    background 140ms ease,
-    border-color 140ms ease;
-}
-
-.conversation-list .conversation-item:hover {
-  background: var(--color-surface-active);
-}
-
-.conversation-list .conversation-item.is-selected {
-  background: var(--color-surface-active);
-  border-color: var(--color-border);
-}
-
-/* 删除按钮平时藏起来，悬停或键盘聚焦时才露出，避免列表看着全是垃圾桶 */
-.conversation-del {
-  opacity: 0;
-  transition: opacity 120ms ease;
-}
-
-.conversation-item:hover .conversation-del,
-.conversation-item:focus-within .conversation-del {
-  opacity: 1;
 }
 
 .typing-dots {
