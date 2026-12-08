@@ -35,6 +35,44 @@
 
 小米同构：OAuth2 授权码、state 一次性、令牌加密、配置项缺失时 `configured=false`。
 
+## 端点
+
+四组来源各自独立，前端不假设「一个接口能覆盖全部厂商」。
+
+华为（云侧 OAuth2）：
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/wearables/huawei` | 授权状态。返回 `configured`/`bound`/`scope`/`last_sync_at`，不返回令牌 |
+| GET | `/wearables/huawei/authorize` | 生成一次性 state 并回跳华为授权页 |
+| GET | `/wearables/huawei/callback` | 接收授权码换 token，加密落 `wearable_bindings`，回跳用户端 |
+| POST | `/wearables/huawei/sync` | 拉步数，按业务日归并写入 `health_metric_records`，`quality_status=pending` |
+| DELETE | `/wearables/huawei` | 解绑并删令牌，不动已同步的指标记录 |
+
+小米（骨架，配置齐了才可用）：
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/wearables/xiaomi` | 与华为同构，未配置时 `configured=false`，前端不出现按钮 |
+| GET | `/wearables/xiaomi/authorize` | 同构的授权入口；`XIAOMI_*` 缺失时直接返回未配置错误 |
+
+蓝牙与文件导入：
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/wearables/bluetooth/ingest` | 浏览器读到的一条标准 GATT 读数，按 `measured_at` 去重后落库 |
+
+设备台账（四类共用）：
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/wearables/devices` | 当前用户的设备清单，可按 `provider` 过滤；含 `capibility` 能力标签 |
+| DELETE | `/wearables/devices/{device_id}` | 移除设备台账行，不删已同步读数 |
+| GET | `/wearables/pending` | 近 30 天待确认读数，逐条列给趋势页 |
+| POST | `/wearables/pending/{metric_id}/confirm` | 单条确认，转 `user_confirmed` 并记 `verified_by_user_id`/`verified_at`；凭据一次性消费 |
+
+`GET /wearables/devices` 与 `GET /wearables/pending` 是趋势页数据来源；个人中心不再请求任何 `/wearables/*`。
+
 ## 蓝牙
 
 - 只走 Web Bluetooth，只在桌面 Chrome/Edge 与 Android Chrome 上提供。iOS Safari、微信内置浏览器、Firefox 没有这个 API，前端先 `navigator.bluetooth` 能力检测，不支持就隐藏入口，不放假按钮。
@@ -63,8 +101,14 @@
 ## 回归
 
 - `backend/tests/api/test_huawei_wearable.py`：未配置、未绑定、伪造 state、换 token 加密落库、状态不泄露令牌、步数按日聚合与幂等、403 收敛、解绑。
-- 新增 `backend/tests/api/test_wearable_devices.py`：四类来源台账增删查、同 provider 同名设备去重、解绑不改 `health_metric_records`。
-- 新增 `backend/tests/api/test_wearable_confirm.py`：`pending` 不进快照、确认后进快照、确认凭据重放被拒、跨用户确认被拒。
+- `backend/tests/api/test_wearable_devices.py`（10 项）：蓝牙回传建台账且不建 binding、同设备重复回传复用一行并合并能力标签、同分钟覆盖不新增、未知指标与超界值 422、设备清单只给本人、删设备不动已同步读数、跨用户删 404。
+- `backend/tests/api/test_wearable_confirm.py`（9 项）：`pending` 不进快照、确认后进快照、确认落 `verified_by_user_id` 与 `verified_at`、确认后从待确认清单消失、连点不改写确认时刻、跨用户确认 404、手动录入的指标拒绝确认、路由表里不存在批量确认端点。
 - `backend/tests/unit/test_runtime_config.py`：缺向量依赖时拒绝 bge、启动回落 keyword。
-- 前端 `TrendsView.spec.ts`：设备卡片三种状态（未配置/待授权/已连接）、待确认数量、确认后图例变化。
-- 前端 `ProfileView.spec.ts`：华为卡迁走后只留一行入口，不重复出现绑定流程。
+- 前端 `TrendsView.spec.ts`（10 项）：四类来源并列、华为未配置/已配置/已绑定、小米未配置时显示缺哪个变量、待确认读数逐条确认、设备清单按来源过滤、蓝牙不支持时不假装成功。
+- 前端 `ProfileView.spec.ts`：华为卡迁走后个人中心不再请求 `/wearables/huawei`，设备接入只在趋势页出现。
+
+## 落库注意
+
+`confirm_metric` 只在 `quality_status == pending` 时改状态，重复确认不改写 `verified_at`。接口层统一按 UTC 序列化 `verified_at`：首次确认是带时区的值，重复确认从 sqlite 取回的是 naive 时间，不归一化的话同一端点两次返回格式不一致。
+
+测试里读确认后的状态要 `session.expire_all()`：`expire_on_commit=False` 加上身份映射，同一个 session 手里的对象会一直返回确认前的旧属性，看起来像「确认没生效」。

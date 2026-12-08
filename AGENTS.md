@@ -68,7 +68,9 @@
 - `plan_adjustment_records.approval_status` 必须随审批收敛：确认置 `approved`，放弃置 `rejected`，两种情况都要填 `confirmed_at`，不允许停在 `pending`。调整产生的草稿不占 `current_version_id`。
 - 打卡、提醒、报告创建必须幂等。打卡唯一键 `(task_id, checkin_date)`，重复提交返回已有记录而不是新增。
 - 任务级提醒开关 `plan_tasks.reminder_enabled` 只在 `reminder_service.sync` 里判断，管的是当天任务待完成提醒。计划级提醒不受它影响。新建设置默认开启，复制版本时沿用原任务的值。
-- 设备读数只有 `quality_status` 为 `verified` 或 `user_confirmed` 才允许进入评估快照，其余只进指标表，过滤点在 `app/repositories/health.py::latest_metrics`。`pending` 转 `user_confirmed` 必须由用户在趋势页逐日确认，落 `verified_by_user_id` 与 `verified_at`，确认动作绑 `user_id + 指标记录ID + 业务日期 + 操作类型`，一次性消费，不提供批量默认确认。质量状态只写 `health_metric_records.quality_status` 列，不要再写进 `measurement_context`，两份真相迟早对不上。
+- 设备读数只有 `quality_status` 为 `verified` 或 `user_confirmed` 才允许进入评估快照，其余只进指标表，过滤点在 `app/repositories/health.py::latest_metrics`。`pending` 转 `user_confirmed` 必须由用户在趋势页逐日确认，落 `verified_by_user_id` 与 `verified_at`，确认动作绑 `user_id + 指标记录ID + 业务日期 + 操作类型`，一次性消费，不提供批量默认确认。质量状态只写 `health_metric_records.quality_status` 列，不要再写进 `measurement_context`，两份真相迟早对不上。重复确认不改写 `verified_at`；接口返回前用 `as_utc` 归一化，否则首次（带时区）与重复确认（sqlite 取回的 naive 值）格式不一致。
+- 既往史两套编码并存：预置标准编码走 `condition_code`，用户原话走 `custom:<原话>` 并同时落 `condition_label`。`chd`/`stroke`/`cvd` 被规则引擎的 `cvd_history` 直接消费，只许加不许改。AI 规范名必须经用户逐条确认：`normalized` 按建议名记、`verbatim` 按原话记、`drop` 不记；缺项兜底 `verbatim`，不许默认改成规范名。
+- 计划列表默认只返回 `draft`/`pending_review`/`active`；`include_cancelled=true` 才带出 `cancelled` 与 `superseded`，供「历史计划」折叠区使用。已取消与已归档的计划要能查到、能点开、能改名，只是不占主列表。改名只动 `health_plans.title`，不建新版本、不碰任务与打卡记录。
 - `file_assets.admission_status` 记入库前准入校验结果，只做扩展名、大小与文件头校验，不做病毒扫描，不要写让人误以为杀过毒的值。
 - 体检资料的识别结果只进 `file_assets.parsed_payload`（含指标字段与档案字段两段），用户逐项确认后才写 `health_metric_records` 或更新 `health_profiles`。文本类附件（PDF/Word/Excel）直读文字层；图片与扫描件经多模态云模型转文字，再用 LLM 做结构化抽取。模型只抽取文中明确出现的字段，不得推测补造；抽取结果按 `METRIC_DEFS` / `PROFILE_FIELD_DEFS` 做范围与格式校验，不合格的直接丢弃；模型不可用时回落到正则或标记 `unsupported`，不假装识别。档案字段写 `health_profiles` 走 `profile_service.patch_profile` 统一递增版本。
 - `security_audit_logs` 与 `consent_records` 只追加不覆盖。审计不得记录密码、令牌原文、完整档案。`result` 列只有 16 个字符，只能写短状态词，自由文本写日志。

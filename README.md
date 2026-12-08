@@ -16,7 +16,18 @@
 
 设备来源按 `docs/rules/wearable.md` 分四类：华为 Health Kit 云侧、小米运动健康云、标准蓝牙设备（Web Bluetooth）、文件导入。四类各走各的通道，`provider` 分别取 `huawei` / `xiaomi` / `bluetooth` / `file`，不得互相冒充；设备台账进 `wearable_devices`，OAuth 令牌只留 `wearable_bindings`。
 
-当前已落地的是华为渠道。走 Health Kit 云侧 OAuth2 授权码模式，只读取用户授权的**基础步数**（scope `https://www.huawei.com/healthkit/step.read`）。心率、睡眠属于高阶数据，个人开发者账号申请不到，当前不请求、不展示、不伪造；读取通道仍保留在 `WearableDataAdapter` 形状里。小米、蓝牙与文件导入尚未实现，只留适配位置与规则，代码里没有入口。
+设备接入全部收在指标趋势页，个人中心不再出现绑定入口。趋势页顶部可按来源切换：
+
+| 来源 | 当前行为 |
+|---|---|
+| 华为 | 授权、同步步数、解绑三件事可走通，只读基础步数 |
+| 小米 | 未填 `XIAOMI_*` 时显示「未配置」并说明缺哪个变量，不出现授权按钮 |
+| 蓝牙 | 只在支持 Web Bluetooth 的浏览器出现配对入口，不支持就直说，不放假按钮 |
+| 文件导入 | 走 `POST /wearables/bluetooth/ingest` 同一落库通道，按 `measured_at` 去重 |
+
+端点清单见 `docs/rules/wearable.md` 的「端点」一节，共四组：华为 5 个、小米 2 个、蓝牙 1 个、设备台账与确认 4 个。
+
+华为渠道走 Health Kit 云侧 OAuth2 授权码模式，只读取用户授权的**基础步数**（scope `https://www.huawei.com/healthkit/step.read`）。心率、睡眠属于高阶数据，个人开发者账号申请不到，当前不请求、不展示、不伪造；读取通道仍保留在 `WearableDataAdapter` 形状里。
 
 1. 在华为开发者联盟创建应用，开通 Health Service Kit，申请「步数」读权限。回调地址填 `HUAWEI_REDIRECT_URI` 的值，必须与部署配置完全一致。
 2. 在 `deployment/.env` 填 `HUAWEI_CLIENT_ID`、`HUAWEI_CLIENT_SECRET`，按需改 `HUAWEI_REDIRECT_URI` 与 `HUAWEI_FRONTEND_REDIRECT`，然后 `docker compose -f deployment/docker-compose.yml up -d --build`。
