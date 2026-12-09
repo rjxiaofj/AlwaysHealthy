@@ -47,7 +47,7 @@ async def supervisor_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]
         "user_intent": supervisor.describe(intent),
         "current_stage": "supervisor",
     }
-    if intent in ("assessment", "plan_adjust"):
+    if intent in ("assessment", "plan_create", "plan_adjust"):
         update["plan_duration_days"] = supervisor.plan_duration_from(text)
     return update
 
@@ -311,6 +311,69 @@ async def plan_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
     )
     # 反馈已被这一版消费，留着会被同一 thread 的下一次采集当成画像补充
     return {"plan_draft": draft, "human_feedback": "", "current_stage": "plan"}
+
+
+async def plan_create_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
+    """从零生成计划：先问清周期与目标，拿到回答再生成草稿。
+
+    用户说「做一份增肌计划」时手里没有可调整的旧计划，不能走 adjust。
+    第一轮发确认卡（waiting_user），用户回传后本节点再落草稿，之后接
+    validate_plan → review_plan 的既有链路。
+    """
+    duration = int(state.get("plan_duration_days", 14))
+    feedback = state.get("human_feedback") or ""
+
+    if not feedback:
+        decision = interrupt(
+            {
+                "approval_type": "plan_draft",
+                "summary": {
+                    "title": "新建健康计划",
+                    "duration_days": duration,
+                    "goal": state.get("validation_result", {}).get("goal") or "综合健康管理",
+                    "tasks": [],
+                    "task_count": 0,
+                },
+                "message": "需要先确认计划周期与目标，确认后会生成草稿供你检查",
+            }
+        )
+        payload = decision if isinstance(decision, dict) else {"decision": "approve"}
+        action = payload.get("decision", "approve")
+        if action == "reject":
+            return {
+                "approval_status": "reject",
+                "workflow_status": "completed",
+                "current_stage": "plan_create",
+                "reply": "已取消这次计划生成。",
+            }
+        user_note = (payload.get("feedback") or "").strip()
+        if user_note:
+            feedback = user_note
+
+    snapshot = state.get("profile_snapshot", {})
+    recommendations = state.get("recommendations", [])
+    meals = await meal_plan.generate_meals(
+        duration,
+        business_today(),
+        allergies=snapshot.get("allergies") or [],
+        dimensions=[item["dimension"] for item in recommendations if item.get("dimension")],
+        llm=getattr(deps, "llm", None),
+    )
+    draft = plan.build(
+        recommendations,
+        duration,
+        start_date=business_today(),
+        goal=feedback or state.get("validation_result", {}).get("goal"),
+        change_reason=feedback[:120] or "用户要求生成",
+        meal_tasks=meals,
+    )
+    return {
+        "plan_draft": draft,
+        "plan_validation": {},
+        "approval_status": "",
+        "human_feedback": "",
+        "current_stage": "plan_create",
+    }
 
 
 async def validate_plan_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:

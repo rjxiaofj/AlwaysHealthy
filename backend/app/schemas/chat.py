@@ -57,7 +57,7 @@ class HistoryChoiceIn(BaseModel):
 
 
 class ResumeIn(BaseModel):
-    approval_type: Literal["profile", "plan", "history"]
+    approval_type: Literal["profile", "plan", "plan_draft", "history"]
     decision: Literal["approve", "modify", "reject"]
     business_id: UUID | None = None
     version_id: UUID | None = None

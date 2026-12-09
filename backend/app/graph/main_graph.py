@@ -40,6 +40,7 @@ def route_intent(state: HealthState) -> str:
         "consult": "consult",
         "health_tracking": "track",
         "report_query": "report_query",
+        "plan_create": "plan_create",
         "plan_adjust": "adjust",
         "small_talk": "chat",
     }
@@ -83,6 +84,11 @@ def route_after_profile_review(state: HealthState) -> str:
     return "assess"
 
 
+def route_after_plan_create(state: HealthState) -> str:
+    # 第一轮只发确认卡，没有草稿就结束；拿到周期与目标后才有 plan_draft 往下走
+    return "validate_plan" if state.get("plan_draft") else "blocked"
+
+
 def route_after_adjust(state: HealthState) -> str:
     return "validate_plan" if state.get("plan_draft") else "blocked"
 
@@ -120,6 +126,7 @@ def build_main_graph(deps: GraphDeps, checkpointer=None):
     graph.add_node("assess", partial(nodes.assess_node, deps=deps))
     graph.add_node("intervene", partial(nodes.intervene_node, deps=deps))
     graph.add_node("plan", partial(nodes.plan_node, deps=deps))
+    graph.add_node("plan_create", partial(nodes.plan_create_node, deps=deps))
     graph.add_node("validate_plan", partial(nodes.validate_plan_node, deps=deps))
     graph.add_node("review_plan", partial(nodes.review_plan_node, deps=deps))
     graph.add_node("final_check", partial(final_check_node, deps=deps))
@@ -143,6 +150,7 @@ def build_main_graph(deps: GraphDeps, checkpointer=None):
             "track": "track",
             "report_query": "report_query",
             "adjust": "adjust",
+            "plan_create": "plan_create",
         },
     )
     graph.add_conditional_edges(
@@ -183,6 +191,7 @@ def build_main_graph(deps: GraphDeps, checkpointer=None):
         route_after_final_check,
         {"emergency": "emergency", "report": "report"},
     )
+    graph.add_conditional_edges("plan_create", route_after_plan_create, {"validate_plan": "validate_plan", "blocked": END})
     graph.add_conditional_edges(
         "adjust",
         route_after_adjust,

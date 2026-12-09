@@ -1,3 +1,4 @@
+from datetime import date
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -18,6 +19,7 @@ from app.schemas.plan import (
     PlanRenameIn,
     PlanShiftIn,
     TaskPatchIn,
+    DayMealsIn,
 )
 from app.services import assessment_service, plan_service, profile_service, tracking_service
 from app.tools import plan_validator
@@ -235,6 +237,31 @@ async def submit_checkin(
             "checkin_at": record.checkin_at,
         },
     )
+
+
+@router.patch("/plans/{plan_id}/days/{date}/meals")
+async def update_day_meals(
+    plan_id: UUID,
+    date: str,
+    payload: DayMealsIn,
+    request: Request,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(db_session),
+):
+    """只替换某一天的三餐，不动其他日期。"""
+    day = date.fromisoformat(date)
+    plan = await plan_service.detail(session, user.id, plan_id)
+    if plan["start_date"] > day or day > plan["end_date"]:
+        raise IllegalPlan("日期不在计划周期内")
+    allergies = await profile_service.allergy_names(session, user.id)
+    meals = await meal_plan.generate_meals_for_day(
+        day,
+        allergies=allergies,
+        dimensions=[item for item in plan.get("dimensions", [])],
+        llm=request.app.state.llm,
+    )
+    await plan_service.replace_day_meals(session, user.id, plan_id, day, meals)
+    return ok(request, await plan_service.detail(session, user.id, plan_id), "这天的饮食已更新")
 
 
 @router.patch("/tasks/{task_id}")

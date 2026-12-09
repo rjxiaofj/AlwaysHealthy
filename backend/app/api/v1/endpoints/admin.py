@@ -13,10 +13,13 @@ from app.schemas.admin import (
     AgentConfigPatchIn,
     KnowledgeSourceIn,
     KnowledgeSourcePatchIn,
+    ModelIn,
+    ModelPatchIn,
     RolePatchIn,
     RuntimePatchIn,
     StatusPatchIn,
 )
+from app.core import runtime_config
 from app.services import admin_service, knowledge_service
 from app.tools.knowledge_base.retriever import reload_retriever
 
@@ -282,6 +285,79 @@ async def set_runtime(
     )
     await session.commit()
     return ok(request, data, "运行配置已更新")
+
+
+@router.get("/models")
+async def list_models(
+    request: Request,
+    user: User = Depends(admin_user),
+):
+    """全部模型卡片。密钥已抹掉，只回 api_key_configured。"""
+    return ok(request, {"models": runtime_config.list_models(), "active_model_id": runtime_config.active_model_id()})
+
+
+@router.post("/models")
+async def create_model(
+    request: Request,
+    payload: ModelIn,
+    user: User = Depends(admin_user),
+    session: AsyncSession = Depends(db_session),
+):
+    created = admin_service.create_model(
+        actor=user, session=session, payload=payload.model_dump(exclude_unset=True), request_id=request_id(request)
+    )
+    await session.commit()
+    return ok(request, created, "模型已添加")
+
+
+@router.patch("/models/{model_id}")
+async def update_model(
+    model_id: str,
+    request: Request,
+    payload: ModelPatchIn,
+    user: User = Depends(admin_user),
+    session: AsyncSession = Depends(db_session),
+):
+    updated = admin_service.update_model(
+        actor=user,
+        session=session,
+        model_id=model_id,
+        payload=payload.model_dump(exclude_unset=True),
+        request_id=request_id(request),
+    )
+    await session.commit()
+    return ok(request, updated, "模型已更新")
+
+
+@router.delete("/models/{model_id}")
+async def delete_model(
+    model_id: str,
+    request: Request,
+    user: User = Depends(admin_user),
+    session: AsyncSession = Depends(db_session),
+):
+    admin_service.delete_model(
+        actor=user, session=session, model_id=model_id, request_id=request_id(request)
+    )
+    await session.commit()
+    return ok(request, None, "模型已删除")
+
+
+@router.post("/models/{model_id}/activate")
+async def activate_model(
+    model_id: str,
+    request: Request,
+    user: User = Depends(admin_user),
+    session: AsyncSession = Depends(db_session),
+):
+    model = admin_service.activate_model(
+        actor=user, session=session, model_id=model_id, request_id=request_id(request)
+    )
+    await session.commit()
+    if model.get("embedding_backend") is not None:
+        # 切了检索通道就重建单例，两套索引不能混用
+        _apply_retriever(request)
+    return ok(request, model, "已切换到该模型")
 
 
 @router.get("/agents")

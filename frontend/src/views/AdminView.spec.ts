@@ -29,6 +29,11 @@ const mocks = vi.hoisted(() => ({
   resolveIncident: vi.fn(),
   runtime: vi.fn(),
   setRuntime: vi.fn(),
+  models: vi.fn(),
+  createModel: vi.fn(),
+  updateModel: vi.fn(),
+  deleteModel: vi.fn(),
+  activateModel: vi.fn(),
   agents: vi.fn(),
   knowledge: vi.fn(),
   knowledgeSources: vi.fn(),
@@ -68,6 +73,11 @@ vi.mock('@/api', () => ({
     resolveIncident: mocks.resolveIncident,
     runtime: mocks.runtime,
     setRuntime: mocks.setRuntime,
+    models: mocks.models,
+    createModel: mocks.createModel,
+    updateModel: mocks.updateModel,
+    deleteModel: mocks.deleteModel,
+    activateModel: mocks.activateModel,
     agents: mocks.agents,
     knowledge: mocks.knowledge,
     knowledgeSources: mocks.knowledgeSources,
@@ -199,7 +209,32 @@ const audit = {
   created_at: '2026-11-06T09:00:00Z',
 }
 
-const runtime = { llm_model: 'deepseek-chat', llm_api_key: 'sk-test', embedding_backend: 'keyword' }
+const runtime = {
+  llm_model: 'deepseek-chat',
+  llm_api_key_configured: true,
+  embedding_backend: 'keyword',
+  active_model_id: 'm1',
+  models: [
+    {
+      id: 'm1',
+      label: 'DeepSeek',
+      model: 'deepseek-chat',
+      base_url: 'https://api.deepseek.com/v1',
+      api_key_configured: true,
+      embedding_backend: 'keyword',
+      temperature: '0.3',
+      timeout: '45',
+    },
+    {
+      id: 'm2',
+      label: 'GLM',
+      model: 'glm-4',
+      base_url: 'https://open.bigmodel.cn/api/paas/v4',
+      api_key_configured: false,
+      embedding_backend: 'keyword',
+    },
+  ],
+}
 
 const incidentOverview = {
   range: { start: '2026-11-01', end: '2026-11-07', days: 7 },
@@ -259,6 +294,11 @@ beforeEach(() => {
     .mockResolvedValue({ ...incident, status: 'resolved', resolved_at: '2026-11-06T12:00:00Z' })
   mocks.runtime.mockReset().mockResolvedValue(runtime)
   mocks.setRuntime.mockReset().mockResolvedValue(runtime)
+  mocks.models.mockReset().mockResolvedValue({ models: runtime.models, active_model_id: 'm1' })
+  mocks.createModel.mockReset().mockResolvedValue({ id: 'm3', label: 'New', model: 'gpt-4o' })
+  mocks.updateModel.mockReset().mockResolvedValue({ id: 'm1', label: 'DeepSeek', model: 'gpt-4o' })
+  mocks.deleteModel.mockReset().mockResolvedValue(null)
+  mocks.activateModel.mockReset().mockResolvedValue({ id: 'm2', label: 'GLM', model: 'glm-4' })
   mocks.agents.mockReset().mockResolvedValue([
     {
       name: 'supervisor',
@@ -299,20 +339,19 @@ describe('后台面板路由', () => {
     const { wrapper } = mountAdmin(null, 'runtime')
     await flushPromises()
 
-    expect(wrapper.text()).toContain('模型参数')
+    expect(wrapper.text()).toContain('模型')
+    expect(wrapper.text()).toContain('DeepSeek')
+    expect(wrapper.text()).toContain('GLM')
     expect(wrapper.text()).toContain('总调度')
-    expect(wrapper.text()).toContain('索引切片 48')
-    expect(wrapper.text()).toContain('知识源 14 份')
   })
 
-  it('模型与 Agent 面板显示参数表单与 Agent 清单', async () => {
+  it('模型卡片可切换激活与编辑', async () => {
     const { wrapper } = mountAdmin(null, 'runtime')
     await flushPromises()
 
-    expect(wrapper.text()).toContain('模型参数')
-    expect(wrapper.text()).toContain('总调度')
-    expect(wrapper.text()).toContain('索引切片 48')
-    expect(wrapper.text()).toContain('知识源 14 份')
+    await buttonByText(wrapper, '添加模型')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('显示名')
   })
 
   it('模型与 Agent 面板不再显示工作流运行统计', async () => {
@@ -574,27 +613,28 @@ describe('审计面板', () => {
 })
 
 describe('运行时配置', () => {
-  it('修改模型名保存后调用接口并回显', async () => {
+  it('添加模型保存后调用接口并回显', async () => {
     const { wrapper, pinia } = mountAdmin(null, 'runtime')
     await flushPromises()
 
-    await wrapper.find('#rt-model').setValue('gpt-4o')
-    await buttonByText(wrapper, '保存配置')!.trigger('click')
+    await buttonByText(wrapper, '添加模型')!.trigger('click')
+    await flushPromises()
+    await wrapper.find('input[placeholder="例如 deepseek-chat"]').setValue('gpt-4o')
+    await buttonByText(wrapper, '保存')!.trigger('click')
     await flushPromises()
 
-    expect(mocks.setRuntime).toHaveBeenCalledWith({ llm_model: 'gpt-4o' })
-    expect(useToastStore(pinia).items.map((i) => i.text)).toContain('运行配置已更新')
+    expect(mocks.createModel).toHaveBeenCalledWith(expect.objectContaining({ model: 'gpt-4o' }))
+    expect(useToastStore(pinia).items.map((i) => i.text)).toContain('模型已添加')
   })
 
-  it('没有修改时点保存给提示不调接口', async () => {
-    const { wrapper, pinia } = mountAdmin(null, 'runtime')
+  it('点模型卡片切换激活模型', async () => {
+    const { wrapper } = mountAdmin(null, 'runtime')
     await flushPromises()
 
-    await buttonByText(wrapper, '保存配置')!.trigger('click')
+    await wrapper.findAll('.tile-card')[1].trigger('click')
     await flushPromises()
 
-    expect(mocks.setRuntime).not.toHaveBeenCalled()
-    expect(useToastStore(pinia).items.map((i) => i.text)).toContain('没有修改')
+    expect(mocks.activateModel).toHaveBeenCalledWith('m2')
   })
 })
 

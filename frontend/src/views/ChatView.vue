@@ -117,7 +117,8 @@ function historyItemsOf(payload: ConfirmationPayload): HistoryCandidate[] {
 function confirmationFromPending(pending: PendingRun | null): ConfirmationPayload | null {
   const meta = pending?.meta || {}
   const approvalType = meta.approval_type
-  const known = approvalType === 'profile' || approvalType === 'plan' || approvalType === 'history'
+  const known =
+    approvalType === 'profile' || approvalType === 'plan' || approvalType === 'plan_draft' || approvalType === 'history'
   if (pending?.status !== 'waiting_user' || !known) {
     return null
   }
@@ -372,6 +373,13 @@ function imagesOf(item: ChatMessage): string[] {
   return images.map((src) => String(src || '')).filter(Boolean)
 }
 
+// 待确认计划草稿：周期、任务数、目标与前三条任务，卡片里只画摘要，完整列表在计划页
+const draftPreview = computed(() => {
+  const summary = confirmation.value?.summary || {}
+  const tasks = Array.isArray(summary.tasks) ? summary.tasks : []
+  return tasks.slice(0, 3)
+})
+
 function summaryLines(): string[] {
   const summary = confirmation.value?.summary || {}
   if (confirmation.value?.approval_type === 'profile') {
@@ -590,6 +598,21 @@ onBeforeUnmount(() => {
             </li>
           </ul>
 
+          <!-- 计划草稿确认卡：周期、任务数、目标 + 前三条任务预览，完整内容到计划页看 -->
+          <div v-else-if="confirmation.approval_type === 'plan_draft'" class="mt-2 flex flex-col gap-2">
+            <ul class="flex flex-col gap-1 text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
+              <li v-for="line in summaryLines()" :key="line">{{ line }}</li>
+            </ul>
+            <div v-if="draftPreview.length" class="rounded-[12px] p-2.5" :style="{ background: 'var(--color-bg-secondary)' }">
+              <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">前三条任务</p>
+              <ul class="mt-1 flex flex-col gap-1 text-[12px]">
+                <li v-for="task in draftPreview" :key="String(task.id)" class="truncate">
+                  {{ task.scheduled_date }} {{ task.scheduled_time || '' }} {{ task.title }}
+                </li>
+              </ul>
+            </div>
+          </div>
+
           <ul v-else class="mt-2 flex flex-col gap-1 text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
             <li v-for="line in summaryLines()" :key="line">{{ line }}</li>
           </ul>
@@ -610,10 +633,10 @@ onBeforeUnmount(() => {
 
           <div v-else class="mt-3 flex flex-wrap gap-2">
             <button class="btn btn-primary" :disabled="sending" @click="resume('approve')">
-              {{ confirmation.approval_type === 'profile' ? '信息正确，继续' : '确认启用计划' }}
+              {{ confirmation.approval_type === 'profile' ? '信息正确，继续' : confirmation.approval_type === 'plan_draft' ? '按这个周期生成' : '确认启用计划' }}
             </button>
             <button class="btn btn-ghost" :disabled="sending" @click="feedbackOpen ? resume('modify') : (feedbackOpen = true)">
-              {{ confirmation.approval_type === 'profile' ? '需要补充' : '要求修改' }}
+              {{ confirmation.approval_type === 'profile' ? '需要补充' : confirmation.approval_type === 'plan_draft' ? '换个周期或目标' : '要求修改' }}
             </button>
             <button class="btn btn-danger" :disabled="sending" @click="resume('reject')">放弃</button>
           </div>

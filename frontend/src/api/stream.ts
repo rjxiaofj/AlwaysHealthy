@@ -191,7 +191,7 @@ export function streamMessageWithImages(
 export function streamResume(
   runId: string,
   payload: {
-    approval_type: 'profile' | 'plan' | 'history'
+    approval_type: 'profile' | 'plan' | 'plan_draft' | 'history'
     decision: 'approve' | 'modify' | 'reject'
     business_id?: string | null
     version_id?: string | null

@@ -479,6 +479,52 @@ async def patch_task(session: AsyncSession, user_id: UUID, task_id: UUID, payloa
     return task
 
 
+async def replace_day_meals(
+    session: AsyncSession,
+    user_id: UUID,
+    plan_id: UUID,
+    day: date,
+    meals: list[dict[str, Any]],
+) -> HealthPlan:
+    """只替换某一天的三餐任务，不动其他日期。
+
+    找到当前生效版本里该日期的 meal 类任务删掉，再插入新的三餐。
+    其他日期的任务与打卡记录原样保留。
+    """
+    plan = await repo.plan_of(session, user_id, plan_id)
+    if plan is None:
+        raise NotFound("计划不存在")
+    if not plan.start_date <= day <= plan.end_date:
+        raise InvalidHealthData("日期不在计划周期内")
+    version = await repo.version_of(session, plan.id, plan.current_version_id)
+    if version is None:
+        raise NotFound("计划版本不存在")
+
+    existing = await repo.tasks_of(session, version.id)
+    for task in existing:
+        if task.scheduled_date == day and task.category == "meal":
+            await session.delete(task)
+
+    for item in meals:
+        session.add(
+            PlanTask(
+                plan_version_id=version.id,
+                title=item["title"],
+                category=item.get("category", "meal"),
+                description=item.get("description"),
+                scheduled_date=item["scheduled_date"],
+                scheduled_time=item.get("scheduled_time"),
+                frequency=item.get("frequency"),
+                duration_minutes=item.get("duration_minutes"),
+                completion_criteria=item["completion_criteria"],
+                checkin_type=item.get("checkin_type", "boolean"),
+                reminder_enabled=True,
+            )
+        )
+    await session.commit()
+    return plan
+
+
 async def cancel(session: AsyncSession, user_id: UUID, plan_id: UUID) -> None:
     """取消计划。只改计划状态，任务与打卡记录都留着，历史还能查。"""
     plan = await repo.plan_of(session, user_id, plan_id)

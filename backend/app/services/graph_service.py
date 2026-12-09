@@ -66,6 +66,7 @@ NODE_LABELS = {
     "assess": "正在进行健康风险评估",
     "intervene": "正在生成个性化建议",
     "plan": "正在制定健康管理计划",
+    "plan_create": "正在生成计划草稿",
     "validate_plan": "正在校验计划",
     "review_plan": "等待你确认计划",
     "final_check": "输出前安全复核",
@@ -213,6 +214,7 @@ class GraphService:
                     },
                 )
                 return
+            # 计划草稿确认卡没有 business_id：草稿还没落库，走 approve 时才生成
             if payload.approval_type == "plan" and payload.decision == "approve":
                 if not payload.business_id or not payload.version_id:
                     yield (

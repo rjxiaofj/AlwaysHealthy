@@ -17,18 +17,19 @@ class LLMUnavailable(RuntimeError):
 class LLMClient:
     def __init__(self) -> None:
         settings = get_settings()
-        # base_url / timeout 的「全局默认」来自只读配置；单个 Agent 可在后台单独覆盖，
-        # 覆盖走 runtime_config.agent_override()，见 `_resolve()`。
+        # base_url / timeout 的「全局默认」来自只读配置；当前激活模型可在后台单独配，
+        # 覆盖走 runtime_config.active_model()，见 `_resolve()`。
         self.base_url = settings.llm_base_url.rstrip("/")
         self.timeout = settings.llm_timeout_seconds
 
     @property
     def model(self) -> str:
-        return runtime_config.get("llm_model", get_settings().llm_model)
+        return runtime_config.active_model().get("model") or get_settings().llm_model
 
     @property
     def api_key(self) -> str:
-        return runtime_config.get("llm_api_key", get_settings().llm_api_key)
+        # 密钥走内部读取口，不回显给前端；激活模型没配 key 时回退环境变量
+        return runtime_config.get_secret("llm_api_key", get_settings().llm_api_key)
 
     @property
     def ready(self) -> bool:
@@ -37,13 +38,22 @@ class LLMClient:
     def _resolve(self, agent: str | None) -> tuple[str, str, str, float]:
         """按 Agent 覆盖解析本次调用要用的 (base_url, model, api_key, timeout)。
 
-        每个字段独立回退：某 Agent 只配了 model，就只覆盖 model，其余仍走全局，
+        每个字段独立回退：某 Agent 只配了 model，就只覆盖 model，其余仍走激活模型，
         不会因为「配了一半」导致 base_url 或 key 变空。
         """
-        base_url = self.base_url
-        model = self.model
-        api_key = self.api_key
-        timeout = self.timeout
+        active = runtime_config.active_model()
+        base_url = (active.get("base_url") or self.base_url).rstrip("/")
+        model = active.get("model") or self.model
+        api_key = active.get("api_key") or self.api_key
+        try:
+            timeout = float(active.get("timeout") or self.timeout)
+        except ValueError:
+            timeout = self.timeout
+        temp = 0.3
+        try:
+            temp = float(active.get("temperature") or 0.3)
+        except ValueError:
+            pass
         if agent:
             override = runtime_config.agent_override(agent)
             base_url = override.get("base_url", base_url).rstrip("/")
@@ -54,7 +64,12 @@ class LLMClient:
                     timeout = float(override["timeout"])
                 except ValueError:
                     pass
-        return base_url, model, api_key, timeout
+            if "temperature" in override:
+                try:
+                    temp = float(override["temperature"])
+                except ValueError:
+                    pass
+        return base_url, model, api_key, timeout, temp
 
     async def complete(
         self,
@@ -63,15 +78,8 @@ class LLMClient:
         temperature: float = 0.3,
         agent: str | None = None,
     ) -> str:
-        base_url, model, api_key, timeout = self._resolve(agent)
-        temp = temperature
-        if agent:
-            override = runtime_config.agent_override(agent)
-            if "temperature" in override:
-                try:
-                    temp = float(override["temperature"])
-                except ValueError:
-                    pass
+        base_url, model, api_key, timeout, default_temp = self._resolve(agent)
+        temp = temperature if temperature != 0.3 else default_temp
         if not api_key:
             raise LLMUnavailable("未配置模型密钥")
         payload: dict[str, Any] = {

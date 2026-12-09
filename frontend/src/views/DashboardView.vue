@@ -170,7 +170,7 @@ onMounted(load)
 
 <template>
   <div class="flex flex-col gap-4">
-    <div class="grid gap-4 xl:grid-cols-[1.35fr_0.65fr]">
+    <div class="grid gap-4 xl:grid-cols-[1.4fr_0.6fr]">
       <!-- 五维风险：图 + 逐行等级，顶部一句总评 -->
       <section class="glass card-pad">
         <div class="card-head">
@@ -218,9 +218,9 @@ onMounted(load)
         </div>
       </section>
 
-      <div class="flex flex-col gap-4">
+      <div class="flex flex-col gap-4 xl:max-h-[calc(100vh-6rem)]">
         <!-- 今日任务：完成进度 + 一行一个圆形完成按钮 -->
-        <section class="glass card-pad">
+        <section class="glass card-pad flex min-h-0 flex-col">
           <div class="card-head">
             <h2 class="card-title">今日任务</h2>
             <RouterLink to="/plans" class="text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">计划</RouterLink>
@@ -238,11 +238,11 @@ onMounted(load)
                 {{ doneToday }} / {{ todayTasks.length }}
               </span>
             </div>
-            <ul class="flex flex-col gap-2">
+            <ul class="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto">
               <li
                 v-for="task in todayTasks"
                 :key="task.id"
-                class="tile flex items-start gap-3"
+                class="tile flex items-start gap-3 py-2"
               >
                 <button
                   v-if="plan?.status === 'active' && task.checkin_status !== 'completed'"
@@ -277,8 +277,8 @@ onMounted(load)
           </template>
         </section>
 
-        <!-- 未读提醒：带全部标为已读 -->
-        <section class="glass card-pad flex flex-1 flex-col">
+        <!-- 未读提醒：带全部标为已读。与今日任务同一列，视口矮时各自滚动 -->
+        <section class="glass card-pad flex min-h-0 flex-1 flex-col">
           <div class="card-head">
             <h2 class="card-title">未读提醒</h2>
             <div class="flex items-center gap-2">
@@ -299,8 +299,8 @@ onMounted(load)
             </div>
           </div>
           <EmptyState v-if="!unreadThree.length" title="没有未读提醒" class="flex-1" />
-          <ul v-else class="flex flex-col gap-2">
-            <li v-for="item in unreadThree" :key="item.id" class="flex items-start justify-between gap-2">
+          <ul v-else class="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto">
+            <li v-for="item in unreadThree" :key="item.id" class="flex items-start justify-between gap-2 py-1">
               <div class="min-w-0 text-[12px]">
                 <p class="font-medium">{{ item.title }}</p>
                 <p :style="{ color: 'var(--color-text-secondary)' }">{{ item.content }}</p>

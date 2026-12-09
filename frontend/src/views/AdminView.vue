@@ -14,6 +14,7 @@ import type {
   AgentModelConfig,
   AuditLog,
   IncidentOverview,
+  ModelCard,
   RuntimeConfig,
   SecurityIncident,
 } from '@/api/types'
@@ -54,6 +55,8 @@ const pageSize = 20
 const keyword = ref('')
 const roleFilter = ref('')
 const statusFilter = ref('')
+// 密钥框默认遮挡，点小眼睛才切明文
+const keyVisible = ref(false)
 const usersFailed = ref(false)
 const selfId = computed(() => auth.user?.id ?? null)
 const pageCount = computed(() => Math.max(1, Math.ceil(total.value / pageSize)))
@@ -83,7 +86,12 @@ const incidentsFailed = ref(false)
 
 // ---------------------------------------------------------------- 运行时
 const runtime = ref<RuntimeConfig | null>(null)
-const runtimeForm = ref<Partial<RuntimeConfig>>({})
+// 模型卡片：每张含模型名 / 端点 / 检索通道，点卡片切换当前激活模型
+const models = ref<ModelCard[]>([])
+const activeModelId = ref('')
+const modelForm = ref<Partial<ModelCard> & { api_key?: string }>({})
+const modelFormVisible = ref(false)
+const editingModelId = ref('')
 const agents = ref<AgentStatus[]>([])
 // 当前正在编辑端点配置的 Agent 名（空串表示没展开任何配置表单）
 const editingAgent = ref('')
@@ -443,7 +451,8 @@ async function loadRuntime() {
   const [rt, ag, kn] = results
   if (rt.status === 'fulfilled') {
     runtime.value = rt.value
-    runtimeForm.value = { ...rt.value }
+    models.value = rt.value.models ?? []
+    activeModelId.value = rt.value.active_model_id ?? ''
   } else {
     runtimeFailed.value = true
     toast.error(msg(rt.reason))
@@ -452,21 +461,75 @@ async function loadRuntime() {
   if (kn.status === 'fulfilled') knowledge.value = kn.value
 }
 
-async function saveRuntime() {
-  const patch: Partial<RuntimeConfig> = {}
-  if (runtimeForm.value.llm_model !== runtime.value?.llm_model) patch.llm_model = runtimeForm.value.llm_model
-  if (runtimeForm.value.llm_api_key !== runtime.value?.llm_api_key) patch.llm_api_key = runtimeForm.value.llm_api_key
-  if (runtimeForm.value.embedding_backend !== runtime.value?.embedding_backend)
-    patch.embedding_backend = runtimeForm.value.embedding_backend
-  if (!Object.keys(patch).length) {
-    toast.error('没有修改')
+async function openModelForm() {
+  editingModelId.value = ''
+  modelForm.value = { embedding_backend: 'keyword', temperature: '0.3', timeout: '45' }
+  modelFormVisible.value = true
+}
+
+function editModel(item: ModelCard) {
+  editingModelId.value = item.id
+  // 回填原始密钥供核对，文件本身不进版本库
+  modelForm.value = { ...item, api_key: item.api_key ?? '' }
+  modelFormVisible.value = true
+}
+
+function closeModelForm() {
+  modelFormVisible.value = false
+  editingModelId.value = ''
+  modelForm.value = {}
+}
+
+async function saveModel() {
+  const payload: Partial<ModelCard> & { model: string; api_key?: string } = {
+    model: modelForm.value.model ?? '',
+  }
+  if (!payload.model.trim()) {
+    toast.error('模型名不能为空')
     return
   }
+  for (const field of ['label', 'base_url', 'embedding_backend', 'temperature', 'timeout'] as const) {
+    const value = modelForm.value[field]
+    if (value !== undefined && value !== '') payload[field] = value
+  }
+  // 密钥与当前值一致就不提交，避免把原密钥重复写一遍
+  const current = models.value.find((item) => item.id === editingModelId.value)
+  if (modelForm.value.api_key && modelForm.value.api_key !== current?.api_key) {
+    payload.api_key = modelForm.value.api_key
+  }
   try {
-    const updated = await adminApi.setRuntime(patch)
-    runtime.value = updated
-    runtimeForm.value = { ...updated }
-    toast.success('运行配置已更新')
+    if (editingModelId.value) {
+      await adminApi.updateModel(editingModelId.value, payload)
+      toast.success('模型已更新')
+    } else {
+      await adminApi.createModel(payload)
+      toast.success('模型已添加')
+    }
+    closeModelForm()
+    await loadRuntime()
+  } catch (error) {
+    toast.error(msg(error))
+  }
+}
+
+async function removeModel(item: ModelCard) {
+  if (!window.confirm(`删除模型「${item.label}」？`)) return
+  try {
+    await adminApi.deleteModel(item.id)
+    toast.success('模型已删除')
+    await loadRuntime()
+  } catch (error) {
+    toast.error(msg(error))
+  }
+}
+
+async function activateModel(item: ModelCard) {
+  if (item.id === activeModelId.value) return
+  try {
+    await adminApi.activateModel(item.id)
+    activeModelId.value = item.id
+    toast.success(`已切换到 ${item.label}`)
+    await loadRuntime()
   } catch (error) {
     toast.error(msg(error))
   }
@@ -1062,26 +1125,105 @@ function goAudit() {
       <!-- 模型与 Agent -->
       <template v-else-if="active === 'runtime'">
         <section class="glass card-pad">
-          <h2 class="card-title">模型参数</h2>
-          <div v-if="runtime" class="flex flex-col gap-3">
-            <div>
-              <label class="label" for="rt-model">模型名</label>
-              <input id="rt-model" v-model="runtimeForm.llm_model" class="field" />
-            </div>
-            <div>
-              <label class="label" for="rt-key">模型密钥（明文回显，修改请谨慎）</label>
-              <input id="rt-key" v-model="runtimeForm.llm_api_key" class="field" type="text" />
-            </div>
-            <div>
-              <label class="label" for="rt-embed">检索通道</label>
-              <select id="rt-embed" v-model="runtimeForm.embedding_backend" class="field">
-                <option value="keyword">本地关键词</option>
-                <option value="bge">BGE-M3 + BM25 混合</option>
-              </select>
-            </div>
-            <button class="btn btn-primary w-full" type="button" @click="saveRuntime">保存配置</button>
+          <div class="card-head">
+            <h2 class="card-title">模型</h2>
+            <button class="btn btn-primary !px-3 !py-1 text-[11px]" type="button" @click="openModelForm">
+              添加模型
+            </button>
           </div>
-          <EmptyState v-else :title="runtimeFailed ? '配置读取失败' : '暂无配置'" :description="runtimeFailed ? '请稍后点「刷新」重试' : ''" />
+          <p class="text-[11px]" :style="{ color: 'var(--color-text-secondary)' }">
+            点卡片切换当前使用的模型；检索通道跟着模型走。
+          </p>
+
+          <div v-if="models.length" class="mt-3 flex flex-col gap-2">
+            <article
+              v-for="item in models"
+              :key="item.id"
+              class="tile tile-card cursor-pointer"
+              :class="{ 'is-active-model': item.id === activeModelId }"
+              @click="activateModel(item)"
+            >
+              <div class="flex items-start justify-between gap-3">
+                <div class="min-w-0">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <span class="text-[13px] font-medium">{{ item.label }}</span>
+                    <span v-if="item.id === activeModelId" class="chip chip-active">当前</span>
+                    <span class="chip chip-muted">{{ item.embedding_backend || 'keyword' }}</span>
+                  </div>
+                  <p class="mt-1 text-[11px]" :style="{ color: 'var(--color-text-secondary)' }">
+                    {{ item.model }}
+                  </p>
+                  <p class="mt-0.5 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+                    {{ item.base_url || '默认端点' }} · 密钥{{ item.api_key ? '已配置' : '未配置' }}
+                  </p>
+                </div>
+                <div class="flex shrink-0 items-center gap-1">
+                  <button class="btn btn-ghost !px-2 !py-1 text-[11px]" type="button" @click.stop="editModel(item)">
+                    编辑
+                  </button>
+                  <button class="btn btn-ghost !px-2 !py-1 text-[11px]" type="button" @click.stop="removeModel(item)">
+                    删除
+                  </button>
+                </div>
+              </div>
+            </article>
+          </div>
+          <EmptyState v-else :title="runtimeFailed ? '配置读取失败' : '还没有模型'" :description="runtimeFailed ? '请稍后点「刷新」重试' : '添加一张模型卡片后即可切换'" />
+
+          <div v-if="modelFormVisible" class="mt-3 flex flex-col gap-3 border-t pt-3" :style="{ borderColor: 'var(--color-border)' }">
+            <div class="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label class="label">显示名</label>
+                <input v-model="modelForm.label" class="field" placeholder="例如 DeepSeek" />
+              </div>
+              <div>
+                <label class="label">模型名</label>
+                <input v-model="modelForm.model" class="field" placeholder="例如 deepseek-chat" />
+              </div>
+              <div>
+                <label class="label">模型端点 base_url</label>
+                <input v-model="modelForm.base_url" class="field" placeholder="https://api.deepseek.com/v1" />
+              </div>
+              <div>
+                <label class="label">API Key</label>
+                <div class="relative">
+                  <input
+                    v-model="modelForm.api_key"
+                    class="field pr-10"
+                    :type="keyVisible ? 'text' : 'password'"
+                    placeholder="留空保持原密钥"
+                  />
+                  <button
+                    class="absolute right-1 top-1/2 -translate-y-1/2 btn btn-ghost !px-2 !py-1"
+                    type="button"
+                    :aria-label="keyVisible ? '隐藏密钥' : '显示密钥'"
+                    @click="keyVisible = !keyVisible"
+                  >
+                    <AppIcon :name="keyVisible ? 'sun' : 'moon'" :size="14" />
+                  </button>
+                </div>
+              </div>
+              <div>
+                <label class="label">检索通道</label>
+                <select v-model="modelForm.embedding_backend" class="field">
+                  <option value="keyword">本地关键词</option>
+                  <option value="bge">BGE-M3 + BM25 混合</option>
+                </select>
+              </div>
+              <div>
+                <label class="label">温度（0-2）</label>
+                <input v-model="modelForm.temperature" class="field" placeholder="0.3" />
+              </div>
+              <div>
+                <label class="label">超时秒数</label>
+                <input v-model="modelForm.timeout" class="field" placeholder="45" />
+              </div>
+            </div>
+            <div class="flex gap-2">
+              <button class="btn btn-primary" type="button" @click="saveModel">保存</button>
+              <button class="btn btn-ghost" type="button" @click="closeModelForm">取消</button>
+            </div>
+          </div>
         </section>
 
         <section class="glass card-pad">

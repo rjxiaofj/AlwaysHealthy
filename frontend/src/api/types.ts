@@ -57,11 +57,28 @@ export interface ServiceStatus {
   graph_loaded: boolean
 }
 
+/** 一张模型卡片。管理端回显原始密钥供核对，文件本身不进版本库 */
+export interface ModelCard {
+  id: string
+  label: string
+  model: string
+  base_url?: string
+  api_key?: string
+  api_key_configured?: boolean
+  embedding_backend?: string
+  temperature?: string
+  timeout?: string
+}
+
 /** GET /api/v1/admin/runtime，模型参数可在线改可回显 */
 export interface RuntimeConfig {
   llm_model: string
+  /** 管理端回显原始密钥，仅用于核对配置 */
   llm_api_key: string
+  llm_api_key_configured: boolean
   embedding_backend: string
+  models: ModelCard[]
+  active_model_id: string
 }
 
 /** GET /api/v1/admin/agents 的单个 Agent 条目 */
@@ -711,7 +728,7 @@ export interface WearableSyncResult {
 
 export interface ConfirmationPayload {
   run_id: string
-  approval_type: 'profile' | 'plan' | 'history'
+  approval_type: 'profile' | 'plan' | 'plan_draft' | 'history'
   message: string
   summary: Record<string, unknown>
   assessment_id: string | null

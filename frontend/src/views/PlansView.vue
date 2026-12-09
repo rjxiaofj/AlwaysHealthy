@@ -75,6 +75,10 @@ const rescheduleDate = ref('')
 const editTime = ref('')
 const editReminder = ref(true)
 const reassessReason = ref('')
+// 单日饮食修改：只改选中那一天的三餐，不动其他日期
+const mealDate = ref('')
+const mealNote = ref('')
+const mealBusy = ref(false)
 
 const today = useToday()
 
@@ -215,6 +219,9 @@ const pickedTasks = computed(() => {
     (left.scheduled_time || '99:99').localeCompare(right.scheduled_time || '99:99'),
   )
 })
+
+// 当日任务里是否有三餐：只有 meal 类才给「改这天的饮食」入口
+const hasMealTasks = computed(() => pickedTasks.value.some((task) => task.category === 'meal'))
 
 const todayInPlan = computed(() => planDays.value.some((cell) => cell.date === today.value))
 
@@ -657,6 +664,25 @@ async function checkin(task: Task, status: 'completed' | 'partial' | 'skipped') 
   }
 }
 
+// 单日饮食修改：只改选中那一天的三餐，其他天不动
+async function submitMealChange() {
+  const plan = selected.value
+  if (!plan || !pickedDate.value) return
+  mealBusy.value = true
+  try {
+    selected.value = await planApi.updateDayMeals(plan.id, pickedDate.value, {
+      note: mealNote.value.trim() || undefined,
+    })
+    mealNote.value = ''
+    toast.success('这天的饮食已更新')
+    await load(plan.id)
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : '更新失败')
+  } finally {
+    mealBusy.value = false
+  }
+}
+
 function onDocumentPointerDown(event: PointerEvent) {
   if (!moreOpen.value) return
   const target = event.target as Node | null
@@ -756,9 +782,6 @@ onUnmounted(() => {
                   <span class="max-w-[168px] truncate text-[12px] font-medium">{{ item.title }}</span>
                   <span class="chip shrink-0" :class="planStatusTone(item.status)">{{ planStatusText(item.status) }}</span>
                 </span>
-                <span class="mt-0.5 block text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-                  {{ item.start_date }} 至 {{ item.end_date }}
-                </span>
               </button>
               <button
                 class="btn btn-ghost !px-1.5 !py-0.5 text-[11px]"
@@ -816,9 +839,6 @@ onUnmounted(() => {
                 <span class="truncate text-[12px]">{{ item.title }}</span>
                 <span class="chip shrink-0" :class="planStatusTone(item.status)">{{ planStatusText(item.status) }}</span>
               </span>
-              <span class="mt-0.5 block text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-                {{ item.start_date }} 至 {{ item.end_date }}
-              </span>
             </button>
             <button
               class="btn btn-ghost !px-2 !py-0.5 text-[11px]"
@@ -865,7 +885,7 @@ onUnmounted(() => {
             class="flex items-center justify-between gap-2 rounded-[10px] px-2 py-1 text-[11px]"
             :style="{ background: 'var(--color-bg-secondary)' }"
           >
-            <span class="truncate">{{ item.scheduled_date }} {{ item.scheduled_time || '' }} {{ item.title }}</span>
+            <span class="truncate">{{ item.scheduled_date }} {{ item.title }}</span>
             <button class="btn btn-ghost !px-2 !py-0.5 text-[11px]" type="button" :disabled="busy" @click="removeDraftTask(item.id)">
               删掉
             </button>
@@ -1052,6 +1072,16 @@ onUnmounted(() => {
               <span class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
                 {{ pickedCell?.total ? `完成 ${pickedCell.done} / ${pickedCell.total}` : '' }}
               </span>
+            </div>
+
+            <div v-if="hasMealTasks" class="mb-3 flex flex-wrap items-end gap-2">
+              <div>
+                <label class="label" for="meal-note">改这天的饮食</label>
+                <input id="meal-note" v-model="mealNote" class="field w-[240px] max-w-full" placeholder="例如：晚餐清淡一点" />
+              </div>
+              <button class="btn btn-primary !px-3 !py-1 text-[11px]" type="button" :disabled="mealBusy" @click="submitMealChange">
+                {{ mealBusy ? '更新中' : '更新这天的三餐' }}
+              </button>
             </div>
 
             <EmptyState

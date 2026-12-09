@@ -302,7 +302,9 @@ def get_retriever() -> Any:
     global _retriever, _retriever_backend
     from app.core import runtime_config
 
-    backend = runtime_config.get("embedding_backend", get_settings().embedding_backend)
+    # 检索通道跟着当前激活模型走：切模型时 embedding_backend 一起切
+    active = runtime_config.active_model()
+    backend = active.get("embedding_backend") or get_settings().embedding_backend
     if backend == "bge" and not runtime_config.vector_deps_available():
         # 配置可能是旧版本后台写下的，镜像里没有 chromadb/sentence_transformers。
         # 启动阶段不能为此崩掉，回落关键词检索并把配置收敛回 keyword。

@@ -25,6 +25,7 @@ import type {
   IncidentOverview,
   KnowledgeSource,
   MetricRow,
+  ModelCard,
   PageData,
   Plan,
   PlanSummary,
@@ -144,6 +145,15 @@ export const adminApi = {
   runtime: () => api<RuntimeConfig>('/admin/runtime'),
   setRuntime: (payload: Partial<RuntimeConfig>) =>
     api<RuntimeConfig>('/admin/runtime', { method: 'PATCH', body: payload }),
+  models: () => api<{ models: ModelCard[]; active_model_id: string }>('/admin/models'),
+  createModel: (payload: Partial<ModelCard> & { model: string; api_key?: string }) =>
+    api<ModelCard>('/admin/models', { method: 'POST', body: payload }),
+  updateModel: (id: string, payload: Partial<ModelCard> & { api_key?: string }) =>
+    api<ModelCard>(`/admin/models/${encodeURIComponent(id)}`, { method: 'PATCH', body: payload }),
+  deleteModel: (id: string) =>
+    api<null>(`/admin/models/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  activateModel: (id: string) =>
+    api<ModelCard>(`/admin/models/${encodeURIComponent(id)}/activate`, { method: 'POST', body: {} }),
   agents: () => api<AgentStatus[]>('/admin/agents'),
   setAgentConfig: (name: string, payload: AgentModelConfig) =>
     api<{ name: string; label: string; model_config: AgentModelConfig }>(
@@ -259,6 +269,8 @@ export const planApi = {
   cancel: (id: string) => api<null>(`/plans/${id}/cancel`, { body: {} }),
   checkin: (taskId: string, status: string, feedback?: string) =>
     api<{ id: string; status: string }>(`/tasks/${taskId}/checkins`, { body: { status, feedback } }),
+  updateDayMeals: (planId: string, date: string, payload: { note?: string }) =>
+    api<Plan>(`/plans/${planId}/days/${date}/meals`, { method: 'PATCH', body: payload }),
   patchTask: (
     taskId: string,
     // 时间传 null 表示清空，省略字段表示不改，两者含义不同

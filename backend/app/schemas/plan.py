@@ -121,6 +121,12 @@ class CheckinOut(BaseModel):
     checkin_at: datetime
 
 
+class DayMealsIn(BaseModel):
+    """单日饮食修改的输入。note 只是给模型的额外说明，不参与校验。"""
+
+    note: str | None = Field(default=None, max_length=200)
+
+
 class TaskPatchIn(BaseModel):
     scheduled_date: date | None = None
     scheduled_time: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")

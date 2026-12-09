@@ -7,9 +7,12 @@ import { buildRadar, nearestVertex, type RadarAxisInput } from '@/components/rad
 // 等级只是画图刻度，风险高低由后端决定，前端不改判定。
 const props = defineProps<{ dimensions: RadarAxisInput[] }>()
 
-const HEIGHT = 280
+// 高度不写死，按容器宽算：宽高比约 1.4:1，最矮 220px，避免窄屏被压成一条线
+const RATIO = 1.4
+const MIN_HEIGHT = 220
 const holder = ref<HTMLDivElement | null>(null)
 const width = ref(0)
+const height = ref(280)
 const active = ref<number | null>(null)
 const fillId = `radar-fill-${useId()}`
 
@@ -19,9 +22,13 @@ onMounted(() => {
   const element = holder.value
   if (!element) return
   width.value = element.clientWidth
+  height.value = Math.max(MIN_HEIGHT, Math.round(element.clientWidth / RATIO))
   observer = new ResizeObserver((entries) => {
     const next = entries[0]?.contentRect.width ?? 0
-    if (next > 0) width.value = next
+    if (next > 0) {
+      width.value = next
+      height.value = Math.max(MIN_HEIGHT, Math.round(next / RATIO))
+    }
   })
   observer.observe(element)
 })
@@ -32,7 +39,7 @@ onBeforeUnmount(() => {
 })
 
 const layout = computed(() =>
-  buildRadar(props.dimensions, { width: width.value || 420, height: HEIGHT }),
+  buildRadar(props.dimensions, { width: width.value || 420, height: height.value }),
 )
 const hovered = computed(() => (active.value === null ? null : layout.value.axes[active.value] ?? null))
 
@@ -60,7 +67,7 @@ function handleMove(event: PointerEvent) {
   <div
     ref="holder"
     class="relative w-full"
-    :style="{ height: `${HEIGHT}px` }"
+    :style="{ height: `${height}px` }"
     @pointermove="handleMove"
     @pointerleave="active = null"
   >
@@ -68,7 +75,7 @@ function handleMove(event: PointerEvent) {
       v-if="layout.axes.length"
       class="block mx-auto"
       :width="layout.cx * 2"
-      :height="HEIGHT"
+      :height="height"
       role="img"
       aria-label="五维风险雷达图"
     >

@@ -159,6 +159,7 @@ NO_MODEL: dict[str, str] = {
     "ServiceStatus": "GET /health/services 在端点里直接拼 dict，运行时见 test_admin_service_status_keys",
     "SecurityIncident": "security_repo.as_dict 拼 dict，运行时见 test_security_incident_keys",
     "RuntimeConfig": "runtime_config.snapshot 拼 dict，运行时见 test_admin_runtime_keys",
+    "ModelCard": "模型卡片：runtime_config.list_models 拼 dict，密钥只回 api_key_configured 布尔",
     "AgentStatus": "admin_service.agent_status 拼 dict，运行时见 test_admin_agent_keys",
     "AgentModelConfig": "AgentStatus.model_config 的内嵌结构，runtime_config 原样回填，无独立模型",
     "AdminOverview": "admin_repo.overview_counts 拼 dict，运行时见 test_admin_overview_keys",

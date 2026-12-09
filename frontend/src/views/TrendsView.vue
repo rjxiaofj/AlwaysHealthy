@@ -4,6 +4,8 @@ import { computed, onMounted, ref } from 'vue'
 import { trackingApi, wearableApi } from '@/api'
 import type { FeedbackRecord, MetricRow, PendingReading, Trend, WearableDevice, WearableStatus } from '@/api/types'
 import type { Bluetooth as BluetoothApi } from '@/types/bluetooth'
+import AppIcon from '@/components/AppIcon.vue'
+import DeviceGuidePopover from '@/components/DeviceGuidePopover.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import MultiTrendChart from '@/components/MultiTrendChart.vue'
 import TrendChart from '@/components/TrendChart.vue'
@@ -281,6 +283,7 @@ const providerTabs = [
 type ProviderKey = (typeof providerTabs)[number]['key']
 
 const provider = ref<ProviderKey>('huawei')
+const guideOpen = ref(false)
 const huawei = ref<WearableStatus | null>(null)
 const xiaomi = ref<WearableStatus | null>(null)
 const devices = ref<WearableDevice[]>([])
@@ -697,7 +700,7 @@ onMounted(() => {
         </div>
       </div>
 
-      <div class="mt-3 flex flex-wrap gap-2">
+      <div class="mt-3 flex flex-wrap items-center gap-2">
         <button
           v-for="tab in providerTabs"
           :key="tab.key"
@@ -708,6 +711,13 @@ onMounted(() => {
         >
           {{ tab.label }}
         </button>
+        <div class="relative ml-auto">
+          <button class="btn btn-ghost !px-3 !py-1 text-[11px]" type="button" @click="guideOpen = !guideOpen">
+            怎么接
+            <AppIcon name="chevron-right" :size="12" class="rotate-90" />
+          </button>
+          <DeviceGuidePopover v-if="guideOpen" :provider="provider" @close="guideOpen = false" />
+        </div>
       </div>
 
       <!-- 华为：Health Kit 授权，只读步数 -->

@@ -3,6 +3,8 @@ import re
 from app.agents import data_collector
 
 KEYWORDS = {
+    # 从零生成计划：用户说「做一份计划」「增肌计划」这类，没有现成计划可调整
+    "plan_create": ("生成计划", "做一份计划", "制定计划", "增肌计划", "减脂计划", "安排计划", "定制计划"),
     "plan_adjust": ("调整计划", "改计划", "换计划", "计划太长", "计划太短", "重新制定"),
     "tracking": ("打卡", "任务", "执行情况", "跟踪", "完成情况", "今天要做什么"),
     "report": ("报告", "历史记录", "上次评估"),
@@ -25,6 +27,7 @@ KEYWORDS = {
 }
 
 INTENT_STAGE = {
+    "plan_create": "plan_create",
     "assessment": "health_assessment",
     "tracking": "health_tracking",
     "report": "report_query",
@@ -138,7 +141,7 @@ def _is_greeting(text: str) -> bool:
 
 def detect(text: str) -> str:
     # 明确的行为意图优先：用户说「评估/调整计划/打卡/报告」时不必再猜
-    for intent in ("plan_adjust", "tracking", "report", "assessment"):
+    for intent in ("plan_create", "plan_adjust", "tracking", "report", "assessment"):
         if any(word in text for word in KEYWORDS[intent]):
             return intent
     # 用户直接报了一串身体数据时按评估处理，不必等他说出评估两个字。

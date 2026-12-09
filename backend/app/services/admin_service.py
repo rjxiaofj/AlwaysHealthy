@@ -393,7 +393,7 @@ async def todo_summary(session: AsyncSession) -> dict:
 
     risks: list[dict] = []
     snapshot = runtime_config.snapshot()
-    if not snapshot.get("llm_api_key"):
+    if not snapshot.get("llm_api_key_configured"):
         risks.append(
             {"key": "llm_key", "label": "模型未配置密钥", "detail": "咨询链路会退化成规则回答", "to": "/admin/runtime"}
         )
@@ -671,34 +671,72 @@ def get_runtime() -> dict:
     return runtime_config.snapshot()
 
 
+def _audit_runtime(actor: User, session: AsyncSession, action: str, detail: str, request_id: str) -> None:
+    # 模型参数是敏感配置，审计只记「改了哪张卡片」，绝不记 key 明文
+    chat_repo.audit(
+        session,
+        actor_user_id=actor.id,
+        action=action,
+        resource_type="runtime_config",
+        resource_id=detail,
+        result="success",
+        request_id=request_id,
+    )
+
+
 def set_runtime(*, actor: User, session: AsyncSession, payload, request_id: str) -> dict:
-    changes: list[str] = []
-    pending = {
+    """兼容旧接口：只改当前激活模型的三个字段。"""
+    patch = {
         field: getattr(payload, field)
         for field in ("llm_model", "llm_api_key", "embedding_backend")
         if getattr(payload, field) is not None
     }
-    # 先整体校验再写：一次提交里改了模型又切 bge，bge 不可用不能留下前半截配置
-    for field, value in pending.items():
-        try:
-            runtime_config.validate_value(field, value)
-        except ValueError as exc:
-            raise Conflict(str(exc)) from exc
-    for field, value in pending.items():
-        runtime_config.set_and_persist(field, value)
-        changes.append(field)
-    if changes:
-        # 模型参数是敏感配置，审计只记「改了哪些字段」，绝不记 key 明文
-        chat_repo.audit(
-            session,
-            actor_user_id=actor.id,
-            action="update_runtime_config",
-            resource_type="runtime_config",
-            resource_id=",".join(changes),
-            result="success",
-            request_id=request_id,
-        )
+    if patch.get("llm_api_key") == "":
+        patch.pop("llm_api_key")
+    if "llm_model" in patch:
+        patch["model"] = patch.pop("llm_model")
+    try:
+        runtime_config.update_model(runtime_config.active_model_id(), patch)
+    except ValueError as exc:
+        raise Conflict(str(exc)) from exc
+    _audit_runtime(actor, session, "update_runtime_config", runtime_config.active_model_id(), request_id)
     return runtime_config.snapshot()
+
+
+def create_model(*, actor: User, session: AsyncSession, payload: dict, request_id: str) -> dict:
+    try:
+        created = runtime_config.create_model(payload)
+    except ValueError as exc:
+        raise Conflict(str(exc)) from exc
+    _audit_runtime(actor, session, "create_model", created["id"], request_id)
+    return created
+
+
+def update_model(*, actor: User, session: AsyncSession, model_id: str, payload: dict, request_id: str) -> dict:
+    try:
+        updated = runtime_config.update_model(model_id, payload)
+    except ValueError as exc:
+        raise Conflict(str(exc)) from exc
+    _audit_runtime(actor, session, "update_model", model_id, request_id)
+    return updated
+
+
+def delete_model(*, actor: User, session: AsyncSession, model_id: str, request_id: str) -> str:
+    try:
+        runtime_config.delete_model(model_id)
+    except ValueError as exc:
+        raise Conflict(str(exc)) from exc
+    _audit_runtime(actor, session, "delete_model", model_id, request_id)
+    return model_id
+
+
+def activate_model(*, actor: User, session: AsyncSession, model_id: str, request_id: str) -> dict:
+    try:
+        model = runtime_config.activate_model(model_id)
+    except ValueError as exc:
+        raise Conflict(str(exc)) from exc
+    _audit_runtime(actor, session, "activate_model", model_id, request_id)
+    return model
 
 
 def agent_status(graph_service) -> list[dict]:

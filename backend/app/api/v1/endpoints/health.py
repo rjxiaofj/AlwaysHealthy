@@ -45,9 +45,9 @@ async def services(request: Request, user: User = Depends(admin_user)):
         request,
         {
             "checkpointer": settings.checkpointer,
-            "embedding_backend": runtime_config.get("embedding_backend", settings.embedding_backend),
-            "llm_configured": bool(runtime_config.get("llm_api_key", settings.llm_api_key)),
-            "llm_model": runtime_config.get("llm_model", settings.llm_model),
+            "embedding_backend": runtime_config.active_model().get("embedding_backend") or settings.embedding_backend,
+            "llm_configured": bool(runtime_config.get_secret("llm_api_key", settings.llm_api_key)),
+            "llm_model": runtime_config.active_model().get("model") or settings.llm_model,
             "graph_loaded": getattr(request.app.state, "graph_service", None) is not None,
         },
     )

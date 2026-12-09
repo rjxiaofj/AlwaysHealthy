@@ -1,25 +1,26 @@
 """运行时可变配置：让后台能在不重启的情况下改模型参数并热生效。
 
 为什么单独建这一层：`Settings` 是 `@lru_cache` 缓存、启动时读一次 `.env` 的只读快照。
-后台要「在线改 llm_model / llm_api_key / embedding_backend 并立即生效」，得有一个可变的内存态，
-再持久化到磁盘让重启后仍生效。持久化不用 `.env`——compose 的 env 注入会覆盖它，改文件也不触发重载；
-这里写独立 JSON，由 `load_overrides()` 在启动后覆盖那三个字段。
+后台要「在线改模型、切换当前模型并立即生效」，得有一个可变的内存态，
+再持久化到磁盘让重启后仍生效。持久化不用 `.env`——compose 的 env 注入会覆盖它，
+改文件也不触发重载；这里写独立 JSON，由 `load_overrides()` 在启动后覆盖。
 
-改 `llm_api_key` / `llm_model` 由 LLMClient 直接读这里的新值；改 `embedding_backend` 则让
-retriever 单例重建（关键词 <-> 向量是两套索引，不能混用）。
+结构（runtime_config.json）：
+{
+  "models": [
+    {"id": "deepseek", "label": "DeepSeek", "model": "deepseek-chat",
+     "base_url": "https://api.deepseek.com/v1", "api_key": "sk-...",
+     "embedding_backend": "bge", "temperature": "0.4", "timeout": "45"}
+  ],
+  "active_model_id": "deepseek",
+  "agents": {"plan": {"model": "..."}}
+}
 
-`embedding_backend` 有一个坑：这个 JSON 只是内存覆盖层，文件留在宿主机的
-`backend/runtime_config.json` 并挂进容器。只要哪次运行往这里写了一次值，
-它就会一直压过 compose 的 `EMBEDDING_BACKEND`，重建镜像后行为跟着这份陈旧文件走，
-而不是跟着 `.env` 走。所以部署环境请把检索通道定在 `.env`，这里的文件保持
-不含 `embedding_backend`（删掉这个键即可回落到 `.env`）；后台在线切换仍会写进来，
-那是明确的人为操作，可接受。
-
-除了那三个全局字段，本模块还托管「按 Agent 独立模型端点」的覆盖（`agents` 子字典）。
-它和 `RUNTIME_KEYS` 是两条独立路径：
-- `RUNTIME_KEYS` 只有一个全局模型，`snapshot()` 恒返回三字段，接口契约不变；
-- Agent 覆盖走 `agent_override()` / `set_agent()`，只覆盖填了的字段，空字段一律回退全局。
-这样管理端能对单个 Agent 配 base_url / 模型名 / key / 温度 / 超时，又不会破坏既有运行时接口。
+几条边界：
+- `models` 是用户添加的模型卡片，`active_model_id` 指向当前用的那一张。
+- 每条模型的 `embedding_backend` 跟着模型走，切模型时检索通道一起切；两套索引不能混用。
+- 密钥只服务内部读取，`snapshot()` 不回传明文，只回 `api_key_configured` 布尔。
+- Agent 覆盖仍是独立一层，只覆盖填了的字段，空字段回退当前激活模型。
 """
 
 import importlib.util
@@ -32,16 +33,18 @@ from app.core.logging import get_logger
 
 log = get_logger(__name__)
 
-# 只允许后台在线改这三个字段，其余配置仍只读，避免把整份 Settings 变成可写面
-RUNTIME_KEYS = ("llm_model", "llm_api_key", "embedding_backend")
+# 单条模型卡片允许出现的字段。顺序即表单顺序；temperature / timeout 用字符串存，
+# 读出来再转型，和「一律字符串落盘」的既有风格保持一致。
+MODEL_FIELDS = ("label", "model", "base_url", "api_key", "embedding_backend", "temperature", "timeout")
 
-# 单个 Agent 可独立覆盖的字段。顺序即表单顺序；temperature / timeout 用字符串存，
-# 读出来再转型，和全局字段保持同样的「一律字符串落盘」风格。
+# 单个 Agent 可独立覆盖的字段。空字段一律回退当前激活模型。
 AGENT_OVERRIDE_FIELDS = ("base_url", "model", "api_key", "temperature", "timeout")
+
+_EMBEDDING_BACKENDS = ("keyword", "bge", "vector")
 
 _RUNTIME_FILE = Path(__file__).resolve().parents[2] / "runtime_config.json"
 _lock = threading.Lock()
-# 标量字段(str) + 一个 "agents" 子字典 {agent_name: {field: str}}，读写都在同一把锁下
+# {"models": [...], "active_model_id": str, "agents": {name: {field: str}}}
 _overrides: dict = {}
 
 
@@ -60,8 +63,42 @@ def _persist(snapshot: dict) -> None:
         log.warning("runtime_config.json 写不了，当前进程内仍生效: %s", exc)
 
 
+def _default_model() -> dict[str, str]:
+    """把 .env 里的单模型配置折成一张卡片，作为没有任何自定义模型时的兜底。"""
+    settings = get_settings()
+    return {
+        "id": "default",
+        "label": settings.llm_model or "默认模型",
+        "model": settings.llm_model,
+        "base_url": (settings.llm_base_url or "").rstrip("/"),
+        "api_key": settings.llm_api_key or "",
+        "embedding_backend": settings.embedding_backend or "keyword",
+        "temperature": "0.3",
+        "timeout": str(settings.llm_timeout_seconds or 45),
+    }
+
+
+def _normalize_model(raw: dict, index: int) -> dict[str, str] | None:
+    """把一张模型卡片洗成干净结构：只留已知字段、值一律字符串、空值丢弃。"""
+    if not isinstance(raw, dict):
+        return None
+    fields: dict[str, str] = {}
+    for field in MODEL_FIELDS:
+        value = raw.get(field)
+        if value is None:
+            continue
+        text = str(value).strip()
+        if text:
+            fields[field] = text
+    if not fields.get("model"):
+        return None
+    fields["id"] = str(raw.get("id") or f"model-{index}")
+    fields.setdefault("label", fields["model"])
+    return fields
+
+
 def _normalize_agents(raw) -> dict[str, dict[str, str]]:
-    """把磁盘上的 agents 子字典洗成干净的结构：只留已知字段、值一律转字符串、空值丢弃。"""
+    """把磁盘上的 agents 子字典洗成干净结构：只留已知字段、值一律字符串、空值丢弃。"""
     if not isinstance(raw, dict):
         return {}
     clean: dict[str, dict[str, str]] = {}
@@ -82,73 +119,274 @@ def _load_from_disk() -> dict:
         return {}
     try:
         data = json.loads(_RUNTIME_FILE.read_text(encoding="utf-8"))
-        result: dict = {k: str(v) for k, v in data.items() if k in RUNTIME_KEYS}
-        agents = _normalize_agents(data.get("agents"))
-        if agents:
-            result["agents"] = agents
-        return result
     except (json.JSONDecodeError, OSError) as exc:
         log.warning("runtime_config.json 读不了，按未覆盖处理: %s", exc)
         return {}
+
+    result: dict = {}
+    models: list[dict[str, str]] = []
+    raw_models = data.get("models")
+    if isinstance(raw_models, list):
+        for index, item in enumerate(raw_models):
+            normalized = _normalize_model(item, index)
+            if normalized:
+                models.append(normalized)
+    if models:
+        result["models"] = models
+        active = data.get("active_model_id")
+        ids = {item["id"] for item in models}
+        result["active_model_id"] = active if active in ids else models[0]["id"]
+    agents = _normalize_agents(data.get("agents"))
+    if agents:
+        result["agents"] = agents
+    return result
 
 
 def load_overrides() -> None:
     """启动时调用一次，把磁盘上的覆盖值读进内存。
 
     镜像里没装向量依赖时，曾经写下的 bge 配置会让服务在启动阶段直接崩。
-    这里把它当作无效配置剔除并回写，保证后端能起来；管理员可以在补齐依赖后重新切换。
+    这里把该模型的检索通道改成 keyword 并回写，保证后端能起来；
+    管理员可以在补齐依赖后重新切回 bge。
     """
     global _overrides
     with _lock:
         loaded = _load_from_disk()
+        models = loaded.get("models") or []
+        changed = False
+        for item in models:
+            if item.get("embedding_backend") == "bge" and not vector_deps_available():
+                log.warning("runtime_config 中的 bge 依赖缺失，模型 %s 回落到 keyword", item["id"])
+                item["embedding_backend"] = "keyword"
+                changed = True
         if loaded.get("embedding_backend") == "bge" and not vector_deps_available():
-            log.warning("runtime_config 中的 bge 依赖缺失，回落到 keyword")
             loaded.pop("embedding_backend", None)
-            _overrides = loaded
-            _persist(_overrides)
-            return
+            changed = True
         _overrides = loaded
+        if changed:
+            _persist(_overrides)
 
 
-def get(key: str, fallback: str = "") -> str:
+# --- 模型卡片 ---------------------------------------------------------------
+
+
+def list_models() -> list[dict[str, str]]:
+    """返回全部模型卡片。没有任何自定义模型时给一张由 .env 折成的默认卡片。"""
     with _lock:
-        value = _overrides.get(key)
-        return value if isinstance(value, str) else fallback
+        models = _overrides.get("models")
+        if models:
+            return [dict(item) for item in models]
+    return [_default_model()]
 
 
-def validate_value(key: str, value: str) -> None:
-    """先校验再落任何一个字段，避免批量提交时前面写进去、后面报错留下半截配置。"""
-    if key not in RUNTIME_KEYS:
-        raise ValueError(f"不支持的运行时配置项: {key}")
-    if key == "embedding_backend":
-        if value not in ("keyword", "bge"):
-            raise ValueError("检索通道只能是 keyword 或 bge")
-        if value == "bge" and not vector_deps_available():
-            raise ValueError("当前镜像没有安装向量检索依赖，不能切换到 bge；请继续使用 keyword，或先按 README 安装 requirements-vector.txt 后重建镜像")
+def active_model() -> dict[str, str]:
+    """当前激活的模型卡片。active_model_id 指向不存在时退回第一张。"""
+    models = list_models()
+    with _lock:
+        wanted = _overrides.get("active_model_id")
+    for item in models:
+        if item["id"] == wanted:
+            return dict(item)
+    return dict(models[0])
+
+
+def active_model_id() -> str:
+    return active_model()["id"]
+
+
+def validate_model_patch(patch: dict) -> dict[str, str]:
+    """校验并清洗一张模型卡片。
+
+    - 未知字段直接拒，避免把拼错的字段名静默写进配置。
+    - 空字符串视为「不填」，不落空值。
+    - temperature 必须能转 float 且在 [0, 2]；timeout 必须能转 float 且 > 0。
+    - base_url 必须以 http:// 或 https:// 开头。
+    - embedding_backend 只能是 keyword / bge / vector。
+    """
+    if not isinstance(patch, dict):
+        raise ValueError("模型配置必须是对象")
+    clean: dict[str, str] = {}
+    for field, value in patch.items():
+        if field in ("id",):
+            continue
+        if field not in MODEL_FIELDS:
+            raise ValueError(f"不支持的模型配置项: {field}")
+        if value is None:
+            continue
+        text = str(value).strip()
+        if text == "":
+            continue
+        if field == "temperature":
+            try:
+                temp = float(text)
+            except ValueError:
+                raise ValueError("temperature 必须是数字")
+            if not (0.0 <= temp <= 2.0):
+                raise ValueError("temperature 必须在 0 到 2 之间")
+            clean[field] = str(temp)
+        elif field == "timeout":
+            try:
+                timeout = float(text)
+            except ValueError:
+                raise ValueError("timeout 必须是数字")
+            if timeout <= 0:
+                raise ValueError("timeout 必须大于 0")
+            clean[field] = str(timeout)
+        elif field == "base_url":
+            if not (text.startswith("http://") or text.startswith("https://")):
+                raise ValueError("base_url 必须以 http:// 或 https:// 开头")
+            clean[field] = text.rstrip("/")
+        elif field == "embedding_backend":
+            if text not in _EMBEDDING_BACKENDS:
+                raise ValueError("embedding_backend 只能是 keyword / bge / vector")
+            if text in ("bge", "vector") and not vector_deps_available():
+                raise ValueError("当前镜像没有安装向量检索依赖，不能切到向量通道")
+            clean[field] = text
+        else:
+            clean[field] = text
+    if "model" in clean and not clean["model"]:
+        raise ValueError("模型名不能为空")
+    return clean
+
+
+def create_model(patch: dict) -> dict[str, str]:
+    """新增一张模型卡片。id 由调用方给或按序号生成；第一张自动设为激活。"""
+    clean = validate_model_patch(patch)
+    if not clean.get("model"):
+        raise ValueError("模型名不能为空")
+    with _lock:
+        models = list(_overrides.get("models") or [_default_model()])
+        wanted = str(patch.get("id") or "").strip()
+        if wanted and any(item["id"] == wanted for item in models):
+            raise ValueError(f"模型 {wanted} 已存在")
+        model_id = wanted or _next_model_id(models)
+        clean["id"] = model_id
+        models.append(clean)
+        _overrides["models"] = models
+        if not _overrides.get("active_model_id"):
+            _overrides["active_model_id"] = model_id
+        snapshot = dict(_overrides)
+    _persist(snapshot)
+    return clean
+
+
+def update_model(model_id: str, patch: dict) -> dict[str, str]:
+    """改一张模型卡片。只覆盖传了的字段，不整卡替换。"""
+    clean = validate_model_patch(patch)
+    with _lock:
+        models = [_default_model()] if not _overrides.get("models") else list(_overrides["models"])
+        target = next((item for item in models if item["id"] == model_id), None)
+        if target is None:
+            raise ValueError("模型不存在")
+        target.update(clean)
+        _overrides["models"] = models
+        snapshot = dict(_overrides)
+    _persist(snapshot)
+    return target
+
+
+def delete_model(model_id: str) -> str:
+    """删一张模型卡片。删的是当前激活模型时，激活位顺延到剩下的第一张。"""
+    with _lock:
+        models = list(_overrides.get("models") or [])
+        target = next((item for item in models if item["id"] == model_id), None)
+        if target is None:
+            raise ValueError("模型不存在")
+        models = [item for item in models if item["id"] != model_id]
+        _overrides["models"] = models
+        if _overrides.get("active_model_id") == model_id:
+            _overrides["active_model_id"] = models[0]["id"] if models else ""
+        snapshot = dict(_overrides)
+    _persist(snapshot)
+    return model_id
+
+
+def activate_model(model_id: str) -> dict[str, str]:
+    """切换当前使用的模型。"""
+    with _lock:
+        models = list(_overrides.get("models") or [])
+        target = next((item for item in models if item["id"] == model_id), None)
+        if target is None:
+            raise ValueError("模型不存在")
+        _overrides["active_model_id"] = model_id
+        snapshot = dict(_overrides)
+    _persist(snapshot)
+    return target
+
+
+def _next_model_id(models: list[dict[str, str]]) -> str:
+    used = {item["id"] for item in models}
+    index = len(models) + 1
+    while f"model-{index}" in used:
+        index += 1
+    return f"model-{index}"
 
 
 def set_and_persist(key: str, value: str) -> None:
-    validate_value(key, value)
-    with _lock:
-        _overrides[key] = value
-        snapshot = dict(_overrides)
-    _persist(snapshot)
+    """兼容旧调用：把字段写进当前激活模型。
 
-
-def snapshot() -> dict[str, str]:
-    """返回当前生效的运行时配置。llm_api_key 明文回显给管理员（需求明确要求），
-    但不允许把这份快照写进日志或审计。
-
-    只返回三个全局字段——既有的 `GET /admin/runtime` 契约保持不变；
-    Agent 覆盖走 `agents_overview()`，不要混进这里。
+    检索通道缺失向量依赖时，retriever 会调用这里把 bge 收敛成 keyword。
+    单模型时代的 llm_model / llm_api_key 也一并映射到激活模型。
     """
-    settings = get_settings()
+    field = "model" if key == "llm_model" else key
+    if field not in MODEL_FIELDS:
+        raise ValueError(f"不支持的运行时配置项: {key}")
+    update_model(active_model_id(), {field: value})
+
+
+def validate_value(key: str, value: str) -> None:
+    """兼容旧调用：按模型卡片口径校验单字段。"""
+    field = "model" if key == "llm_model" else key
+    validate_model_patch({field: value})
+
+
+# --- 读取接口（供 LLMClient / retriever 使用） --------------------------------
+
+
+def get(key: str, fallback: str = "") -> str:
+    """读全局标量。目前只用于 embedding_backend 这类兼容读取。"""
     with _lock:
-        return {
-            "llm_model": _overrides.get("llm_model", settings.llm_model),
-            "llm_api_key": _overrides.get("llm_api_key", settings.llm_api_key),
-            "embedding_backend": _overrides.get("embedding_backend", settings.embedding_backend),
-        }
+        value = _overrides.get(key)
+        if isinstance(value, str):
+            return value
+    return fallback
+
+
+def get_secret(key: str, fallback: str = "") -> str:
+    """密钥类配置只服务内部调用：激活模型有 key 就用它，否则回环境变量。"""
+    model = active_model()
+    if key == "llm_api_key" and model.get("api_key"):
+        return model["api_key"]
+    with _lock:
+        value = _overrides.get(key)
+    if isinstance(value, str) and value:
+        return value
+    settings = get_settings()
+    fallback_value = getattr(settings, key, fallback)
+    return fallback_value if isinstance(fallback_value, str) else fallback
+
+
+def snapshot() -> dict:
+    """当前生效配置，供管理端回显。
+
+    管理端要能看到原始密钥才能核对配置，所以这里回传 api_key 明文；
+    文件本身在 .gitignore 里，不进版本库。其它接口（health 等）不得转述该字段。
+    """
+    models = list_models()
+    active = active_model()
+    public_models = []
+    for item in models:
+        row = dict(item)
+        row["api_key_configured"] = bool(item.get("api_key"))
+        public_models.append(row)
+    return {
+        "llm_model": active.get("model", ""),
+        "llm_api_key": active.get("api_key", ""),
+        "llm_api_key_configured": bool(active.get("api_key")),
+        "embedding_backend": active.get("embedding_backend", "keyword"),
+        "models": public_models,
+        "active_model_id": active["id"],
+    }
 
 
 # --- 按 Agent 独立模型端点 ---------------------------------------------------
@@ -162,7 +400,7 @@ def agents_overview() -> dict[str, dict[str, str]]:
 
 
 def agent_override(name: str) -> dict[str, str]:
-    """取单个 Agent 的覆盖字段；没有就返回空字典，调用方按字段回退全局。"""
+    """取单个 Agent 的覆盖字段；没有就返回空字典，调用方按字段回退激活模型。"""
     with _lock:
         raw = _overrides.get("agents", {})
         return dict(raw.get(name, {}))

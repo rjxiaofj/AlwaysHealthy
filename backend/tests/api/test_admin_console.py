@@ -598,7 +598,14 @@ async def test_runtime_config_read_and_update(client, monkeypatch) -> None:
 
     read = await client.get("/api/v1/admin/runtime", headers=_headers(tokens))
     assert read.status_code == 200
-    assert set(read.json()["data"]) == {"llm_model", "llm_api_key", "embedding_backend"}
+    data = read.json()["data"]
+    assert {"llm_model", "llm_api_key_configured", "embedding_backend"} <= set(data)
+    assert isinstance(data["llm_api_key_configured"], bool)
+    # 多模型结构：models 列表 + active_model_id。管理端要核对配置，回显原始密钥；
+    # 该密钥只存在于忽略提交的 runtime_config.json，不进版本库
+    assert isinstance(data["models"], list) and data["models"]
+    assert data["active_model_id"]
+    assert all("api_key_configured" in item for item in data["models"])
 
     update = await client.patch(
         "/api/v1/admin/runtime",
@@ -608,10 +615,10 @@ async def test_runtime_config_read_and_update(client, monkeypatch) -> None:
     assert update.status_code == 200
     assert update.json()["data"]["llm_model"] == "gpt-4o"
 
-    # 内存态与磁盘都已更新
-    assert runtime_config.get("llm_model") == "gpt-4o"
+    # 内存态与磁盘都已更新：激活模型卡片同步改了
+    assert runtime_config.active_model()["model"] == "gpt-4o"
     # 清理，避免污染其它用例
-    runtime_config.set_and_persist("llm_model", "deepseek-chat")
+    runtime_config.update_model(runtime_config.active_model_id(), {"model": "deepseek-chat"})
 
 
 async def test_runtime_config_rejects_unknown_field(client, monkeypatch) -> None:

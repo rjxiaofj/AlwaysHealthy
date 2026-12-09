@@ -47,8 +47,10 @@ describe('会话卡片', () => {
     expect(mountItem({ last_message: '' }).text()).toContain('暂无消息')
   })
 
-  it('标题首字做头像占位，长标题截断不撑破侧栏', () => {
+  it('标题直接顶格，不再为首字头像留位置', () => {
     const wrapper = mountItem({ title: '睡眠质量很差怎么调' })
-    expect(wrapper.text()).toContain('睡')
+    expect(wrapper.text()).toContain('睡眠质量很差怎么调')
+    // 首字头像块已删除，结构里不再有 28px 的独立头像块
+    expect(wrapper.find('.conversation-item > span[aria-hidden="true"]').exists()).toBe(false)
   })
 })

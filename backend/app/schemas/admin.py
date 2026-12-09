@@ -33,6 +33,31 @@ class RuntimePatchIn(BaseModel):
     embedding_backend: Literal["keyword", "bge"] | None = None
 
 
+class ModelIn(BaseModel):
+    """一张模型卡片。id 由后端生成或前端传入；密钥只进不出。"""
+
+    id: str | None = None
+    label: str | None = None
+    model: str
+    base_url: str | None = None
+    api_key: str | None = None
+    embedding_backend: Literal["keyword", "bge", "vector"] | None = None
+    temperature: str | None = None
+    timeout: str | None = None
+
+
+class ModelPatchIn(BaseModel):
+    """模型卡片的部分更新。字段不出现表示不改，空串表示清空。"""
+
+    label: str | None = None
+    model: str | None = None
+    base_url: str | None = None
+    api_key: str | None = None
+    embedding_backend: Literal["keyword", "bge", "vector"] | None = None
+    temperature: str | None = None
+    timeout: str | None = None
+
+
 class AgentConfigPatchIn(BaseModel):
     """单个 Agent 的独立模型端点覆盖。
 

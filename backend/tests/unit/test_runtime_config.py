@@ -26,7 +26,7 @@ def test_set_bge_rejected_without_vector_deps(monkeypatch) -> None:
 
 
 def test_set_unknown_embedding_backend_rejected() -> None:
-    with pytest.raises(ValueError, match="keyword 或 bge"):
+    with pytest.raises(ValueError, match="keyword / bge / vector"):
         runtime_config.set_and_persist("embedding_backend", "faiss")
 
 
@@ -39,16 +39,31 @@ def test_validate_does_not_write_anything(monkeypatch) -> None:
 
 def test_load_drops_stale_bge_when_deps_missing(monkeypatch, tmp_path) -> None:
     config_file = tmp_path / "runtime_config.json"
-    config_file.write_text(json.dumps({"embedding_backend": "bge", "llm_model": "deepseek-chat"}), encoding="utf-8")
+    config_file.write_text(
+        json.dumps(
+            {
+                "models": [
+                    {
+                        "id": "m1",
+                        "label": "deepseek",
+                        "model": "deepseek-chat",
+                        "embedding_backend": "bge",
+                    }
+                ],
+                "active_model_id": "m1",
+            }
+        ),
+        encoding="utf-8",
+    )
     monkeypatch.setattr(runtime_config, "_RUNTIME_FILE", config_file)
     monkeypatch.setattr(runtime_config, "vector_deps_available", lambda: False)
 
     runtime_config.load_overrides()
 
-    assert runtime_config.get("embedding_backend") == ""
-    assert runtime_config.get("llm_model") == "deepseek-chat"
+    active = runtime_config.active_model()
+    assert active["embedding_backend"] == "keyword"
     saved = json.loads(config_file.read_text(encoding="utf-8"))
-    assert "embedding_backend" not in saved
+    assert saved["models"][0]["embedding_backend"] == "keyword"
 
 
 # ---------- 按 Agent 独立模型端点 ----------
