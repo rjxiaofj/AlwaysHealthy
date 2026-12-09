@@ -14,6 +14,8 @@
   --color-border: rgba(35, 40, 50, 0.10);
   /* 页底改纯白后，卡片靠描边分界。描边从 6% 提到 12%，否则白卡压在白底上彻底消失 */
   --color-card-border: rgba(35, 40, 50, 0.12);
+  /* 外壳面板的描边比卡片还轻一档，这样卡片在面板里仍然是最实的一层 */
+  --color-panel-border: rgba(35, 40, 50, 0.08);
   --color-glass-border: rgba(255, 255, 255, 0.78);
   --color-shadow: rgba(25, 31, 43, 0.08);
   --color-surface-active: rgba(23, 25, 29, 0.06);
@@ -44,6 +46,7 @@
   --color-text-tertiary: #969eaa;
   --color-border: rgba(255, 255, 255, 0.1);
   --color-card-border: rgba(255, 255, 255, 0.1);
+  --color-panel-border: rgba(255, 255, 255, 0.06);
   --color-glass-border: rgba(255, 255, 255, 0.16);
   --color-shadow: rgba(0, 0, 0, 0.24);
   --color-surface-active: rgba(255, 255, 255, 0.1);
@@ -82,10 +85,21 @@ body {
   box-shadow: 0 1px 2px var(--color-shadow);
 }
 
+/* 浮球与浮层：唯一允许多一层 blur 的元素，因为它们悬空在内容之上。
+   阴影收小，靠描边与模糊分辨层级 */
+.glass-float {
+  background: var(--color-surface-glass-strong);
+  border: 1px solid var(--color-glass-border);
+  border-radius: 999px;
+  box-shadow: 0 4px 16px var(--color-shadow);
+  -webkit-backdrop-filter: blur(var(--glass-blur-card)) saturate(140%);
+  backdrop-filter: blur(var(--glass-blur-card)) saturate(140%);
+}
+
 /* 右栏外壳：与左栏同规格的圆角矩形，但不给底色与阴影。
    纯白页面上叠一层白底会让页内卡片失去层次，所以只留一圈描边框出边界 */
 .shell-panel {
-  border: 1px solid var(--color-card-border);
+  border: 1px solid var(--color-panel-border);
   border-radius: var(--radius-card);
   background: transparent;
 }
@@ -301,6 +315,29 @@ body {
 .chip.is-selected {
   background: var(--color-primary);
   color: var(--color-bg);
+}
+
+/* 来源 tab：从胶囊改成与其余控件同档的方角，选中态靠描边与底色，不靠胶囊形状 */
+.provider-tab {
+  border: 1px solid transparent;
+  border-radius: var(--radius-sub);
+  padding: 6px 12px;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  background: transparent;
+  cursor: pointer;
+  transition: background 160ms ease, color 160ms ease, border-color 160ms ease;
+}
+
+.provider-tab:hover {
+  background: var(--color-bg-secondary);
+}
+
+.provider-tab.is-active {
+  background: var(--color-card-surface);
+  border-color: var(--color-card-border);
+  color: var(--color-text-primary);
+  font-weight: 500;
 }
 
 /* 状态 chip 不用风险色，风险色只留给 RiskBadge 与评估结果 */

@@ -36,7 +36,7 @@ watch(
   <button
     ref="root"
     type="button"
-    class="glass-strong fixed right-5 top-4 z-30 flex h-11 touch-none items-center justify-center gap-2 shadow-lg transition-[width,padding] lg:right-7 lg:top-[120px]"
+    class="glass-float fixed right-5 top-4 z-30 flex h-11 touch-none items-center justify-center gap-2 transition-[width,padding] lg:right-7 lg:top-[120px]"
     :class="[
       unread ? 'rounded-full px-4' : 'w-11 rounded-full',
       dragging ? 'cursor-grabbing' : 'cursor-grab',

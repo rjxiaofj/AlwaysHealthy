@@ -114,7 +114,7 @@ onMounted(async () => {
       class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
       :class="mainScrolls ? 'shell-panel' : ''"
     >
-      <header class="flex shrink-0 items-center gap-3 px-4 py-3 lg:hidden" :style="{ borderBottom: '1px solid var(--color-card-border)' }">
+      <header class="flex shrink-0 items-center gap-3 px-4 py-3 lg:hidden" :style="{ borderBottom: '1px solid var(--color-panel-border)' }">
         <button class="btn btn-ghost !px-2" aria-label="打开菜单" @click="drawer = true">
           <AppIcon name="menu" />
         </button>

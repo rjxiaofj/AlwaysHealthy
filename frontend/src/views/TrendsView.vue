@@ -704,8 +704,8 @@ onMounted(() => {
         <button
           v-for="tab in providerTabs"
           :key="tab.key"
-          class="chip chip-btn"
-          :class="{ 'is-selected': provider === tab.key }"
+          class="provider-tab"
+          :class="{ 'is-active': provider === tab.key }"
           :aria-pressed="provider === tab.key"
           @click="provider = tab.key"
         >

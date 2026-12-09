@@ -681,7 +681,7 @@ onBeforeUnmount(() => {
             v-model="input"
             rows="1"
             class="field max-h-[120px] resize-none"
-            placeholder="输入健康描述或问题，可附带图片；Enter 发送，Shift + Enter 换行"
+            placeholder="描述症状或问题，可带图"
             :disabled="sending"
             @keydown="onKeydown"
           />
