@@ -48,7 +48,7 @@ watch(
     @pointerdown="onPointerDown"
     @click="onClick"
   >
-    <AppIcon name="bell" :size="19" />
+    <AppIcon name="bell" :size="16" />
     <span v-if="unread" class="whitespace-nowrap text-[12px] font-medium">
       待办 <span :style="{ color: 'var(--color-danger)' }">{{ unread }}</span>
     </span>

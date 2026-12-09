@@ -773,7 +773,7 @@ function goAudit() {
             <span class="text-[12px]" :style="{ color: 'var(--color-text-tertiary)' }">账号</span>
             <div v-for="item in accountStats" :key="item.label" class="flex items-baseline gap-2">
               <span class="text-[11px]" :style="{ color: 'var(--color-text-secondary)' }">{{ item.label }}</span>
-              <span class="text-[15px] font-semibold tabular-nums">{{ item.value }}</span>
+              <span class="text-[14px] font-semibold tabular-nums">{{ item.value }}</span>
             </div>
             <RouterLink to="/admin/accounts" class="ml-auto text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
               管理账号
@@ -960,7 +960,7 @@ function goAudit() {
                     <td class="border-b px-2 py-2 text-center" :style="{ borderColor: 'var(--color-border-subtle)' }">
                       <AppIcon
                         name="chevron-right"
-                        :size="13"
+                        :size="16"
                         class="audit-chevron"
                         :class="{ 'is-open': expandedAudit === item.id }"
                       />
@@ -1036,7 +1036,7 @@ function goAudit() {
               <div class="mt-4">
                 <div class="h-3 w-full overflow-hidden rounded-full" :style="{ background: 'var(--color-bg-secondary)' }">
                   <div
-                    class="h-full rounded-full transition-all"
+                    class="h-full rounded-full transition-[width] duration-200"
                     :style="{ width: `${resolutionPercent}%`, background: 'var(--color-success)' }"
                   />
                 </div>
@@ -1199,7 +1199,7 @@ function goAudit() {
                     :aria-label="keyVisible ? '隐藏密钥' : '显示密钥'"
                     @click="keyVisible = !keyVisible"
                   >
-                    <AppIcon :name="keyVisible ? 'sun' : 'moon'" :size="14" />
+                    <AppIcon :name="keyVisible ? 'sun' : 'moon'" :size="16" />
                   </button>
                 </div>
               </div>

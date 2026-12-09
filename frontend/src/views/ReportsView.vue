@@ -283,9 +283,9 @@ onUnmounted(() => {
     <transition name="fade">
       <div v-if="dialog" class="fixed inset-0 z-50 flex items-center justify-center p-4">
         <div class="absolute inset-0 bg-black/20" @click="closeCreate" />
-        <div class="glass-strong relative w-full max-w-[420px] rounded-[22px] p-5">
+        <div class="glass-strong relative w-full max-w-[420px] rounded-[16px] p-5">
           <div class="flex items-center justify-between gap-3">
-            <h2 class="text-[15px] font-semibold">新建报告记录</h2>
+            <h2 class="text-[14px] font-semibold">新建报告记录</h2>
             <button class="btn btn-ghost !px-2 !py-1" type="button" aria-label="关闭" @click="closeCreate">
               <AppIcon name="close" :size="16" />
             </button>

@@ -81,7 +81,7 @@ onBeforeUnmount(() => {
     <div class="flex items-center justify-between gap-2">
       <p class="text-[13px] font-medium">{{ rendered.title }}</p>
       <button class="btn btn-ghost !px-2" type="button" aria-label="关闭引导" @click="emit('close')">
-        <AppIcon name="close" :size="14" />
+        <AppIcon name="close" :size="16" />
       </button>
     </div>
 
@@ -97,7 +97,7 @@ onBeforeUnmount(() => {
       >
         <div class="flex items-center gap-2">
           <span
-            class="flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px]"
+            class="flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[11px]"
             :style="{
               background: index === step ? 'var(--color-primary)' : 'var(--color-bg-secondary)',
               color: index === step ? 'var(--color-bg)' : 'var(--color-text-secondary)',

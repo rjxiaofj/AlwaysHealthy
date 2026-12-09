@@ -44,7 +44,7 @@ function shortDate(value: string): string {
       <span
         v-for="item in days"
         :key="`label-${item.date}`"
-        class="min-w-0 flex-1 text-center text-[10px]"
+        class="min-w-0 flex-1 text-center text-[11px]"
         :style="{ color: 'var(--color-text-tertiary)' }"
       >
         {{ shortDate(item.date) }}

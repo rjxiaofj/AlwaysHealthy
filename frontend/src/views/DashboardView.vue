@@ -230,7 +230,7 @@ onMounted(load)
             <div class="mb-3 flex items-center gap-3">
               <div class="h-1.5 flex-1 overflow-hidden rounded-full" :style="{ background: 'var(--color-bg-secondary)' }">
                 <div
-                  class="h-full rounded-full transition-all"
+                  class="h-full rounded-full transition-[width] duration-200"
                   :style="{ width: `${todayPercent}%`, background: 'var(--color-primary)' }"
                 />
               </div>
@@ -343,9 +343,9 @@ onMounted(load)
 
         <div class="mt-4 grid grid-cols-7 gap-2">
           <div v-for="day in lastSevenDays" :key="day.date" class="flex flex-col items-center gap-1">
-            <span class="text-[10px]" :style="{ color: 'var(--color-text-tertiary)' }">{{ day.label }}</span>
+            <span class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">{{ day.label }}</span>
             <span
-              class="flex h-8 w-8 items-center justify-center rounded-[10px] text-[11px]"
+              class="flex h-8 w-8 items-center justify-center rounded-[8px] text-[11px]"
               :style="{
                 background: day.total
                   ? day.done >= day.total

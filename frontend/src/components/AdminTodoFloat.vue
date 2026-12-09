@@ -89,7 +89,7 @@ onMounted(() => {
     <transition name="fade">
       <div
         v-if="open"
-        class="glass-strong absolute right-0 top-[52px] w-[320px] max-w-[calc(100vw-24px)] rounded-[18px] p-3 shadow-xl"
+        class="glass-strong absolute right-0 top-[52px] w-[320px] max-w-[calc(100vw-24px)] rounded-[14px] p-3 shadow-xl"
         :style="panelStyle"
       >
         <div class="flex items-center justify-between px-1 pb-2">
@@ -158,7 +158,7 @@ onMounted(() => {
                   <span class="block text-[12px]">{{ item.label }}</span>
                   <span class="block text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">{{ item.detail }}</span>
                 </span>
-                <AppIcon name="chevron-right" :size="14" class="mt-0.5 shrink-0" />
+                <AppIcon name="chevron-right" :size="16" class="mt-0.5 shrink-0" />
               </button>
             </section>
           </div>

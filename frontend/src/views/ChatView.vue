@@ -416,7 +416,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="flex h-full min-h-0">
+  <div class="flex h-full min-h-0 gap-4">
     <!-- 折叠用宽度过渡，不再切换 grid 模板：整块高度由 section 撑满，收起时只把左栏宽压到 0，
          聊天区宽度平滑补齐，不会因为模板列数突变而跳动。内层固定 230px 防止动画中文本换行 -->
     <aside
@@ -436,7 +436,7 @@ onBeforeUnmount(() => {
               aria-label="清空全部对话"
               @click="clearAllConversations"
             >
-              <AppIcon name="trash" :size="15" />
+              <AppIcon name="trash" :size="16" />
             </button>
             <button
               class="rail-toggle btn btn-ghost !px-1.5"
@@ -463,7 +463,7 @@ onBeforeUnmount(() => {
       </div>
     </aside>
 
-    <section class="glass-strong flex min-h-0 min-w-0 flex-1 flex-col">
+    <section class="glass flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       <header class="flex items-center justify-between gap-3 border-b px-5 py-3" :style="{ borderColor: 'var(--color-border)' }">
         <div class="flex min-w-0 items-center gap-2">
           <button
@@ -505,12 +505,12 @@ onBeforeUnmount(() => {
             <AppLogo :size="28" />
           </div>
           <div
-            class="max-w-[76%] whitespace-pre-wrap rounded-[18px] px-4 py-3 text-[13px] leading-relaxed"
+            class="max-w-[76%] whitespace-pre-wrap rounded-[14px] px-4 py-3 text-[13px] leading-relaxed"
             :style="
               item.role === 'user'
                 ? { background: 'var(--color-primary)', color: 'var(--color-bg)' }
                 : {
-                    background: 'var(--color-surface-glass)',
+                    background: 'var(--color-bg-secondary)',
                     border: `1px solid ${item.message_type === 'emergency' ? 'rgba(217,67,67,0.45)' : 'var(--color-border)'}`,
                   }
             "
@@ -522,7 +522,7 @@ onBeforeUnmount(() => {
                 :key="i"
                 :src="src"
                 alt="用户上传的图片"
-                class="h-24 w-24 rounded-[10px] object-cover"
+                class="h-24 w-24 rounded-[8px] object-cover"
               />
             </div>
             <div v-if="sourcesOf(item).length" class="mt-2 border-t pt-2 text-[11px]" :style="{ borderColor: 'var(--color-border)', color: 'var(--color-text-tertiary)' }">
@@ -539,8 +539,8 @@ onBeforeUnmount(() => {
             <AppLogo :size="28" />
           </div>
           <div
-            class="max-w-[76%] whitespace-pre-wrap rounded-[18px] border px-4 py-3 text-[13px] leading-relaxed"
-            :style="{ background: 'var(--color-surface-glass)', borderColor: 'var(--color-border)' }"
+            class="max-w-[76%] whitespace-pre-wrap rounded-[14px] border px-4 py-3 text-[13px] leading-relaxed"
+            :style="{ background: 'var(--color-bg-secondary)', borderColor: 'var(--color-border)' }"
           >
             <span v-if="streamingText">{{ streamingText }}</span>
             <span v-else class="typing-dots" role="status" aria-label="智能助手正在思考">
@@ -646,7 +646,7 @@ onBeforeUnmount(() => {
       <footer class="border-t px-4 py-3" :style="{ borderColor: 'var(--color-border)' }">
         <div v-if="imagePreviews.length" class="mb-2 flex flex-wrap gap-2">
           <div v-for="(src, i) in imagePreviews" :key="src" class="relative">
-            <img :src="src" alt="待发送图片" class="h-16 w-16 rounded-[10px] object-cover" />
+            <img :src="src" alt="待发送图片" class="h-16 w-16 rounded-[8px] object-cover" />
             <button
               class="absolute -right-1 -top-1 flex h-5 w-5 items-center justify-center rounded-full text-[11px]"
               type="button"
@@ -705,7 +705,7 @@ onBeforeUnmount(() => {
                 aria-label="清空全部对话"
                 @click="clearAllConversations"
               >
-                <AppIcon name="trash" :size="15" />
+                <AppIcon name="trash" :size="16" />
               </button>
               <button class="btn btn-ghost !px-2" aria-label="关闭会话列表" @click="conversationDrawer = false">
                 <AppIcon name="close" />
@@ -730,21 +730,19 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-/* 折叠只改宽度并裁切内容，动画过程中文字不重排、不换行 */
+/* 折叠只改宽度并裁切内容，动画过程中文字不重排、不换行。
+   栏间距交给父级 flex 的 gap，这里不再额外加 margin，否则两份间距叠一起 */
 .conversation-rail {
   width: 230px;
-  margin-right: 1rem;
   overflow: hidden;
   transition:
     width 220ms ease,
-    margin-right 220ms ease,
     opacity 150ms ease,
     padding 220ms ease;
 }
 
 .conversation-rail.is-collapsed {
   width: 0;
-  margin-right: 0;
   padding-left: 0;
   padding-right: 0;
   border-width: 0;

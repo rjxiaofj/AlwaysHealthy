@@ -158,7 +158,7 @@ async function submit() {
         <div>
           <div class="mb-8 flex items-center gap-3">
             <AppLogo :size="36" />
-            <span class="text-[15px] font-semibold">AlwaysHealthy</span>
+            <span class="text-[14px] font-semibold">AlwaysHealthy</span>
           </div>
           <h1 class="text-[32px] font-semibold leading-tight">
             把健康评估<br />变成可以执行的日常

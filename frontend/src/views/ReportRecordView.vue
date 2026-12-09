@@ -322,7 +322,7 @@ onMounted(load)
           <li v-for="item in record.files" :key="item.id" class="tile flex flex-wrap items-center justify-between gap-3">
             <div class="flex min-w-0 items-center gap-3">
               <div
-                class="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-[10px]"
+                class="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-[8px]"
                 :style="{ background: 'var(--color-bg-secondary)' }"
               >
                 <img

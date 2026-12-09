@@ -361,7 +361,7 @@ onMounted(load)
         <!-- 自定义病名有规范名时给一条建议，改不改由用户点，默认不改 -->
         <div
           v-if="isCustomHistory && historySuggestion"
-          class="mt-2 rounded-[10px] p-2 text-[11px]"
+          class="mt-2 rounded-[8px] p-2 text-[11px]"
           style="background: var(--color-surface); border: 1px solid var(--color-border)"
         >
           规范名是「{{ historySuggestion.label }}」。用规范名可以对齐评估口径，但你的说法也会照原样保留。

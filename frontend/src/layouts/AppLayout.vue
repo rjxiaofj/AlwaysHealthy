@@ -59,10 +59,10 @@ onMounted(async () => {
 
 <template>
   <!-- 外壳锁死一屏：整页不再随窗口滚动，只有右侧内容区自己滚。
-       这样侧栏永远停在原位，视口外的内容直接被裁掉，不会被滚出来 -->
-  <div class="shell flex h-screen w-full gap-5 overflow-hidden p-4 lg:p-6">
-    <aside class="glass card-pad-sm hidden w-[236px] shrink-0 flex-col lg:flex lg:h-full">
-      <div class="flex items-center gap-2 px-2 pb-6 pt-2">
+       左右两栏都是圆角矩形面板，间距 16，颜色靠描边分层不靠底色 -->
+  <div class="shell flex h-screen w-full gap-4 overflow-hidden p-4 lg:p-5">
+    <aside class="glass card-pad-sm hidden w-[240px] shrink-0 flex-col lg:flex lg:h-full">
+      <div class="flex items-center gap-2 px-2 pb-5 pt-2">
         <AppLogo :size="32" />
         <div>
           <p class="text-[14px] font-semibold leading-tight">AlwaysHealthy</p>
@@ -105,9 +105,11 @@ onMounted(async () => {
       </div>
     </aside>
 
-    <div class="flex min-h-0 min-w-0 flex-1 flex-col gap-4">
-      <!-- 桌面端不再放顶部状态栏，内容直接铺开；小屏只保留一个打开抽屉的入口，否则手机端无法导航 -->
-      <header class="glass flex shrink-0 items-center gap-3 px-4 py-2.5 lg:hidden">
+    <!-- 右栏：与左栏同规格的圆角矩形，但材质保持原样——不加底色与阴影，
+         只留一圈描边把它框出来。内容在框内自己滚，
+         移动端 header 留在框内作为第一条 -->
+    <div class="shell-panel flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+      <header class="flex shrink-0 items-center gap-3 px-4 py-3 lg:hidden" :style="{ borderBottom: '1px solid var(--color-card-border)' }">
         <button class="btn btn-ghost !px-2" aria-label="打开菜单" @click="drawer = true">
           <AppIcon name="menu" />
         </button>
@@ -115,8 +117,12 @@ onMounted(async () => {
       </header>
 
       <!-- 唯一可滚动的区域。页面内容再长也只在这里滚，不会把整页顶出去；
-           聊天页例外：它自己分栏且消息区独立滚动，这里不再套一层 -->
-      <main class="min-h-0 flex-1" :class="mainScrolls ? 'scroll-thin overflow-y-auto' : 'overflow-hidden'">
+           聊天页例外：它自己分栏且消息区独立滚动，这里不再套一层。
+           右栏成了有边框的面板，内容需要自己的内距，否则卡片贴边 -->
+      <main
+        class="min-h-0 flex-1"
+        :class="mainScrolls ? 'scroll-thin overflow-y-auto p-4 lg:p-5' : 'overflow-hidden p-4 lg:p-5'"
+      >
         <RouterView />
       </main>
     </div>

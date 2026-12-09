@@ -714,7 +714,7 @@ onMounted(() => {
         <div class="relative ml-auto">
           <button class="btn btn-ghost !px-3 !py-1 text-[11px]" type="button" @click="guideOpen = !guideOpen">
             怎么接
-            <AppIcon name="chevron-right" :size="12" class="rotate-90" />
+            <AppIcon name="chevron-right" :size="16" class="rotate-90" />
           </button>
           <DeviceGuidePopover v-if="guideOpen" :provider="provider" @close="guideOpen = false" />
         </div>

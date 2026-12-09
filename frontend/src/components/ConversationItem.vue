@@ -46,7 +46,7 @@ const hasNew = computed(() => props.conversation.status === 'active' && !!props.
       :aria-label="`删除对话 ${conversation.title}`"
       @click.stop="emit('remove', conversation.id)"
     >
-      <AppIcon name="trash" :size="14" />
+      <AppIcon name="trash" :size="16" />
     </button>
   </div>
 </template>
