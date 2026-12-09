@@ -107,8 +107,13 @@ onMounted(async () => {
 
     <!-- 右栏：与左栏同规格的圆角矩形，但材质保持原样——不加底色与阴影，
          只留一圈描边把它框出来。内容在框内自己滚，
-         移动端 header 留在框内作为第一条 -->
-    <div class="shell-panel flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+         移动端 header 留在框内作为第一条。
+         聊天页内部本来就是「会话栏 + 消息区」两张圆角卡，外层再描一圈就成了双层边框，
+         所以那一页把框去掉，让三张卡平级 -->
+    <div
+      class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+      :class="mainScrolls ? 'shell-panel' : ''"
+    >
       <header class="flex shrink-0 items-center gap-3 px-4 py-3 lg:hidden" :style="{ borderBottom: '1px solid var(--color-card-border)' }">
         <button class="btn btn-ghost !px-2" aria-label="打开菜单" @click="drawer = true">
           <AppIcon name="menu" />
@@ -121,7 +126,7 @@ onMounted(async () => {
            右栏成了有边框的面板，内容需要自己的内距，否则卡片贴边 -->
       <main
         class="min-h-0 flex-1"
-        :class="mainScrolls ? 'scroll-thin overflow-y-auto p-4 lg:p-5' : 'overflow-hidden p-4 lg:p-5'"
+        :class="mainScrolls ? 'scroll-thin overflow-y-auto p-4 lg:p-5' : 'overflow-hidden'"
       >
         <RouterView />
       </main>

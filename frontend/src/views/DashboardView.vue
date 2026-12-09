@@ -369,7 +369,7 @@ onMounted(load)
         v-for="item in quickLinks"
         :key="item.to"
         :to="item.to"
-        class="glass card-pad-sm flex items-center gap-3 transition-transform hover:-translate-y-0.5"
+        class="quick-link glass card-pad-sm flex items-center gap-3"
       >
         <span
           class="flex h-9 w-9 shrink-0 items-center justify-center rounded-[12px]"

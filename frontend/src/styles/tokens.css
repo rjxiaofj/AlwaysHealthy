@@ -176,11 +176,19 @@ body {
   font-size: 18px;
   font-weight: 600;
   line-height: 1.3;
+  font-variant-numeric: tabular-nums;
 }
 
 .metric-label {
   font-size: 11px;
   color: var(--color-text-tertiary);
+}
+
+/* 所有成列的数字用等宽数字，天数、比值、未读数换行时不跳动 */
+.badge-count,
+.chip,
+.tile {
+  font-variant-numeric: tabular-nums;
 }
 
 .btn {

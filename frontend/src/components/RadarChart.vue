@@ -189,7 +189,7 @@ div {
   border-radius: 10px;
   border: 1px solid var(--color-border);
   background: var(--color-surface-glass-strong);
-  backdrop-filter: blur(12px);
+  
   box-shadow: 0 8px 22px var(--color-shadow);
   pointer-events: none;
   white-space: nowrap;
