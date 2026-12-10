@@ -26,6 +26,9 @@ class HealthState(TypedDict, total=False):
     plan_draft: dict[str, Any]
     plan_validation: dict[str, Any]
     plan_duration_days: int
+    # 已有执行中的计划时，"再做一份"要落成对这份计划的调整，
+    # 这里带着目标计划 id，落库时按新版本挂上去而不是新建一份
+    adjust_target_plan_id: str
     report_payload: dict[str, Any]
     sources: list[dict[str, Any]]
 

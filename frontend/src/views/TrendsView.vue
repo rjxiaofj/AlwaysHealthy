@@ -327,6 +327,34 @@ async function loadDevices() {
   pendingReadings.value = pendingList
 }
 
+/**
+ * 引导浮层最后一步该显示什么动作。
+ * 只按当前真实状态给：能绑就给「绑定」，已绑给「同步步数」，
+ * 通道没开通就没有动作，浮层里直接说「暂不可操作」，不让用户对着灰按钮猜。
+ */
+const guideActionLabel = computed(() => {
+  if (provider.value === 'huawei') {
+    if (!huawei.value?.configured) return ''
+    return huawei.value.bound ? '同步步数' : '去绑定华为手表'
+  }
+  if (provider.value === 'xiaomi') {
+    return xiaomi.value?.configured ? '去授权小米账号' : ''
+  }
+  return ''
+})
+
+function runGuideAction() {
+  guideOpen.value = false
+  if (provider.value === 'huawei') {
+    if (!huawei.value?.configured) return
+    void (huawei.value.bound ? syncHuawei() : connectHuawei())
+    return
+  }
+  if (provider.value === 'xiaomi' && xiaomi.value?.configured) {
+    void connectXiaomi()
+  }
+}
+
 async function connectHuawei() {
   if (!huawei.value?.configured) {
     toast.error('华为接入还在开通中，暂时不能绑定')
@@ -716,7 +744,13 @@ onMounted(() => {
             接入
             <AppIcon name="chevron-right" :size="16" class="rotate-90" />
           </button>
-          <DeviceGuidePopover v-if="guideOpen" :provider="provider" @close="guideOpen = false" />
+          <DeviceGuidePopover
+            v-if="guideOpen"
+            :provider="provider"
+            :action-label="guideActionLabel"
+            @close="guideOpen = false"
+            @action="runGuideAction"
+          />
         </div>
       </div>
 

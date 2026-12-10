@@ -184,6 +184,41 @@ async def cancel_plan(
     return ok(request, None, "计划已取消")
 
 
+@router.post("/plans/{plan_id}/pause")
+async def pause_plan(
+    plan_id: UUID,
+    request: Request,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(db_session),
+):
+    """暂停：任务变只读、不再生成提醒，打卡数据一条不动。"""
+    plan = await plan_service.pause(session, user.id, plan_id)
+    return ok(request, await plan_service.detail(session, user.id, plan.id), "计划已暂停")
+
+
+@router.post("/plans/{plan_id}/resume")
+async def resume_plan(
+    plan_id: UUID,
+    request: Request,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(db_session),
+):
+    plan = await plan_service.resume(session, user.id, plan_id)
+    return ok(request, await plan_service.detail(session, user.id, plan.id), "计划已恢复")
+
+
+@router.delete("/plans/{plan_id}")
+async def delete_plan(
+    plan_id: UUID,
+    request: Request,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(db_session),
+):
+    """彻底删除。写清后果：连带任务与打卡记录一起消失，不可恢复。"""
+    await plan_service.remove(session, user.id, plan_id)
+    return ok(request, None, "计划已删除")
+
+
 @router.post("/plans/{plan_id}/report")
 async def plan_tracking_report(
     plan_id: UUID,

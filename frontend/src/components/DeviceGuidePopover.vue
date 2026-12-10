@@ -16,8 +16,12 @@ interface GuideStep {
   detail: string
 }
 
-const props = defineProps<{ provider: GuideKey }>()
-const emit = defineEmits<{ close: [] }>()
+const props = defineProps<{
+  provider: GuideKey
+  /** 最后一步按钮的文案。没有它就意味着这一步只能读、不能做 */
+  actionLabel?: string
+}>()
+const emit = defineEmits<{ close: []; action: [] }>()
 
 const GUIDES: Record<GuideKey, { title: string; steps: GuideStep[] }> = {
   huawei: {
@@ -118,14 +122,27 @@ onBeforeUnmount(() => {
       <span class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
         {{ step + 1 }} / {{ rendered.steps.length }}
       </span>
+      <!-- 末步不再是禁用的「下一步」。它要么给出真正能点的动作，
+           要么明说现在还不能做——禁用一个按钮最让人摸不着头脑 -->
       <button
+        v-if="step < rendered.steps.length - 1"
         class="btn btn-primary !px-3 !py-1 text-[11px]"
         type="button"
-        :disabled="step >= rendered.steps.length - 1"
         @click="step += 1"
       >
         下一步
       </button>
+      <button
+        v-else-if="actionLabel"
+        class="btn btn-primary !px-3 !py-1 text-[11px]"
+        type="button"
+        @click="emit('action')"
+      >
+        {{ actionLabel }}
+      </button>
+      <span v-else class="text-[11px] px-1" :style="{ color: 'var(--color-text-tertiary)' }">
+        暂不可操作
+      </span>
     </div>
   </div>
 </template>

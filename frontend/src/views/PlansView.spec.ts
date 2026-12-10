@@ -18,6 +18,9 @@ const mocks = vi.hoisted(() => ({
   rename: vi.fn(),
   cancel: vi.fn(),
   reminderList: vi.fn(),
+  pause: vi.fn(),
+  resume: vi.fn(),
+  remove: vi.fn(),
 }))
 
 vi.mock('@/api', () => ({
@@ -33,6 +36,9 @@ vi.mock('@/api', () => ({
     adjust: vi.fn(),
     shift: vi.fn(),
     cancel: mocks.cancel,
+    pause: mocks.pause,
+    resume: mocks.resume,
+    remove: mocks.remove,
     patchTask: vi.fn(),
     checkin: vi.fn(),
   },
@@ -96,6 +102,9 @@ beforeEach(() => {
   mocks.summary.mockReset().mockResolvedValue(trackingSummary)
   mocks.rename.mockReset()
   mocks.cancel.mockReset().mockResolvedValue(null)
+  mocks.pause.mockReset()
+  mocks.resume.mockReset()
+  mocks.remove.mockReset().mockResolvedValue(null)
   mocks.reminderList.mockReset().mockResolvedValue([])
 })
 
@@ -560,5 +569,72 @@ describe('已完成状态只出现一次', () => {
     const row = wrapper.findAll('.tile').find((el) => el.text().includes('记录晨起血压'))
     expect(row).toBeTruthy()
     expect(row!.text().split('已完成').length - 1).toBe(1)
+  })
+})
+
+describe('暂停、删除与三环显示', () => {
+  async function openMore(wrapper: ReturnType<typeof mountPlans>['wrapper']) {
+    const more = wrapper.findAll('button').find((b) => b.text().includes('更多'))
+    await more!.trigger('click')
+    await wrapper.vm.$nextTick()
+  }
+
+  it('执行中的计划在「更多」里给暂停，暂停中给恢复', async () => {
+    const { wrapper } = mountPlans()
+    await flushPromises()
+    await openMore(wrapper)
+    expect(wrapper.text()).toContain('暂停计划')
+    expect(wrapper.text()).not.toContain('恢复计划')
+
+    mocks.detail.mockResolvedValue({ ...planDetail, status: 'paused' })
+    const paused = mountPlans()
+    await flushPromises()
+    await openMore(paused.wrapper)
+    expect(paused.wrapper.text()).toContain('恢复计划')
+    expect(paused.wrapper.text()).not.toContain('暂停计划')
+  })
+
+  it('暂停直接调接口，不弹确认框', async () => {
+    mocks.pause.mockResolvedValue({ ...planDetail, status: 'paused' })
+    const { wrapper } = mountPlans()
+    await flushPromises()
+    await openMore(wrapper)
+
+    await wrapper.findAll('button').find((b) => b.text() === '暂停计划')!.trigger('click')
+    await flushPromises()
+
+    expect(mocks.pause).toHaveBeenCalledWith('p1')
+    expect(wrapper.text()).not.toContain('确认暂停')
+  })
+
+  it('删除要走二次确认，弹层里写清连带删掉打卡记录', async () => {
+    const { wrapper } = mountPlans()
+    await flushPromises()
+    await openMore(wrapper)
+
+    await wrapper.findAll('button').find((b) => b.text() === '删除计划')!.trigger('click')
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.text()).toContain('打卡记录会一起消失')
+    expect(wrapper.text()).toContain('确认删除')
+    // 只是打开弹层，还不能动接口
+    expect(mocks.remove).not.toHaveBeenCalled()
+  })
+
+  it('已取消的计划不画三环', async () => {
+    mocks.detail.mockResolvedValue({ ...planDetail, status: 'cancelled' })
+    mocks.list.mockImplementation((includeCancelled?: boolean) =>
+      Promise.resolve(includeCancelled ? [planSummary] : []),
+    )
+    const { wrapper } = mountPlans()
+    await flushPromises()
+
+    expect(wrapper.find('svg[aria-label="周期进度环"]').exists()).toBe(false)
+  })
+
+  it('执行中的计划仍然画三环', async () => {
+    const { wrapper } = mountPlans()
+    await flushPromises()
+    expect(wrapper.find('svg[aria-label="周期进度环"]').exists()).toBe(true)
   })
 })

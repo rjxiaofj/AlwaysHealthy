@@ -368,7 +368,19 @@ class GraphService:
             elif node == "review_history":
                 await self._save_history(session, ctx, update)
             elif node == "plan":
-                await self._save_plan(session, ctx, update.get("plan_draft") or {})
+                await self._save_plan(
+                    session,
+                    ctx,
+                    update.get("plan_draft") or {},
+                    update.get("adjust_target_plan_id") or "",
+                )
+            elif node == "plan_create":
+                await self._save_plan(
+                    session,
+                    ctx,
+                    update.get("plan_draft") or {},
+                    update.get("adjust_target_plan_id") or "",
+                )
             elif node == "report":
                 await self._save_report(session, ctx, update.get("report_payload") or {})
             elif node == "safety" and update.get("emergency_triggered"):
@@ -449,10 +461,26 @@ class GraphService:
         if removals:
             await profile_service.remove_histories(session, ctx.conversation.user_id, removals)
 
-    async def _save_plan(self, session, ctx: RunContext, draft: dict[str, Any]) -> None:
+    async def _save_plan(self, session, ctx: RunContext, draft: dict[str, Any], target_raw: str = "") -> None:
         if not draft:
             return
         if ctx.plan_id is None:
+            # 目标计划 id 三处来源：节点带出来的、state 里的、或这里直接查一次。
+            # 最后一层兜底最关键：ctx 一定拿得到 user_id，不依赖 state 传参时机
+            target = UUID(target_raw) if target_raw else await self._adjust_target(ctx)
+            if target is None:
+                target = await self._active_plan_of(ctx.conversation.user_id)
+            if target is not None:
+                ctx.plan_id = target
+                version = await plan_service.revise_draft(
+                    session,
+                    ctx.conversation.user_id,
+                    target,
+                    draft,
+                    draft.get("change_reason") or "用户要求调整",
+                )
+                ctx.plan_version_id = version.id
+                return
             plan = await plan_service.persist_draft(session, ctx.conversation.user_id, draft, ctx.assessment_id)
             ctx.plan_id = plan.id
             ctx.plan_version_id = plan.current_version_id
@@ -466,6 +494,41 @@ class GraphService:
             draft.get("change_reason") or "用户要求调整",
         )
         ctx.plan_version_id = version.id
+
+    async def _active_plan_of(self, user_id: UUID) -> UUID | None:
+        """这个账号当前有没有执行中的计划。
+
+        「再做一份计划」在已有计划时应当落成调整：新建会把旧计划顶成 superseded
+        藏进历史区，用户看到的是凭空多一份空计划、原来那份不见了。
+        """
+        from sqlalchemy import select
+
+        from app.db.models import HealthPlan
+        from app.db.session import SessionLocal as _Session
+
+        try:
+            async with _Session() as session:
+                row = await session.scalar(
+                    select(HealthPlan)
+                    .where(HealthPlan.user_id == user_id, HealthPlan.status == "active")
+                    .order_by(HealthPlan.created_at.desc())
+                )
+            return row.id if row else None
+        except Exception:
+            return None
+
+    async def _adjust_target(self, ctx: RunContext) -> UUID | None:
+        """state 里有没有「调这份计划」的目标 id。
+
+        supervisor 发现用户已有执行中的计划时会写进 state，这里读回来。
+        读不到就返回 None，按新建走。
+        """
+        try:
+            snapshot = await self.graph.aget_state(self._config(ctx.conversation.thread_id))
+            raw = (snapshot.values or {}).get("adjust_target_plan_id")
+            return UUID(raw) if raw else None
+        except Exception:
+            return None
 
     async def _save_report(self, session, ctx: RunContext, payload: dict[str, Any]) -> None:
         if not payload or ctx.report_id is not None:
@@ -509,7 +572,23 @@ class GraphService:
             values = dict(current.values or {})
             await self._save_assessment(session, ctx, values)
             if values.get("plan_draft") and ctx.plan_id is None:
-                ctx.plan_id, ctx.plan_version_id = await self._persist_plan_for_interrupt(session, ctx, values)
+                # 「已有执行中的计划」时在这里就分叉：弹确认卡前先把草稿落成
+                # 原计划的新版本，而不是新建一份。这是确认卡真正的落库入口，
+                # 之前只改 _save_plan 没用，因为 plan_create 走的是这条路
+                target_raw = values.get("adjust_target_plan_id") or ""
+                target = UUID(target_raw) if target_raw else await self._active_plan_of(ctx.conversation.user_id)
+                if target is not None:
+                    ctx.plan_id = target
+                    version = await plan_service.revise_draft(
+                        session,
+                        ctx.conversation.user_id,
+                        target,
+                        values["plan_draft"],
+                        values["plan_draft"].get("change_reason") or "用户要求调整",
+                    )
+                    ctx.plan_version_id = version.id
+                else:
+                    ctx.plan_id, ctx.plan_version_id = await self._persist_plan_for_interrupt(session, ctx, values)
             elif ctx.plan_id and ctx.assessment_id:
                 plan = await plan_repo.plan_of(session, ctx.conversation.user_id, ctx.plan_id)
                 if plan and plan.assessment_id is None:

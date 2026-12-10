@@ -280,3 +280,48 @@ describe('设备与数据来源', () => {
     expect(mocks.ingestBluetooth).not.toHaveBeenCalled()
   })
 })
+describe('设备引导的最后一步', () => {
+  it('通道未开通时末步不给假动作，明说暂不可操作', async () => {
+    const wrapper = await mountTrends()
+    await findButton(wrapper, '接入')!.trigger('click')
+    await flushPromises()
+
+    // 三步走到底
+    for (let i = 0; i < 2; i += 1) {
+      const next = findButton(wrapper, '下一步')
+      if (next) {
+        await next.trigger('click')
+        await flushPromises()
+      }
+    }
+
+    expect(wrapper.text()).toContain('暂不可操作')
+  })
+
+  it('已配置未绑定时末步是「去绑定华为手表」，点了能触发授权', async () => {
+    mocks.status.mockResolvedValue({
+      ...unconfigured,
+      configured: true,
+      bound: false,
+      scope: 'https://www.huawei.com/healthkit/step.read',
+    })
+    mocks.authorize.mockResolvedValue({ authorize_url: 'https://huawei.example/auth' })
+    const wrapper = await mountTrends()
+    await findButton(wrapper, '接入')!.trigger('click')
+    await flushPromises()
+
+    for (let i = 0; i < 2; i += 1) {
+      const next = findButton(wrapper, '下一步')
+      if (next) {
+        await next.trigger('click')
+        await flushPromises()
+      }
+    }
+
+    const action = findButton(wrapper, '去绑定华为手表')
+    expect(action).toBeTruthy()
+    await action!.trigger('click')
+    await flushPromises()
+    expect(mocks.authorize).toHaveBeenCalled()
+  })
+})

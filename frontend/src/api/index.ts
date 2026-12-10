@@ -267,6 +267,10 @@ export const planApi = {
   shift: (id: string, startDate: string, reason?: string) =>
     api<Plan>(`/plans/${id}/shift`, { body: { start_date: startDate, reason } }),
   cancel: (id: string) => api<null>(`/plans/${id}/cancel`, { body: {} }),
+  pause: (id: string) => api<Plan>(`/plans/${id}/pause`, { body: {} }),
+  resume: (id: string) => api<Plan>(`/plans/${id}/resume`, { body: {} }),
+  // 硬删除：任务与打卡记录一起没，调之前必须让用户确认
+  remove: (id: string) => api<null>(`/plans/${id}`, { method: 'DELETE' }),
   checkin: (taskId: string, status: string, feedback?: string) =>
     api<{ id: string; status: string }>(`/tasks/${taskId}/checkins`, { body: { status, feedback } }),
   updateDayMeals: (planId: string, date: string, payload: { note?: string }) =>

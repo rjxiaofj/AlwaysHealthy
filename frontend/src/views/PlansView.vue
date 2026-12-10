@@ -53,7 +53,7 @@ const pendingOpen = ref(false)
 const explainOpen = ref(false)
 
 // 弹层类型：同一时间只开一个，内容按类型切换，避免五套重复的遮罩
-type DialogKey = 'create' | 'adjust' | 'shift' | 'reassess' | 'cancel' | ''
+type DialogKey = 'create' | 'adjust' | 'shift' | 'reassess' | 'cancel' | 'delete' | ''
 const dialog = ref<DialogKey>('')
 const dialogTitles: Record<string, string> = {
   create: '新建计划',
@@ -61,6 +61,7 @@ const dialogTitles: Record<string, string> = {
   shift: '整体改期',
   reassess: '重新评估',
   cancel: '取消计划',
+  delete: '删除计划',
 }
 
 const duration = ref(14)
@@ -95,6 +96,7 @@ const planStatusLabels: Record<string, string> = {
   draft: '草稿',
   pending_review: '待确认',
   active: '执行中',
+  paused: '已暂停',
   completed: '已完成',
   cancelled: '已取消',
   superseded: '已归档',
@@ -273,6 +275,12 @@ const elapsedStats = computed(() => {
 
 // 三环用三个语义色区分：周期进度=主色、任务完成率=信息蓝、全勤天数=成功绿。
 // 之前三环都是主色、只靠透明度拉开，视觉上像同一条环叠了三遍，分不出哪个是哪个
+// 只有还在跑的计划才画进度环。已取消、已放弃、已被顶替的计划没有进度可言
+const showRings = computed(() => {
+  const status = selected.value?.status
+  return status === 'active' || status === 'paused' || status === 'pending_review'
+})
+
 const ringMetrics = computed(() => {
   const taskRate = taskStats.value.dueTotal
     ? Math.round((taskStats.value.dueDone / taskStats.value.dueTotal) * 100)
@@ -304,12 +312,17 @@ const heroStats = computed(() => [
 ])
 
 const visibleMoreActions = computed(() => {
-  const actions: { key: string; label: string }[] = []
+  const actions: { key: string; label: string; danger?: boolean }[] = []
   if (canAdjust.value) actions.push({ key: 'adjust', label: '生成调整版本' })
   if (canShift.value) actions.push({ key: 'shift', label: '整体改期' })
   if (selected.value?.status === 'completed') actions.push({ key: 'report', label: '生成本周期报告' })
   if (canReassess.value) actions.push({ key: 'reassess', label: '重新评估' })
+  // 暂停与恢复是一对：执行中能暂停，暂停中能恢复
+  if (selected.value?.status === 'active') actions.push({ key: 'pause', label: '暂停计划' })
+  if (selected.value?.status === 'paused') actions.push({ key: 'resume', label: '恢复计划' })
   if (canCancel.value) actions.push({ key: 'cancel', label: '取消计划' })
+  // 删除是最后一项，单独标红：它不可恢复，和上面那些改状态的操作用颜色分开
+  if (selected.value) actions.push({ key: 'delete', label: '删除计划', danger: true })
   return actions
 })
 
@@ -594,12 +607,75 @@ async function cancelPlan() {
   }
 }
 
+// 历史区直接删。这里没有「更多」菜单可挂，所以用一次 confirm 兜住；
+// 文案要写清连带删掉什么，不能只说「确定删除」
+async function removeHistory(item: PlanSummary) {
+  if (!window.confirm(`删除「${item.title}」？它的全部任务与打卡记录会一起消失，无法恢复。`)) return
+  try {
+    await planApi.remove(item.id)
+    toast.success('已删除')
+    historyPlans.value = historyPlans.value.filter((row) => row.id !== item.id)
+    if (selected.value?.id === item.id) {
+      selected.value = null
+      await load()
+    }
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : '删除失败')
+  }
+}
+
+async function deletePlan() {
+  const plan = selected.value
+  if (!plan) return
+  busy.value = true
+  try {
+    await planApi.remove(plan.id)
+    closeDialog()
+    toast.success('计划已删除')
+    // 必须先摘掉选中：load 里 selected.value?.id 会作为首选目标，
+    // 保留它的话 load 会去拉一份刚被删掉的计划，拿到 404
+    selected.value = null
+    await load()
+    await reminders.load().catch(() => undefined)
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : '删除失败')
+  } finally {
+    busy.value = false
+  }
+}
+
 function runMore(key: string) {
   if (key === 'report') {
     void createTrackingReport()
     return
   }
+  // 暂停/恢复只切状态，没有参数要填，弹一层确认反而多一步
+  if (key === 'pause') {
+    void togglePause('pause')
+    return
+  }
+  if (key === 'resume') {
+    void togglePause('resume')
+    return
+  }
   openDialog(key as DialogKey)
+}
+
+async function togglePause(action: 'pause' | 'resume') {
+  const plan = selected.value
+  if (!plan) return
+  busy.value = true
+  try {
+    selected.value = action === 'pause' ? await planApi.pause(plan.id) : await planApi.resume(plan.id)
+    toast.success(action === 'pause' ? '计划已暂停，打卡与提醒都停下' : '计划已恢复')
+    await load(plan.id)
+    // 暂停后提醒不该再催，恢复后要重新算
+    await reminders.load().catch(() => undefined)
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : '操作失败')
+  } finally {
+    busy.value = false
+  }
 }
 
 function openFeedback(task: Task) {
@@ -726,6 +802,7 @@ onUnmounted(() => {
                 v-for="action in visibleMoreActions"
                 :key="action.key"
                 class="more-item"
+                :class="action.danger ? 'is-danger' : ''"
                 type="button"
                 @click="runMore(action.key)"
               >
@@ -839,6 +916,15 @@ onUnmounted(() => {
             >
               改名
             </button>
+            <button
+              class="btn btn-ghost !px-2 !py-0.5 text-[11px]"
+              type="button"
+              :style="{ color: 'var(--color-danger)' }"
+              :aria-label="`删除 ${item.title}`"
+              @click="removeHistory(item)"
+            >
+              删除
+            </button>
           </div>
         </div>
       </div>
@@ -886,8 +972,10 @@ onUnmounted(() => {
 
       <!-- 周期概览：三层环看进度，右侧四个数看具体量 -->
       <section class="glass card-pad">
-        <div class="grid items-center gap-5 lg:grid-cols-[220px_1fr]">
-          <div class="flex flex-col items-center">
+        <div class="grid items-center gap-5" :class="showRings ? 'lg:grid-cols-[220px_1fr]' : ''">
+          <!-- 已取消、已放弃的计划不再画进度环：它已经没有「进度」可言，
+               三环全 0 反而像没开始，容易和刚建的计划混淆 -->
+          <div v-if="showRings" class="flex flex-col items-center">
             <svg viewBox="0 0 180 180" class="h-[180px] w-[180px]" role="img" aria-label="周期进度环">
               <g transform="rotate(-90 90 90)">
                 <circle
@@ -1117,10 +1205,10 @@ onUnmounted(() => {
             <div v-if="hasMealTasks" class="mb-3 flex flex-wrap items-end gap-2">
               <div>
                 <label class="label" for="meal-note">改这天的饮食</label>
-                <input id="meal-note" v-model="mealNote" class="field w-[240px] max-w-full" placeholder="例如：晚餐清淡一点" />
+                <input id="meal-note" v-model="mealNote" class="field w-[240px] max-w-full" placeholder="例如：晚餐想吃辣一点" />
               </div>
               <button class="btn btn-primary !px-3 !py-1 text-[11px]" type="button" :disabled="mealBusy" @click="submitMealChange">
-                {{ mealBusy ? '更新中' : '更新这天的三餐' }}
+                {{ mealBusy ? '调整中' : '调整计划' }}
               </button>
             </div>
 
@@ -1393,6 +1481,16 @@ onUnmounted(() => {
             </p>
           </div>
 
+          <!-- 删除是不可恢复的，必须把连带的损失写清楚，不能只说「确定删除吗」 -->
+          <div v-else-if="dialog === 'delete'" class="mt-3 flex flex-col gap-2">
+            <p class="text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
+              删除「{{ selected?.title }}」后，它的全部任务与 {{ taskStats.total }} 条打卡记录会一起消失，无法恢复。
+            </p>
+            <p class="text-[12px]" :style="{ color: 'var(--color-danger)' }">
+              这份计划的历史报告与统计也会失去依据。只想停下执行的话，用「暂停」或「取消」更稳妥。
+            </p>
+          </div>
+
           <div class="mt-4 flex justify-end gap-2">
             <button class="btn btn-ghost" type="button" @click="closeDialog">先不操作</button>
             <button v-if="dialog === 'create'" class="btn btn-primary" type="button" :disabled="busy" @click="generate">生成计划草稿</button>
@@ -1402,6 +1500,7 @@ onUnmounted(() => {
               {{ reassessing ? '评估中' : '基于当前档案重新评估' }}
             </button>
             <button v-else-if="dialog === 'cancel'" class="btn btn-danger" type="button" :disabled="busy" @click="cancelPlan">确认取消计划</button>
+            <button v-else-if="dialog === 'delete'" class="btn btn-danger" type="button" :disabled="busy" @click="deletePlan">确认删除</button>
           </div>
         </div>
       </div>
@@ -1453,5 +1552,14 @@ onUnmounted(() => {
 
 .more-item:hover {
   background: var(--color-surface-active);
+}
+
+/* 删除不可恢复，比同菜单里的改状态操作更显眼一档 */
+.more-item.is-danger {
+  color: var(--color-danger);
+}
+
+.more-item.is-danger:hover {
+  background: color-mix(in srgb, var(--color-danger) 10%, transparent);
 }
 </style>

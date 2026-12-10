@@ -49,6 +49,21 @@ async def supervisor_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]
     }
     if intent in ("assessment", "plan_create", "plan_adjust"):
         update["plan_duration_days"] = supervisor.plan_duration_from(text)
+
+    # 已经有执行中的计划时，"再做一份计划"要落成对这份计划的调整，而不是新建。
+    # 新建会把旧计划顶成 superseded 藏进历史区，用户看到的就是「多了一份空计划、
+    # 原来那份不见了」，打卡记录也跟着断开
+    if intent == "plan_create":
+        try:
+            user_id = UUID(state["user_id"])
+            async with deps.session_factory() as session:
+                existing = await plan_repo.plans_of(session, user_id, status="active")
+        except Exception:  # 查不到就按新建走，不能因为一次查询失败挡住主流程
+            existing = []
+        if existing:
+            update["user_intent"] = "plan_adjust"
+            update["adjust_target_plan_id"] = str(existing[0].id)
+            update["current_stage"] = "supervisor"
     return update
 
 
@@ -319,11 +334,19 @@ async def plan_create_node(state: HealthState, deps: GraphDeps) -> dict[str, Any
     用户说「做一份增肌计划」时手里没有可调整的旧计划，不能走 adjust。
     第一轮发确认卡（waiting_user），用户回传后本节点再落草稿，之后接
     validate_plan → review_plan 的既有链路。
+
+    已经有一份执行中的计划时，这里必须转成对它的调整：新建会把旧计划顶成
+    superseded 藏进历史区，用户看到的是「多出来一份空计划、原来那份不见了」，
+    前几天的打卡记录也跟着断开。
     """
     duration = int(state.get("plan_duration_days", 14))
     feedback = state.get("human_feedback") or ""
 
-    if not feedback:
+    # 已有执行中的计划时不再问「要不要新建」：用户说的其实是「改一下」，
+    # 多问一轮周期只会让他以为又要从头做一份
+    existing_plan = await _active_plan_id(state, deps)
+
+    if not feedback and not existing_plan:
         decision = interrupt(
             {
                 "approval_type": "plan_draft",
@@ -373,7 +396,24 @@ async def plan_create_node(state: HealthState, deps: GraphDeps) -> dict[str, Any
         "approval_status": "",
         "human_feedback": "",
         "current_stage": "plan_create",
+        # 目标计划 id 自己查一次，不依赖 state 传递：supervisor 那次 rewrite
+        # 受 route_intent 与 checkpoint 时序影响，实测拿不到，这里兜住才算数
+        "adjust_target_plan_id": existing_plan,
     }
+
+
+async def _active_plan_id(state: HealthState, deps: GraphDeps) -> str:
+    """当前是否有执行中的计划，有就返回它的 id（用于在原计划上出新版本）。"""
+    hint = state.get("adjust_target_plan_id")
+    if hint:
+        return hint
+    try:
+        user_id = UUID(state["user_id"])
+        async with deps.session_factory() as session:
+            existing = await plan_repo.plans_of(session, user_id, status="active")
+        return str(existing[0].id) if existing else ""
+    except Exception:
+        return ""
 
 
 async def validate_plan_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:

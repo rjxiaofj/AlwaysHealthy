@@ -47,18 +47,24 @@ async def test_rt_02_plan_versions_match_current(client, auth):
     assert active[0]["id"] == current_version_id
 
 
-async def test_rt_02_new_active_plan_supersedes_old_version(client, auth):
+async def test_rt_02_second_generation_revises_same_plan(client, auth):
+    """已有执行中的计划时，"再生成一份"要落成对它的调整。
+
+    原先是新建一份、把旧的顶成 superseded 藏进历史区，用户看到的是
+    「凭空多一份空计划、原来那份不见了」。现在改成同一份计划上出新版本，
+    打卡记录和周期都不中断。
+    """
     first = await activate_plan(client, auth)
     second = await activate_plan(client, auth)
 
-    old = await client.get(f"/api/v1/plans/{first['id']}", headers=auth)
-    old_detail = old.json()["data"]
-    assert old_detail["status"] == "superseded"
-    # 旧计划被顶替后不能还留着一个 active 版本
-    assert all(item["status"] != "active" for item in old_detail["versions"])
-
-    fresh = await client.get(f"/api/v1/plans/{second['id']}", headers=auth)
-    assert fresh.json()["data"]["status"] == "active"
+    # 还是同一份计划，状态保持执行中
+    assert second["id"] == first["id"]
+    detail = (await client.get(f"/api/v1/plans/{first['id']}", headers=auth)).json()["data"]
+    assert detail["status"] == "active"
+    # 版本数增加了，旧版本让位给新版本，但不是整份计划被顶掉
+    assert len(detail["versions"]) >= 2
+    active_versions = [item for item in detail["versions"] if item["status"] == "active"]
+    assert len(active_versions) == 1
 
 
 async def test_rt_03_report_content_frozen_after_profile_change(client, auth):

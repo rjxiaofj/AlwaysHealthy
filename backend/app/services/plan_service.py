@@ -486,10 +486,11 @@ async def replace_day_meals(
     day: date,
     meals: list[dict[str, Any]],
 ) -> HealthPlan:
-    """只替换某一天的三餐任务，不动其他日期。
+    """只替换某一天还没完成的三餐，不动其他日期。
 
-    找到当前生效版本里该日期的 meal 类任务删掉，再插入新的三餐。
-    其他日期的任务与打卡记录原样保留。
+    已经打过卡的三餐一律不碰：删任务会级联删掉打卡记录（ondelete=CASCADE），
+    重新插一条新任务等于把「今天早餐已完成」这个事实抹掉，
+    用户看到的就是「改完饮食，之前的完成记录没了」。
     """
     plan = await repo.plan_of(session, user_id, plan_id)
     if plan is None:
@@ -501,11 +502,28 @@ async def replace_day_meals(
         raise NotFound("计划版本不存在")
 
     existing = await repo.tasks_of(session, version.id)
-    for task in existing:
-        if task.scheduled_date == day and task.category == "meal":
-            await session.delete(task)
 
+    # 找出当天 meal 里哪些已经有打卡记录，这些整体保留
+    kept_ids: set[UUID] = set()
+    for task in existing:
+        if task.scheduled_date != day or task.category != "meal":
+            continue
+        if await repo.checkin_count_of_task(session, task.id):
+            kept_ids.add(task.id)
+
+    for task in existing:
+        if task.scheduled_date != day or task.category != "meal":
+            continue
+        if task.id in kept_ids:
+            continue
+        await session.delete(task)
+
+    # 已完成的那几餐保留原名，新生成的只填补没完成的位置，
+    # 这样「改了午餐和晚餐」不会把吃完的早餐也换掉
+    kept_times = {task.scheduled_time for task in existing if task.id in kept_ids}
     for item in meals:
+        if item.get("scheduled_time") in kept_times:
+            continue
         session.add(
             PlanTask(
                 plan_version_id=version.id,
@@ -533,6 +551,58 @@ async def cancel(session: AsyncSession, user_id: UUID, plan_id: UUID) -> None:
     if plan.status in ("completed", "superseded"):
         raise Conflict("该计划已结束")
     plan.status = "cancelled"
+    await session.commit()
+
+
+# 暂停不影响已过去的天数，恢复只切状态。周期天数照原样算，
+# 不把结束日期往后推——顺延会让「第几天」和打卡记录对不上
+PAUSABLE_STATUSES = ("active",)
+
+
+async def pause(session: AsyncSession, user_id: UUID, plan_id: UUID) -> HealthPlan:
+    """暂停计划：任务变只读、不再生成待办提醒，随时可以恢复。"""
+    plan = await repo.plan_of(session, user_id, plan_id)
+    if plan is None:
+        raise NotFound("计划不存在")
+    if plan.status not in PAUSABLE_STATUSES:
+        raise Conflict("只有执行中的计划可以暂停")
+    plan.status = "paused"
+    await session.commit()
+    return plan
+
+
+async def resume(session: AsyncSession, user_id: UUID, plan_id: UUID) -> HealthPlan:
+    plan = await repo.plan_of(session, user_id, plan_id)
+    if plan is None:
+        raise NotFound("计划不存在")
+    if plan.status != "paused":
+        raise Conflict("只有暂停中的计划可以恢复")
+    # 恢复时可能已有别的计划在跑，两份同时 active 会互相顶替，
+    # 所以先确认没有其他执行中的计划
+    others = await session.scalars(
+        select(HealthPlan).where(
+            HealthPlan.user_id == user_id,
+            HealthPlan.status == "active",
+            HealthPlan.id != plan.id,
+        )
+    )
+    if list(others):
+        raise Conflict("还有另一份执行中的计划，先处理它再恢复这份")
+    plan.status = "active"
+    await session.commit()
+    return plan
+
+
+async def remove(session: AsyncSession, user_id: UUID, plan_id: UUID) -> None:
+    """彻底删除计划。
+
+    计划、版本、任务、打卡记录都随外键级联删掉，不可恢复。
+    之前几版接口只做到「取消」，取消后仍占着历史列表；用户要求真删。
+    """
+    plan = await repo.plan_of(session, user_id, plan_id)
+    if plan is None:
+        raise NotFound("计划不存在")
+    await session.delete(plan)
     await session.commit()
 
 
