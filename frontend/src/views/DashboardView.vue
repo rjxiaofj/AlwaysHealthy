@@ -86,21 +86,27 @@ const cyclePercent = computed(() => {
   return Math.round((cycleDay.value / p.duration_days) * 100)
 })
 
-// 近 7 天的打卡格：以今天为最后一天，往前数 7 天
-const lastSevenDays = computed(() => {
+// 整周期逐日打卡格：从计划第一天排到最后一天。
+// 原来按「今天往前数 7 天」取，计划开始前的日子也占格显示 0/0，
+// 周期末尾反而被裁掉。改成按计划区间铺满，每格带日期与星期
+const planDays = computed(() => {
   const p = plan.value
-  const rows: { date: string; label: string; total: number; done: number }[] = []
-  const base = new Date(`${today.value}T00:00:00`)
-  for (let offset = 6; offset >= 0; offset -= 1) {
-    const date = new Date(base)
-    date.setDate(base.getDate() - offset)
+  if (!p) return []
+  const start = new Date(`${p.start_date}T00:00:00`)
+  const rows: { date: string; weekday: string; dayLabel: string; total: number; done: number; isToday: boolean; future: boolean }[] = []
+  for (let index = 0; index < p.duration_days; index += 1) {
+    const date = new Date(start)
+    date.setDate(start.getDate() + index)
     const iso = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
-    const tasks = p?.tasks.filter((task) => task.scheduled_date === iso) ?? []
+    const tasks = p.tasks.filter((task) => task.scheduled_date === iso)
     rows.push({
       date: iso,
-      label: '日一二三四五六'[date.getDay()],
+      weekday: '日一二三四五六'[date.getDay()],
+      dayLabel: `${date.getMonth() + 1}/${date.getDate()}`,
       total: tasks.length,
       done: tasks.filter((task) => task.checkin_status === 'completed').length,
+      isToday: iso === today.value,
+      future: iso > today.value,
     })
   }
   return rows
@@ -341,18 +347,44 @@ onMounted(load)
           </div>
         </div>
 
-        <div class="mt-4 grid grid-cols-7 gap-2">
-          <div v-for="day in lastSevenDays" :key="day.date" class="flex flex-col items-center gap-1">
-            <span class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">{{ day.label }}</span>
+        <!-- 整周期逐日打卡：横向铺开，格子等宽，每格上方是「月/日 + 周几」。
+             周期超过 14 天时横向滚动，不压缩格子宽度 -->
+        <div v-if="planDays.length" class="scroll-thin mt-4 flex gap-2 overflow-x-auto pb-1">
+          <div
+            v-for="day in planDays"
+            :key="day.date"
+            class="flex min-w-[46px] flex-1 flex-col items-center gap-1"
+          >
+            <span class="text-[11px] font-medium tabular-nums" :style="{ color: day.isToday ? 'var(--color-text-primary)' : 'var(--color-text-tertiary)' }">
+              {{ day.dayLabel }}
+            </span>
             <span
-              class="flex h-8 w-8 items-center justify-center rounded-[8px] text-[11px]"
+              class="text-[11px]"
+              :style="{ color: day.isToday ? 'var(--color-text-secondary)' : 'var(--color-text-tertiary)', fontWeight: day.isToday ? 500 : 400 }"
+            >{{ day.weekday }}</span>
+            <!-- 今天用实框强调，未来的用虚线浅底：三者一眼分得开，
+                 不会因为都是灰底而看不出进度走到哪 -->
+            <span
+              class="flex h-8 w-full min-w-[38px] items-center justify-center rounded-[8px] text-[11px] tabular-nums"
               :style="{
-                background: day.total
-                  ? day.done >= day.total
-                    ? 'color-mix(in srgb, var(--color-success) 22%, transparent)'
-                    : 'color-mix(in srgb, var(--color-primary) 16%, transparent)'
-                  : 'var(--color-bg-secondary)',
-                color: day.total ? 'var(--color-text-primary)' : 'var(--color-text-tertiary)',
+                background: day.isToday
+                  ? 'color-mix(in srgb, var(--color-primary) 88%, transparent)'
+                  : day.future
+                    ? 'transparent'
+                    : day.total
+                      ? day.done >= day.total
+                        ? 'color-mix(in srgb, var(--color-success) 22%, transparent)'
+                        : 'color-mix(in srgb, var(--color-primary) 16%, transparent)'
+                      : 'var(--color-bg-secondary)',
+                color: day.isToday ? 'var(--color-bg)' : day.total ? 'var(--color-text-primary)' : 'var(--color-text-tertiary)',
+                border: day.isToday ? '2px solid' : '1px solid',
+                borderStyle: day.future && !day.isToday ? 'dashed' : 'solid',
+                borderColor: day.isToday
+                  ? 'var(--color-primary)'
+                  : day.future
+                    ? 'var(--color-border)'
+                    : 'transparent',
+                boxShadow: day.isToday ? '0 0 0 2px color-mix(in srgb, var(--color-primary) 18%, transparent)' : 'none',
               }"
               :title="`${day.date}：${day.done} / ${day.total}`"
             >
@@ -373,7 +405,11 @@ onMounted(load)
       >
         <span
           class="flex h-9 w-9 shrink-0 items-center justify-center rounded-[12px]"
-          :style="{ background: 'color-mix(in srgb, var(--color-primary) 12%, transparent)', color: 'var(--color-primary)' }"
+          :style="{
+            background: 'var(--color-card-surface)',
+            border: '1px solid var(--color-card-border)',
+            color: 'var(--color-text-primary)',
+          }"
         >
           <AppIcon :name="item.icon" :size="18" />
         </span>

@@ -38,8 +38,12 @@ onBeforeUnmount(() => {
   observer = null
 })
 
+// 尺寸没测到之前不画。原来 width || 420 拿 420 当兜底，390 宽的手机上
+// 会先按 420 画出图形，直接把容器撑破，页面右侧被裁掉
+const measured = computed(() => width.value > 0)
+
 const layout = computed(() =>
-  buildRadar(props.dimensions, { width: width.value || 420, height: height.value }),
+  buildRadar(props.dimensions, { width: width.value, height: height.value }),
 )
 const hovered = computed(() => (active.value === null ? null : layout.value.axes[active.value] ?? null))
 
@@ -72,10 +76,12 @@ function handleMove(event: PointerEvent) {
     @pointerleave="active = null"
   >
     <svg
-      v-if="layout.axes.length"
-      class="block mx-auto"
+      v-if="measured && layout.axes.length"
+      class="block mx-auto max-w-full"
       :width="layout.cx * 2"
       :height="height"
+      :viewBox="`0 0 ${layout.cx * 2} ${height}`"
+      preserveAspectRatio="xMidYMid meet"
       role="img"
       aria-label="五维风险雷达图"
     >
