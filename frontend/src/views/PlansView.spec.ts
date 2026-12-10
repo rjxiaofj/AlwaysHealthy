@@ -423,7 +423,7 @@ describe('健康管理可视化结构', () => {
     expect(wrapper.text()).toContain('阶段目标')
   })
 
-  it('任务构成以条形展示分类占比，不再堆一排 chip', async () => {
+  it('任务构成卡已移除，目标与事项清单仍在概览卡底部', async () => {
     mocks.detail.mockResolvedValue({
       ...planDetail,
       tasks: [
@@ -447,8 +447,13 @@ describe('健康管理可视化结构', () => {
     const { wrapper } = mountPlans()
     await flushPromises()
 
-    expect(wrapper.text()).toContain('任务构成')
-    expect(wrapper.text()).toContain('监测')
+    // 任务构成条形图整张卡按需求删掉了，周期打卡独占整行
+    expect(wrapper.text()).not.toContain('任务构成')
+    // 但目标、注意事项、依据、事项清单只在这块里出现，不能跟着一起消失
+    expect(wrapper.text()).toContain('注意事项、依据资料与事项清单')
+    await wrapper.findAll('button').find((b) => b.text().includes('注意事项、依据资料与事项清单'))!.trigger('click')
+    await wrapper.vm.$nextTick()
+    expect(wrapper.text()).toContain('记录晨起血压')
   })
 })
 
@@ -483,5 +488,44 @@ describe('取消计划后刷新提醒', () => {
     expect(mocks.cancel).toHaveBeenCalledWith('p1')
     // 修复前 cancelPlan 不碰 reminderStore，这里会是 0 次，顶部铃铛要等下次进页面才降
     expect(mocks.reminderList).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('三环配色与已完成任务的操作区', () => {
+  const doneTask = {
+    id: 't9',
+    title: '记录晨起血压',
+    category: 'monitoring',
+    description: null,
+    scheduled_date: '2026-11-02',
+    scheduled_time: '07:30',
+    frequency: null,
+    duration_minutes: 5,
+    completion_criteria: '早上起床后测量一次',
+    checkin_type: 'boolean',
+    reminder_enabled: true,
+    status: 'pending',
+    checkin_status: 'completed',
+  }
+
+  it('三条环用三个不同颜色，不再靠透明度区分', async () => {
+    const { wrapper } = mountPlans()
+    await flushPromises()
+
+    const strokes = wrapper.findAll('svg circle').map((c) => c.attributes('stroke'))
+    const drawn = strokes.filter((s) => s && !s.includes('bg-secondary'))
+    expect(new Set(drawn).size).toBe(3)
+  })
+
+  it('已完成的任务只显示「已完成」，不再挂完成/跳过/未完成原因按钮', async () => {
+    mocks.detail.mockResolvedValue({ ...planDetail, status: 'active', tasks: [doneTask] })
+    const { wrapper } = mountPlans()
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('已完成')
+    expect(wrapper.text()).not.toContain('跳过')
+    expect(wrapper.text()).not.toContain('未完成原因')
+    const buttons = wrapper.findAll('button').map((b) => b.text())
+    expect(buttons).not.toContain('完成')
   })
 })

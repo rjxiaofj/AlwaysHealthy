@@ -163,3 +163,22 @@ describe('评估页历史条目', () => {
     expect(useToastStore(pinia).items.map((item) => item.text)).toContain('历史评估已清理')
   })
 })
+
+describe('内容顺序', () => {
+  it('个性化建议排在维度卡之前、总体概览之后', async () => {
+    const { wrapper } = mountAssessment()
+    await flushPromises()
+
+    const text = wrapper.text()
+    const overviewAt = text.indexOf('总体风险提示')
+    const recAt = text.indexOf('个性化建议')
+    const dimAt = text.indexOf('心血管健康')
+    const historyAt = text.indexOf('历史评估')
+
+    // 建议是「看完结论先看到的行动」，不该压在六个维度卡下面
+    expect(overviewAt).toBeGreaterThan(-1)
+    expect(recAt).toBeGreaterThan(overviewAt)
+    expect(dimAt).toBeGreaterThan(recAt)
+    expect(historyAt).toBeGreaterThan(dimAt)
+  })
+})

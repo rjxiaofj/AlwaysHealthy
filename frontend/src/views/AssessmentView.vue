@@ -132,6 +132,24 @@ onMounted(load)
         </div>
       </section>
 
+      <section v-if="current.recommendations.length" class="glass card-pad">
+        <h2 class="card-title">个性化建议</h2>
+        <div class="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+          <div v-for="item in current.recommendations" :key="item.id" class="tile">
+            <div class="flex items-center justify-between">
+              <span class="text-[13px] font-medium">{{ item.title }}</span>
+              <span class="chip">{{ item.category }}</span>
+            </div>
+            <ul class="mt-2 flex flex-col gap-1 text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
+              <li v-for="action in item.action_items" :key="action">{{ action }}</li>
+            </ul>
+            <p v-if="item.requires_professional_consultation" class="mt-2 text-[11px]" :style="{ color: 'var(--color-warning)' }">
+              该维度建议尽快由专业人员评估
+            </p>
+          </div>
+        </div>
+      </section>
+
       <section class="grid gap-4 lg:grid-cols-2">
         <article v-for="item in current.dimensions" :key="item.dimension" class="glass card-pad">
           <div class="card-head">
@@ -177,24 +195,6 @@ onMounted(load)
             </p>
           </div>
         </article>
-      </section>
-
-      <section v-if="current.recommendations.length" class="glass card-pad">
-        <h2 class="card-title">个性化建议</h2>
-        <div class="grid gap-3 md:grid-cols-2">
-          <div v-for="item in current.recommendations" :key="item.id" class="tile">
-            <div class="flex items-center justify-between">
-              <span class="text-[13px] font-medium">{{ item.title }}</span>
-              <span class="chip">{{ item.category }}</span>
-            </div>
-            <ul class="mt-2 flex flex-col gap-1 text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
-              <li v-for="action in item.action_items" :key="action">{{ action }}</li>
-            </ul>
-            <p v-if="item.requires_professional_consultation" class="mt-2 text-[11px]" :style="{ color: 'var(--color-warning)' }">
-              该维度建议尽快由专业人员评估
-            </p>
-          </div>
-        </div>
       </section>
 
       <section class="glass card-pad">

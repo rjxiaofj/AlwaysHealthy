@@ -271,6 +271,8 @@ const elapsedStats = computed(() => {
   return { total: days.length, full: days.filter((cell) => cell.done >= cell.total).length }
 })
 
+// 三环用三个语义色区分：周期进度=主色、任务完成率=信息蓝、全勤天数=成功绿。
+// 之前三环都是主色、只靠透明度拉开，视觉上像同一条环叠了三遍，分不出哪个是哪个
 const ringMetrics = computed(() => {
   const taskRate = taskStats.value.dueTotal
     ? Math.round((taskStats.value.dueDone / taskStats.value.dueTotal) * 100)
@@ -279,9 +281,9 @@ const ringMetrics = computed(() => {
     ? Math.round((elapsedStats.value.full / elapsedStats.value.total) * 100)
     : 0
   return [
-    { key: 'cycle', label: '周期进度', percent: cyclePercent.value, radius: 78, opacity: 1 },
-    { key: 'task', label: '任务完成率', percent: taskRate, radius: 60, opacity: 0.62 },
-    { key: 'full', label: '全勤天数', percent: fullRate, radius: 42, opacity: 0.34 },
+    { key: 'cycle', label: '周期进度', percent: cyclePercent.value, radius: 78, color: 'var(--color-primary)' },
+    { key: 'task', label: '任务完成率', percent: taskRate, radius: 60, color: 'var(--color-info)' },
+    { key: 'full', label: '全勤天数', percent: fullRate, radius: 42, color: 'var(--color-success)' },
   ]
 })
 
@@ -310,12 +312,6 @@ const visibleMoreActions = computed(() => {
   if (canCancel.value) actions.push({ key: 'cancel', label: '取消计划' })
   return actions
 })
-
-function categoryShare(count: number) {
-  const total = overview.value?.byCategory.reduce((sum, bucket) => sum + bucket.count, 0) || 0
-  if (!total) return '0%'
-  return `${Math.round((count / total) * 100)}%`
-}
 
 function syncPickedDate() {
   const days = planDays.value
@@ -911,8 +907,7 @@ onUnmounted(() => {
                   cy="90"
                   :r="ring.radius"
                   fill="none"
-                  stroke="var(--color-primary)"
-                  :stroke-opacity="ring.opacity"
+                  :stroke="ring.color"
                   stroke-width="10"
                   stroke-linecap="round"
                   :stroke-dasharray="ringDash(ring.percent, ring.radius)"
@@ -942,7 +937,7 @@ onUnmounted(() => {
                 <span class="flex items-center gap-1.5" :style="{ color: 'var(--color-text-secondary)' }">
                   <span
                     class="h-2 w-2 rounded-full"
-                    :style="{ background: 'var(--color-primary)', opacity: ring.opacity }"
+                    :style="{ background: ring.color }"
                   />
                   {{ ring.label }}
                 </span>
@@ -979,9 +974,57 @@ onUnmounted(() => {
             <p v-else class="mt-3 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">这份计划没有标注覆盖维度</p>
           </div>
         </div>
+
+        <!-- 计划说明与事项：原来在「任务构成」卡里。任务构成条形图删掉后，
+             目标、注意事项、依据资料、事项清单这些只在这里出现，不能跟着一起消失 -->
+        <div class="mt-4 border-t pt-3" :style="{ borderColor: 'var(--color-border)' }">
+          <!-- 目标常显：折叠状态下只剩一行标题会显得这张卡没内容，
+               而目标是这份计划做什么的一句话答案，本来就该看得见 -->
+          <p class="text-[12px] leading-relaxed" :style="{ color: 'var(--color-text-secondary)' }">
+            <span :style="{ color: 'var(--color-text-tertiary)' }">阶段目标：</span>{{ selected.goal || '围绕评估结论安排每日可执行的记录与调整任务' }}
+          </p>
+          <button class="mt-2 flex w-full items-center justify-between" type="button" @click="explainOpen = !explainOpen">
+            <span class="text-[11px] font-medium" :style="{ color: 'var(--color-text-tertiary)' }">注意事项、依据资料与事项清单</span>
+            <span class="flex items-center gap-1 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+              {{ explainOpen ? '收起' : '展开' }}
+              <AppIcon name="chevron-right" :size="16" :class="explainOpen ? 'rotate-90' : ''" />
+            </span>
+          </button>
+          <div v-if="explainOpen" class="mt-2 flex flex-col gap-2">
+            <div v-if="selected.cautions.length">
+              <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">注意事项</p>
+              <ul class="mt-1 flex flex-col gap-1">
+                <li v-for="line in selected.cautions" :key="line" class="text-[11px]" :style="{ color: 'var(--color-text-secondary)' }">{{ line }}</li>
+              </ul>
+            </div>
+            <div v-if="selected.basis.length">
+              <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">依据资料</p>
+              <ul class="mt-1 flex flex-col gap-1">
+                <li
+                  v-for="(src, i) in selected.basis"
+                  :key="`${src.title}-${i}`"
+                  class="text-[11px]"
+                  :style="{ color: 'var(--color-text-secondary)' }"
+                >
+                  {{ src.title || '资料' }}<span v-if="src.version" :style="{ color: 'var(--color-text-tertiary)' }">（{{ src.version }}）</span>
+                </li>
+              </ul>
+            </div>
+            <div v-if="overview?.taskKinds.length">
+              <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">事项清单</p>
+              <ul class="mt-1 flex flex-col gap-1.5">
+                <li v-for="kind in overview.taskKinds" :key="kind.title" class="text-[11px]">
+                  <span class="chip chip-muted mr-1 align-middle">{{ categoryLabel(kind.category) }}</span>
+                  <span class="font-medium">{{ kind.title }}</span>
+                  <span v-if="kind.frequency === 'every_other_day'" class="ml-1" :style="{ color: 'var(--color-text-tertiary)' }">隔天</span>
+                </li>
+              </ul>
+            </div>
+          </div>
+        </div>
       </section>
 
-      <div class="grid items-start gap-3 xl:grid-cols-[1.5fr_1fr]">
+      <div class="grid items-start gap-3">
           <!-- 整周期打卡地图：7 列一周，点日期切换下方任务 -->
           <section class="glass card-pad">
             <div class="card-head">
@@ -1019,7 +1062,10 @@ onUnmounted(() => {
                     v-for="(cell, cellIndex) in week"
                     :key="cell ? cell.date : `blank-${cellIndex}`"
                     class="plan-day flex min-h-[54px] flex-col items-start justify-between rounded-[12px] border p-1.5 text-left"
-                    :class="cell && cell.date === pickedDate ? 'is-picked' : ''"
+                    :class="[
+                      cell && cell.date === pickedDate ? 'is-picked' : '',
+                      cell ? '' : 'invisible',
+                    ]"
                     :type="cell ? 'button' : undefined"
                     :disabled="!cell"
                     :data-testid="cell ? 'plan-day' : undefined"
@@ -1032,7 +1078,7 @@ onUnmounted(() => {
                           borderColor: cell.total ? 'transparent' : 'var(--color-border)',
                           cursor: 'pointer',
                         }
-                      : { border: '0', background: 'transparent' }"
+                      : undefined"
                     @click="cell && pickDate(cell.date)"
                   >
                     <template v-if="cell">
@@ -1056,83 +1102,8 @@ onUnmounted(() => {
             </template>
           </section>
 
-          <!-- 右栏：任务构成条形、维度、计划说明折叠 -->
+          <!-- 当日任务时间轴：按时间从早到晚，打卡动作只在这一条里 -->
           <section class="glass card-pad">
-            <div class="card-head">
-              <h2 class="card-title">任务构成</h2>
-              <span class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-                {{ overview?.byCategory.reduce((sum, bucket) => sum + bucket.count, 0) || 0 }} 项
-              </span>
-            </div>
-            <div v-if="overview?.byCategory.length" class="flex flex-col gap-3">
-              <div v-for="bucket in overview.byCategory" :key="bucket.category">
-                <div class="flex items-center justify-between text-[12px]">
-                  <span>{{ bucket.label }}</span>
-                  <span :style="{ color: 'var(--color-text-secondary)' }">{{ bucket.count }} 项 · {{ categoryShare(bucket.count) }}</span>
-                </div>
-                <div class="mt-1 h-2 w-full overflow-hidden rounded-full" :style="{ background: 'var(--color-bg-secondary)' }">
-                  <div
-                    class="h-full rounded-full"
-                    :style="{ width: `${Math.max(4, Math.round((bucket.count / (overview.byCategory.reduce((sum, item) => sum + item.count, 0) || 1)) * 100))}%`, background: 'var(--color-primary)' }"
-                  />
-                </div>
-              </div>
-            </div>
-            <p v-else class="text-[12px]" :style="{ color: 'var(--color-text-tertiary)' }">这份计划还没有任务</p>
-
-            <div class="mt-4 border-t pt-3" :style="{ borderColor: 'var(--color-border)' }">
-              <p class="text-[11px] font-medium" :style="{ color: 'var(--color-text-tertiary)' }">覆盖维度</p>
-              <div v-if="overview?.dimensions.length" class="mt-1.5 flex flex-wrap gap-1.5">
-                <span v-for="dim in overview.dimensions" :key="dim" class="chip chip-muted">{{ dimensionNames[dim] || dim }}</span>
-              </div>
-              <p v-else class="mt-1 text-[12px]" :style="{ color: 'var(--color-text-tertiary)' }">未标注维度</p>
-            </div>
-
-            <div class="mt-4 border-t pt-3" :style="{ borderColor: 'var(--color-border)' }">
-              <button class="flex w-full items-center justify-between" type="button" @click="explainOpen = !explainOpen">
-                <span class="text-[11px] font-medium" :style="{ color: 'var(--color-text-tertiary)' }">计划说明与事项</span>
-                <AppIcon name="chevron-right" :size="16" :class="explainOpen ? 'rotate-90' : ''" />
-              </button>
-              <div v-if="explainOpen" class="mt-2 flex flex-col gap-2">
-                <p class="text-[12px] leading-relaxed">
-                  {{ selected.goal || '这份计划围绕评估结论安排了每日可执行的记录与调整任务。' }}
-                </p>
-                <div v-if="selected.cautions.length">
-                  <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">注意事项</p>
-                  <ul class="mt-1 flex flex-col gap-1">
-                    <li v-for="line in selected.cautions" :key="line" class="text-[11px]" :style="{ color: 'var(--color-text-secondary)' }">{{ line }}</li>
-                  </ul>
-                </div>
-                <div v-if="selected.basis.length">
-                  <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">依据资料</p>
-                  <ul class="mt-1 flex flex-col gap-1">
-                    <li
-                      v-for="(src, i) in selected.basis"
-                      :key="`${src.title}-${i}`"
-                      class="text-[11px]"
-                      :style="{ color: 'var(--color-text-secondary)' }"
-                    >
-                      {{ src.title || '资料' }}<span v-if="src.version" :style="{ color: 'var(--color-text-tertiary)' }">（{{ src.version }}）</span>
-                    </li>
-                  </ul>
-                </div>
-                <div v-if="overview?.taskKinds.length">
-                  <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">事项清单</p>
-                  <ul class="mt-1 flex flex-col gap-1.5">
-                    <li v-for="kind in overview.taskKinds" :key="kind.title" class="text-[11px]">
-                      <span class="chip chip-muted mr-1 align-middle">{{ categoryLabel(kind.category) }}</span>
-                      <span class="font-medium">{{ kind.title }}</span>
-                      <span v-if="kind.frequency === 'every_other_day'" class="ml-1" :style="{ color: 'var(--color-text-tertiary)' }">隔天</span>
-                    </li>
-                  </ul>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          <!-- 当日任务时间轴：按时间从早到晚，打卡动作只在这一条里。
-               这一张没有配对的卡，按设计规范直接拉满整行 -->
-          <section class="glass card-pad xl:col-span-2">
             <div class="card-head">
               <h2 class="card-title">
                 {{ pickedDate ? `${pickedDate} ${weekdayLabel(pickedDate)}` : '当日任务' }}
@@ -1201,7 +1172,12 @@ onUnmounted(() => {
                     </div>
                     <div class="flex flex-wrap items-center gap-2">
                       <template v-if="canCheckin">
-                        <span v-if="isFutureTask(task.scheduled_date, today)" class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">未到日期</span>
+                        <!-- 已完成的不再挂任何操作：再点「完成」「跳过」都没有意义，
+                             留着四个灰按钮只会让人以为还有事情要做 -->
+                        <span v-if="task.checkin_status === 'completed'" class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+                          已完成
+                        </span>
+                        <span v-else-if="isFutureTask(task.scheduled_date, today)" class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">未到日期</span>
                         <template v-else>
                           <button class="btn btn-ghost !px-2 !py-1 text-[11px]" type="button" @click="openFeedback(task)">未完成原因</button>
                           <button
@@ -1255,7 +1231,7 @@ onUnmounted(() => {
             </ol>
           </section>
 
-          <section v-if="summary" class="glass card-pad" :class="adjustment ? '' : 'xl:col-span-2'">
+          <section v-if="summary" class="glass card-pad">
             <div class="card-head">
               <h2 class="card-title">周期总结</h2>
               <span class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
