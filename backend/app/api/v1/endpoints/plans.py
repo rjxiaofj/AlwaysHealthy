@@ -242,6 +242,8 @@ async def submit_checkin(
 @router.patch("/plans/{plan_id}/days/{date}/meals")
 async def update_day_meals(
     plan_id: UUID,
+    # 形参不能叫 date：会把上面 from datetime import date 的模块名遮住，
+    # 里面再调 date.fromisoformat 就成了拿字符串调方法，直接 500
     date: str,
     payload: DayMealsIn,
     request: Request,
@@ -249,15 +251,20 @@ async def update_day_meals(
     session: AsyncSession = Depends(db_session),
 ):
     """只替换某一天的三餐，不动其他日期。"""
-    day = date.fromisoformat(date)
+    from datetime import date as date_cls
+
+    day = date_cls.fromisoformat(date)
     plan = await plan_service.detail(session, user.id, plan_id)
     if plan["start_date"] > day or day > plan["end_date"]:
         raise IllegalPlan("日期不在计划周期内")
     allergies = await profile_service.allergy_names(session, user.id)
+    # 用户写的那句话必须带进生成器。之前这里收了 note 却没往下传，
+    # 改餐等于把三餐重新摇一遍，「想吃辣」这种要求完全落不了地
     meals = await meal_plan.generate_meals_for_day(
         day,
         allergies=allergies,
         dimensions=[item for item in plan.get("dimensions", [])],
+        preference=payload.note or "",
         llm=request.app.state.llm,
     )
     await plan_service.replace_day_meals(session, user.id, plan_id, day, meals)

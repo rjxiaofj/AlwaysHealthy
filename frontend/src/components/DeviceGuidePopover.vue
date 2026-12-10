@@ -23,16 +23,16 @@ const GUIDES: Record<GuideKey, { title: string; steps: GuideStep[] }> = {
   huawei: {
     title: '华为手表接入',
     steps: [
-      { title: '检查配置', detail: '确认部署环境已填写 HUAWEI_CLIENT_ID 与 HUAWEI_CLIENT_SECRET' },
-      { title: '跳转授权', detail: '点「绑定华为手表」，在华为账号页完成 Health Kit 授权' },
+      { title: '点绑定按钮', detail: '在「华为手表」标签下点「绑定华为手表」，会跳到华为账号页' },
+      { title: '登录并同意授权', detail: '用华为账号扫码或登录，同意 Health Kit 读取步数' },
       { title: '回跳同步', detail: '授权完成回到本页，点「同步步数」拉取最近数据' },
     ],
   },
   xiaomi: {
     title: '小米运动健康接入',
     steps: [
-      { title: '说明缺哪个变量', detail: 'XIAOMI_CLIENT_ID、XIAOMI_CLIENT_SECRET、XIAOMI_API_BASE 缺一不可' },
-      { title: '配齐才出按钮', detail: '三个变量齐全并重建后端后，授权入口才会出现' },
+      { title: '等接入开通', detail: '小米通道还在开通中，开通后这一栏会出现授权按钮' },
+      { title: '授权小米账号', detail: '点「授权小米账号」，登录同意后回到本页同步' },
     ],
   },
   bluetooth: {

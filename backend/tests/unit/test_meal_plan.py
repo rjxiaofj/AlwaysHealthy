@@ -94,3 +94,119 @@ async def test_llm_not_ready_skips_call():
     tasks = await meal_plan.generate_meals(1, start, allergies=[], llm=llm)
     assert llm.calls == 0
     assert len(tasks) == 3
+
+
+class RecordingLLM(FakeLLM):
+    """记下真正发给模型的提示词，用来验证用户的口味要求有没有带进去。"""
+
+    def __init__(self, payload: str | None = None):
+        super().__init__(payload)
+        self.user_prompts: list[str] = []
+
+    async def try_complete(self, system, user, temperature=0.3, agent=None):
+        self.user_prompts.append(user)
+        return await super().try_complete(system, user, temperature, agent)
+
+
+@pytest.mark.asyncio
+async def test_day_preference_reaches_prompt():
+    """用户在「改这天的饮食」里写的要求必须进提示词。
+
+    早先 generate_meals_for_day 根本没有这个参数，接口收了 note 就丢掉，
+    用户说「想吃辣」重新生成出来照样清淡，看起来像点了没反应。
+    """
+    day = date(2026, 12, 10)
+    payload = (
+        '{"breakfast":{"name":"辣味鸡蛋饼","detail":"加小米辣"},"lunch":{"name":"辣子鸡","detail":"微辣"},'
+        '"dinner":{"name":"番茄汤","detail":"清淡"}}'
+    )
+    llm = RecordingLLM(payload)
+    await meal_plan.generate_meals_for_day(day, allergies=[], dimensions=[], preference="中午和晚上想吃辣", llm=llm)
+
+    assert llm.user_prompts, "应该调用一次模型"
+    prompt = llm.user_prompts[0]
+    assert "中午和晚上想吃辣" in prompt
+    assert "必须照做" in prompt
+
+
+@pytest.mark.asyncio
+async def test_day_without_preference_keeps_generic_prompt():
+    day = date(2026, 12, 10)
+    payload = (
+        '{"breakfast":{"name":"小米粥","detail":"一碗"},"lunch":{"name":"杂粮饭","detail":"配青菜"},'
+        '"dinner":{"name":"蔬菜汤","detail":"清淡"}}'
+    )
+    llm = RecordingLLM(payload)
+    await meal_plan.generate_meals_for_day(day, allergies=[], dimensions=[], llm=llm)
+
+    prompt = llm.user_prompts[0]
+    assert "必须照做" not in prompt
+    assert "请只生成这一天的早餐、午餐、晚餐" in prompt
+
+
+@pytest.mark.asyncio
+async def test_blank_preference_does_not_add_constraint():
+    """只敲了空格不算要求，不能往提示词里塞一句空的强制条件。"""
+    day = date(2026, 12, 10)
+    llm = RecordingLLM(None)
+    await meal_plan.generate_meals_for_day(day, allergies=[], dimensions=[], preference="   ", llm=llm)
+    # 模型返回空，回落到内置轮换，也要保证 prompt 里没有空要求
+    assert "必须照做" not in llm.user_prompts[0]
+
+
+class RecordingLLM(FakeLLM):
+    """记下真正发给模型的提示词，用来验证用户的口味要求有没有带进去。"""
+
+    def __init__(self, payload: str | None = None):
+        super().__init__(payload)
+        self.user_prompts: list[str] = []
+
+    async def try_complete(self, system, user, temperature=0.3, agent=None):
+        self.user_prompts.append(user)
+        return await super().try_complete(system, user, temperature, agent)
+
+
+@pytest.mark.asyncio
+async def test_day_preference_reaches_prompt():
+    """用户在「改这天的饮食」里写的要求必须进提示词。
+
+    早先 generate_meals_for_day 根本没有这个参数，接口收了 note 就丢掉，
+    用户说「想吃辣」重新生成出来照样清淡，看起来像点了没反应。
+    """
+    day = date(2026, 12, 10)
+    payload = (
+        '{"breakfast":{"name":"辣味鸡蛋饼","detail":"加小米辣"},"lunch":{"name":"辣子鸡","detail":"微辣"},'
+        '"dinner":{"name":"番茄汤","detail":"清淡"}}'
+    )
+    llm = RecordingLLM(payload)
+    await meal_plan.generate_meals_for_day(day, allergies=[], dimensions=[], preference="中午和晚上想吃辣", llm=llm)
+
+    assert llm.user_prompts, "应该调用一次模型"
+    prompt = llm.user_prompts[0]
+    assert "中午和晚上想吃辣" in prompt
+    assert "必须照做" in prompt
+
+
+@pytest.mark.asyncio
+async def test_day_without_preference_keeps_generic_prompt():
+    day = date(2026, 12, 10)
+    payload = (
+        '{"breakfast":{"name":"小米粥","detail":"一碗"},"lunch":{"name":"杂粮饭","detail":"配青菜"},'
+        '"dinner":{"name":"蔬菜汤","detail":"清淡"}}'
+    )
+    llm = RecordingLLM(payload)
+    await meal_plan.generate_meals_for_day(day, allergies=[], dimensions=[], llm=llm)
+
+    prompt = llm.user_prompts[0]
+    assert "必须照做" not in prompt
+    assert "请只生成这一天的早餐、午餐、晚餐" in prompt
+
+
+@pytest.mark.asyncio
+async def test_blank_preference_does_not_add_constraint():
+    """只敲了空格不算要求，不能往提示词里塞一句空的强制条件。"""
+    day = date(2026, 12, 10)
+    llm = RecordingLLM(None)
+    await meal_plan.generate_meals_for_day(day, allergies=[], dimensions=[], preference="   ", llm=llm)
+    # 模型返回空，回落到内置轮换，也要保证 prompt 里没有空要求
+    assert "必须照做" not in llm.user_prompts[0]

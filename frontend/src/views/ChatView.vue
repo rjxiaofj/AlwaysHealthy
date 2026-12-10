@@ -29,6 +29,16 @@ const router = useRouter()
 const conversations = ref<Conversation[]>([])
 const activeId = ref('')
 const messages = ref<ChatMessage[]>([])
+
+/**
+ * 气泡里只放真正的对话内容。
+ *
+ * message_type='confirm' 是后端在每次弹确认卡时顺手存进会话的卡片文案
+ * （「计划需要你确认后才会生效」这类）。这些话由确认卡本身承载，
+ * 再当普通气泡渲染一遍，用户就会看到同一句重复三四行——
+ * 调一次计划就多一行。确认卡当前状态由 pending run 恢复，不靠这些消息。
+ */
+const visibleMessages = computed(() => messages.value.filter((item) => item.message_type !== 'confirm'))
 const input = ref('')
 const sending = ref(false)
 const progress = ref('')
@@ -436,11 +446,19 @@ async function loadPlanDetail(planId: string) {
   detailError.value = ''
   try {
     const plan = await planApi.detail(planId)
-    // 待确认版本才是这张卡对应的内容；没有待确认版本说明它已经被处理过
-    detailTasks.value = plan.pending_version?.tasks || []
+    // 待确认版本才是这张卡对应的内容。
+    // 空版本意味着它已经在计划页被确认或放弃了，run 虽然还停在 waiting_user，
+    // 这张卡其实已经过期——继续显示只会给一个点了报错的按钮
+    const pending = plan.pending_version?.tasks || []
+    if (!pending.length) {
+      confirmation.value = null
+      resetPlanDetail()
+      toast.success('这份计划已经处理过了，可以在计划页查看')
+      return
+    }
+    detailTasks.value = pending
     detailCautions.value = plan.cautions || []
     detailBasis.value = plan.basis || []
-    if (!detailTasks.value.length) detailError.value = '这个版本已经没有待确认的任务'
   } catch (error) {
     detailError.value = error instanceof Error ? error.message : '读取计划详情失败'
   } finally {
@@ -605,13 +623,13 @@ onBeforeUnmount(() => {
 
       <div ref="scroller" class="scroll-thin flex-1 space-y-4 overflow-y-auto px-5 py-5">
         <EmptyState
-          v-if="!messages.length && !streamingText"
+          v-if="!visibleMessages.length && !streamingText"
           title="描述你的基本情况"
           description="例如：我今年 39 岁，男，身高 175，体重 88 公斤，血压 150/95，每周运动 1 天"
         />
 
         <div
-          v-for="item in messages"
+          v-for="item in visibleMessages"
           :key="item.id"
           class="flex items-start gap-2"
           :class="item.role === 'user' ? 'justify-end' : 'justify-start'"

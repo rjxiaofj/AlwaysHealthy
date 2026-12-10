@@ -266,36 +266,53 @@ _SINGLE_DAY_SYSTEM_PROMPT = (
     "1. 只输出 JSON，不要解释。格式为 {\"breakfast\":{\"name\":\"\",\"detail\":\"\"},\"lunch\":{...},\"dinner\":{...}}。\n"
     "2. name 是具体菜名，detail 是简明搭配与做法（一句话，含大致分量），不要出现剂量、疗效、药名。\n"
     "3. 严格排除用户过敏源，任何含过敏源的菜都不能出现。\n"
-    "4. 清淡、少油少盐、荤素搭配，适合中国家庭日常操作。"
+    "4. 按用户当天的口味要求安排，用户明确要的口味必须体现出来；没有口味要求时才按清淡、少油少盐安排。\n"
+    "5. 荤素搭配，适合中国家庭日常操作。"
 )
 
 
-def _single_day_prompt(day: date, allergies: list[str], dimensions: list[str]) -> str:
+def _single_day_prompt(
+    day: date,
+    allergies: list[str],
+    dimensions: list[str],
+    preference: str = "",
+) -> str:
     allergy_text = "、".join(allergies) if allergies else "无"
     dim_text = "、".join(dimensions) if dimensions else "一般健康管理"
-    return (
-        f"日期：{day.isoformat()}。\n"
-        f"过敏源（必须完全避开，含这些食材的菜一律不要）：{allergy_text}。\n"
-        f"需要兼顾的健康方向：{dim_text}。\n"
-        "请只生成这一天的早餐、午餐、晚餐。"
-    )
+    lines = [
+        f"日期：{day.isoformat()}。",
+        f"过敏源（必须完全避开，含这些食材的菜一律不要）：{allergy_text}。",
+        f"需要兼顾的健康方向：{dim_text}。",
+    ]
+    # 用户当天的口味要求优先于通用清淡原则：他说想吃辣就得有辣，
+    # 否则改完三餐和没改一样，等于没听
+    if preference.strip():
+        lines.append(f"用户对这天三餐的要求（必须照做）：{preference.strip()}。")
+    lines.append("请只生成这一天的早餐、午餐、晚餐。")
+    return "\n".join(lines)
 
 
 async def generate_meals_for_day(
     day: date,
     allergies: list[str] | None = None,
     dimensions: list[str] | None = None,
+    preference: str = "",
     llm=None,
     agent: str = "plan",
 ) -> list[dict[str, Any]]:
-    """重新生成某一天的三餐。优先用模型，失败或不合规时回落到内置轮换。"""
+    """重新生成某一天的三餐。优先用模型，失败或不合规时回落到内置轮换。
+
+    preference 是用户在「改这天的饮食」里写的那句话，必须带进提示词；
+    早先这个参数根本不存在，note 收进来就被丢掉了，用户说想吃辣也没用。
+    """
     allergy_list = [item for item in (allergies or []) if item]
     dimension_list = [item for item in (dimensions or []) if item]
+    wanted = (preference or "").strip()
 
     if llm is not None and getattr(llm, "ready", False):
         raw = await llm.try_complete(
             _SINGLE_DAY_SYSTEM_PROMPT,
-            _single_day_prompt(day, allergy_list, dimension_list),
+            _single_day_prompt(day, allergy_list, dimension_list, wanted),
             temperature=0.4,
             agent=agent,
         )

@@ -81,3 +81,24 @@ describe('提醒中心', () => {
     expect(hrefs.some((href) => href.includes('plan=p1'))).toBe(true)
   })
 })
+describe('提醒条目的操作', () => {
+  it('不再提供「标为已读」按钮，只留「去处理」', async () => {
+    const wrapper = await mountReminders()
+    await flushPromises()
+
+    const texts = wrapper.findAll('button').map((item) => item.text())
+    expect(texts).not.toContain('标为已读')
+    expect(wrapper.text()).not.toContain('标为已读')
+  })
+
+  it('点「去处理」顺手标已读，不用用户再点一次', async () => {
+    const wrapper = await mountReminders()
+    await flushPromises()
+
+    const link = wrapper.findAll('a').find((item) => item.text() === '去处理')!
+    await link.trigger('click')
+    await flushPromises()
+
+    expect(mocks.read).toHaveBeenCalled()
+  })
+})

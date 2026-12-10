@@ -158,10 +158,12 @@ describe('设备与数据来源', () => {
     expect(text).toContain('文件导入')
   })
 
-  it('未配置华为凭据时只说明，不放绑定按钮', async () => {
+  it('华为未开通时只给用户能看懂的说明，不暴露环境变量、不放绑定按钮', async () => {
     const wrapper = await mountTrends()
-    expect(wrapper.text()).toContain('未配置华为凭据')
-    expect(wrapper.text()).toContain('HUAWEI_CLIENT_ID')
+    expect(wrapper.text()).toContain('华为接入还在开通中')
+    // 页面上不该出现只有开发者才认识的配置名
+    expect(wrapper.text()).not.toContain('HUAWEI_CLIENT_ID')
+    expect(wrapper.text()).not.toContain('HUAWEI_CLIENT_SECRET')
     expect(findButton(wrapper, '绑定华为手表')).toBeUndefined()
   })
 
@@ -188,12 +190,13 @@ describe('设备与数据来源', () => {
     expect(findButton(bound, '绑定华为手表')).toBeUndefined()
   })
 
-  it('小米未配置时不给授权按钮，说明缺哪几项配置', async () => {
+  it('小米未开通时不给授权按钮，也不暴露配置项名', async () => {
     const wrapper = await mountTrends()
     await findButton(wrapper, '小米运动健康')!.trigger('click')
     await flushPromises()
 
-    expect(wrapper.text()).toContain('XIAOMI_CLIENT_ID')
+    expect(wrapper.text()).toContain('小米接入还在开通中')
+    expect(wrapper.text()).not.toContain('XIAOMI_CLIENT_ID')
     expect(findButton(wrapper, '授权小米账号')).toBeUndefined()
   })
 

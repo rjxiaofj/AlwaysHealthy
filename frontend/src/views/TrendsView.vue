@@ -329,7 +329,7 @@ async function loadDevices() {
 
 async function connectHuawei() {
   if (!huawei.value?.configured) {
-    toast.error('当前部署未配置华为凭据，请先在部署环境填写 HUAWEI_CLIENT_ID 与 HUAWEI_CLIENT_SECRET')
+    toast.error('华为接入还在开通中，暂时不能绑定')
     return
   }
   deviceBusy.value = 'huawei-auth'
@@ -730,7 +730,8 @@ onMounted(() => {
             通过华为 Health Kit 读取你授权的基础步数。心率、睡眠属于高阶数据，需要企业资质，当前不读取也不展示。
           </p>
           <p v-if="!huawei.configured" class="mt-2 text-[11px] leading-relaxed" :style="{ color: 'var(--color-text-tertiary)' }">
-            当前部署未配置华为凭据。填写 HUAWEI_CLIENT_ID、HUAWEI_CLIENT_SECRET 与回调地址后重建后端，这里才会出现绑定入口。
+            华为接入还在开通中，暂时不能绑定。开通后这里会出现「绑定华为手表」按钮，
+            点一下跳到华为账号授权页，扫码或登录同意授权，回到这页就能同步步数。
           </p>
           <p v-else-if="huawei.bound" class="mt-2 text-[11px] leading-relaxed" :style="{ color: 'var(--color-text-tertiary)' }">
             最近同步 {{ deviceTime(huawei.last_sync_at) }} · 授权到期 {{ deviceTime(huawei.access_expires_at) }}
@@ -779,7 +780,7 @@ onMounted(() => {
           小米运动健康云的接口需要小米开放平台的企业资质。后端通道与设备台账已经留好，客户端与授权页还没接入。
         </p>
         <p v-if="xiaomi && !xiaomi.configured" class="mt-2 text-[11px] leading-relaxed" :style="{ color: 'var(--color-text-tertiary)' }">
-          当前部署未配置小米凭据（XIAOMI_CLIENT_ID、XIAOMI_CLIENT_SECRET、XIAOMI_API_BASE）。配置齐了这里才会出现授权入口。
+          小米接入还在开通中，暂时不能授权。开通后这里会出现「授权小米账号」按钮。
         </p>
         <div v-if="xiaomi?.configured" class="mt-3 flex flex-wrap gap-2">
           <button class="btn btn-primary" type="button" :disabled="deviceBusy === 'xiaomi-auth'" @click="connectXiaomi">

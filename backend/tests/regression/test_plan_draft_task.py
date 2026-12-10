@@ -126,3 +126,39 @@ async def test_pending_tasks_carry_detail_fields(client, auth) -> None:
         assert item["completion_criteria"], "完成标准不能为空"
         assert "description" in item
         assert "category" in item
+
+
+async def test_conversation_preview_skips_confirm_messages(client, auth) -> None:
+    """会话列表预览不能拿确认卡文案充数。
+
+    每次弹确认卡后端都存一条 message_type='confirm'，它的内容不是对话本身。
+    预览取最后一条时正好取到它，列表里就会一直显示「计划需要你确认后才会生效」。
+    """
+    from tests.helpers import reach_plan_review
+
+    await reach_plan_review(client, auth)
+    response = await client.get("/api/v1/conversations", headers=auth)
+    assert response.status_code == 200, response.text
+    rows = response.json()["data"]
+    assert rows, "至少有当前这条会话"
+    for row in rows:
+        preview = row.get("last_message") or ""
+        assert "计划需要你确认后才会生效" not in preview
+
+
+async def test_conversation_preview_skips_confirm_messages(client, auth) -> None:
+    """会话列表预览不能拿确认卡文案充数。
+
+    每次弹确认卡后端都存一条 message_type='confirm'，它的内容不是对话本身。
+    预览取最后一条时正好取到它，列表里就会一直显示「计划需要你确认后才会生效」。
+    """
+    from tests.helpers import reach_plan_review
+
+    await reach_plan_review(client, auth)
+    response = await client.get("/api/v1/conversations", headers=auth)
+    assert response.status_code == 200, response.text
+    rows = response.json()["data"]
+    assert rows, "至少有当前这条会话"
+    for row in rows:
+        preview = row.get("last_message") or ""
+        assert "计划需要你确认后才会生效" not in preview

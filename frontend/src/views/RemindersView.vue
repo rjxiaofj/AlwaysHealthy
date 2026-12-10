@@ -8,7 +8,6 @@ import { useToastStore } from '@/stores/toast'
 const store = useReminderStore()
 const toast = useToastStore()
 const filter = ref<'unread' | 'all'>('unread')
-const busy = ref('')
 const allBusy = ref(false)
 
 const typeLabels: Record<string, string> = {
@@ -32,15 +31,12 @@ function linkOf(item: { notification_type: string; related_object_id: string | n
   return { path: '/plans' }
 }
 
-async function markRead(id: string) {
-  busy.value = id
-  try {
-    await store.read(id)
-  } catch (error) {
-    toast.error(error instanceof Error ? error.message : '标记失败')
-  } finally {
-    busy.value = ''
-  }
+// 点「去处理」时顺手标已读。跳转不等它，失败也不拦着用户去看任务，
+// 只是提示一下：读状态没记住，下次进来还会显示未读
+function markRead(id: string) {
+  void store.read(id).catch((error: unknown) => {
+    toast.error(error instanceof Error ? error.message : '标记已读失败')
+  })
 }
 
 async function markAllRead() {
@@ -103,15 +99,11 @@ onMounted(() => store.load().catch(() => toast.error('提醒加载失败')))
             <p class="mt-1 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">{{ formatTime(item.created_at) }}</p>
           </div>
           <div class="flex shrink-0 items-center gap-2">
-            <RouterLink :to="linkOf(item)" class="btn btn-ghost !px-3 !py-1 text-[11px]">去处理</RouterLink>
-            <button
-              v-if="!item.read_at"
-              class="btn btn-ghost !px-3 !py-1 text-[11px]"
-              :disabled="busy === item.id"
-              @click="markRead(item.id)"
-            >
-              标为已读
-            </button>
+            <!-- 只留「去处理」：点进去就算看过了，直接在这里标已读，
+                 不再让用户额外点一次「标为已读」 -->
+            <RouterLink :to="linkOf(item)" class="btn btn-ghost !px-3 !py-1 text-[11px]" @click="markRead(item.id)">
+              去处理
+            </RouterLink>
           </div>
         </li>
       </ul>

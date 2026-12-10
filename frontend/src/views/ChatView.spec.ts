@@ -652,6 +652,36 @@ describe('计划确认卡的任务详情', () => {
     expect(mocks.push).toHaveBeenCalledWith({ path: '/plans', query: { plan: 'p1' } })
   })
 
+  it('待确认版本已空时收起卡片，不再留一个点了就报错的按钮', async () => {
+    mocks.streamMessage.mockImplementation(async (_id: string, _content: string, onEvent: (e: string, d: Record<string, unknown>) => void) => {
+      planConfirmation(onEvent)
+    })
+    // 用户已经在计划页确认过，待确认版本没了，run 却还停在 waiting_user
+    mocks.planDetail.mockResolvedValue({ ...planPayload([]), pending_version: null })
+
+    const { wrapper } = await mountChat()
+    await sendMessage(wrapper, '给我生成一份7天计划')
+    await flushPromises()
+
+    expect(wrapper.text()).not.toContain('确认启用计划')
+    expect(wrapper.text()).not.toContain('这个版本已经没有待确认的任务')
+  })
+
+  it('待确认版本已空时收起卡片，不再留一个点了就报错的按钮', async () => {
+    mocks.streamMessage.mockImplementation(async (_id: string, _content: string, onEvent: (e: string, d: Record<string, unknown>) => void) => {
+      planConfirmation(onEvent)
+    })
+    // 用户已经在计划页确认过，待确认版本没了，run 却还停在 waiting_user
+    mocks.planDetail.mockResolvedValue({ ...planPayload([]), pending_version: null })
+
+    const { wrapper } = await mountChat()
+    await sendMessage(wrapper, '给我生成一份7天计划')
+    await flushPromises()
+
+    expect(wrapper.text()).not.toContain('确认启用计划')
+    expect(wrapper.text()).not.toContain('这个版本已经没有待确认的任务')
+  })
+
   it('详情接口失败时给出提示，不静默留空', async () => {
     mocks.streamMessage.mockImplementation(async (_id: string, _content: string, onEvent: (e: string, d: Record<string, unknown>) => void) => {
       planConfirmation(onEvent)
@@ -685,5 +715,27 @@ describe('计划确认卡的任务详情', () => {
     expect(mocks.planDetail).not.toHaveBeenCalled()
     expect(wrapper.text()).not.toContain('查看计划详情')
     expect(wrapper.text()).toContain('新建健康计划')
+  })
+})
+
+describe('确认卡文案不重复出现', () => {
+  it('历史里的 confirm 消息不再当气泡渲染，只由当前确认卡承载', async () => {
+    // 每次弹确认卡后端都会存一条 message_type='confirm'，
+    // 调三次计划就堆三行一样的「计划需要你确认后才会生效」
+    mocks.messages.mockResolvedValue([
+      { id: 'm1', role: 'user', content: '帮我生成计划', message_type: 'text', meta: {}, created_at: '' },
+      { id: 'm2', role: 'assistant', content: '计划需要你确认后才会生效，确认前可以要求修改', message_type: 'confirm', meta: {}, created_at: '' },
+      { id: 'm3', role: 'assistant', content: '计划需要你确认后才会生效，确认前可以要求修改', message_type: 'confirm', meta: {}, created_at: '' },
+      { id: 'm4', role: 'assistant', content: '计划已生效，可以在计划页查看每日任务并打卡。', message_type: 'text', meta: {}, created_at: '' },
+    ])
+
+    const { wrapper } = await mountChat()
+    await flushPromises()
+
+    // 用户真正说的话与普通回复照常显示
+    expect(wrapper.text()).toContain('帮我生成计划')
+    expect(wrapper.text()).toContain('计划已生效')
+    // 确认卡文案一条都不该进气泡
+    expect(wrapper.text()).not.toContain('计划需要你确认后才会生效')
   })
 })

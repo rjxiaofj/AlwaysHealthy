@@ -529,3 +529,36 @@ describe('三环配色与已完成任务的操作区', () => {
     expect(buttons).not.toContain('完成')
   })
 })
+
+describe('已完成状态只出现一次', () => {
+  it('标题行不再重复「已完成」chip，只留右侧操作区那一处', async () => {
+    const done = {
+      id: 't5',
+      title: '记录晨起血压',
+      category: 'monitoring',
+      description: null,
+      // 用计划首日：当日任务区默认落在今天，越出计划区间这一天就不渲染了
+      scheduled_date: '2026-11-01',
+      scheduled_time: '07:30',
+      frequency: null,
+      duration_minutes: 5,
+      completion_criteria: '早上起床后测量一次',
+      checkin_type: 'boolean',
+      reminder_enabled: true,
+      status: 'pending',
+      checkin_status: 'completed',
+    }
+    mocks.detail.mockResolvedValue({ ...planDetail, status: 'active', tasks: [done] })
+    const { wrapper } = mountPlans()
+    await flushPromises()
+    // 点日期切到有任务的那一天
+    const dayBtn = wrapper.findAll('[data-testid=plan-day]').find((el) => el.attributes('title')?.startsWith('2026-11-01'))
+    if (dayBtn) await dayBtn.trigger('click')
+    await flushPromises()
+
+    // 只看任务行内部：概览卡里「已完成任务 / N 项」是统计标题，不算重复
+    const row = wrapper.findAll('.tile').find((el) => el.text().includes('记录晨起血压'))
+    expect(row).toBeTruthy()
+    expect(row!.text().split('已完成').length - 1).toBe(1)
+  })
+})

@@ -1154,7 +1154,12 @@ onUnmounted(() => {
                       <div class="flex flex-wrap items-center gap-2">
                         <span class="chip chip-muted shrink-0">{{ categoryLabel(task.category) }}</span>
                         <p class="text-[13px] font-medium">{{ task.title }}</p>
-                        <span class="chip" :class="task.checkin_status === 'completed' ? 'chip-active' : 'chip-muted'">
+                        <!-- 已完成的状态只留右侧那一处，左侧不再重复一遍。
+                             其他状态（部分完成/已跳过）仍在这里标出来 -->
+                        <span
+                          v-if="task.checkin_status && task.checkin_status !== 'completed'"
+                          class="chip chip-muted"
+                        >
                           {{ checkinLabel(task.checkin_status) }}
                         </span>
                       </div>

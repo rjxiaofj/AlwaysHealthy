@@ -62,7 +62,11 @@ async def list_conversations(session: AsyncSession, user_id: UUID) -> list[dict]
     rows = await repo.conversations_of(session, user_id)
     payload = []
     for row in rows:
-        messages = await repo.last_messages(session, row.id, 1)
+        # 多取几条再跳过 confirm：确认卡的文案（「计划需要你确认后才会生效」）
+        # 不是用户看到的对话内容，拿它当预览等于把系统提示当成聊天记录
+        recent = await repo.last_messages(session, row.id, 6)
+        visible = [item for item in recent if item.message_type != "confirm"]
+        preview = visible[-1] if visible else (recent[-1] if recent else None)
         payload.append(
             {
                 "id": row.id,
@@ -70,7 +74,7 @@ async def list_conversations(session: AsyncSession, user_id: UUID) -> list[dict]
                 "status": row.status,
                 "created_at": row.created_at,
                 "updated_at": row.updated_at,
-                "last_message": messages[-1].content[:60] if messages else None,
+                "last_message": preview.content[:60] if preview else None,
             }
         )
     return payload
