@@ -685,6 +685,8 @@ async def detail(session: AsyncSession, user_id: UUID, plan_id: UUID) -> dict[st
                         "id": task.id,
                         "title": task.title,
                         "category": task.category,
+                        "description": task.description,
+                        "completion_criteria": task.completion_criteria,
                         "scheduled_date": task.scheduled_date,
                         "scheduled_time": task.scheduled_time,
                         "duration_minutes": task.duration_minutes,

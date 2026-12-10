@@ -9,6 +9,7 @@ import EmptyState from '@/components/EmptyState.vue'
 import { useReminderStore } from '@/stores/reminders'
 import { useToastStore } from '@/stores/toast'
 import { useToday } from '@/utils/today'
+import { weekdayLabel } from '@/utils/datetime'
 import {
   buildPlanOverview,
   buildTaskPatch,
@@ -224,12 +225,6 @@ const pickedTasks = computed(() => {
 const hasMealTasks = computed(() => pickedTasks.value.some((task) => task.category === 'meal'))
 
 const todayInPlan = computed(() => planDays.value.some((cell) => cell.date === today.value))
-
-function weekdayLabel(date: string) {
-  const value = new Date(`${date}T00:00:00`)
-  if (Number.isNaN(value.getTime())) return ''
-  return `周${'日一二三四五六'[value.getDay()]}`
-}
 
 function dayBackground(cell: PlanDayCell) {
   if (!cell.total) return cell.future ? 'transparent' : 'var(--color-bg-secondary)'

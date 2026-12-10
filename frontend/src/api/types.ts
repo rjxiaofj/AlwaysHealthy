@@ -391,6 +391,9 @@ export interface PlanAdjustment {
 export interface PlanPendingTask {
   id: string
   title: string
+  category: string
+  description: string | null
+  completion_criteria: string
   scheduled_date: string
   scheduled_time: string | null
   duration_minutes: number | null

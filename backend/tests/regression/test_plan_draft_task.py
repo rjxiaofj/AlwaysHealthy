@@ -90,3 +90,39 @@ async def test_remove_task_of_other_user_plan_returns_404(client, auth) -> None:
     other = await register_another(client)
     response = await remove_task(client, other, plan["id"], version_id, task_id)
     assert response.status_code == 404
+
+
+async def test_pending_tasks_carry_detail_fields(client, auth) -> None:
+    """确认卡要就地展示每条任务的做法与完成标准。
+
+    聊天页的计划确认卡只拿得到待确认版本的 tasks，缺这两项时用户只能看到标题，
+    想提修改意见也没依据。这两项必须跟着 pending_version 一起返回。
+    """
+    plan = await activate_plan(client, auth)
+    await adjust_plan(client, auth, plan["id"])
+
+    pending = (await detail(client, auth, plan["id"]))["pending_version"]
+    assert pending["tasks"], "待确认版本必须至少有一项任务"
+    for item in pending["tasks"]:
+        assert "completion_criteria" in item
+        assert item["completion_criteria"], "完成标准不能为空"
+        assert "description" in item
+        assert "category" in item
+
+
+async def test_pending_tasks_carry_detail_fields(client, auth) -> None:
+    """确认卡要就地展示每条任务的做法与完成标准。
+
+    聊天页的计划确认卡只拿得到待确认版本的 tasks，缺这两项时用户只能看到标题，
+    想提修改意见也没依据。这两项必须跟着 pending_version 一起返回。
+    """
+    plan = await activate_plan(client, auth)
+    await adjust_plan(client, auth, plan["id"])
+
+    pending = (await detail(client, auth, plan["id"]))["pending_version"]
+    assert pending["tasks"], "待确认版本必须至少有一项任务"
+    for item in pending["tasks"]:
+        assert "completion_criteria" in item
+        assert item["completion_criteria"], "完成标准不能为空"
+        assert "description" in item
+        assert "category" in item

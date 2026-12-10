@@ -20,6 +20,9 @@ const mocks = vi.hoisted(() => ({
   streamMessage: vi.fn(),
   streamMessageWithImages: vi.fn(),
   streamResume: vi.fn(),
+  planDetail: vi.fn(),
+  planRemoveTask: vi.fn(),
+  push: vi.fn(),
 }))
 
 vi.mock('@/api', () => ({
@@ -31,7 +34,15 @@ vi.mock('@/api', () => ({
     remove: mocks.remove,
     clear: mocks.clear,
   },
+  planApi: {
+    detail: mocks.planDetail,
+    removeDraftTask: mocks.planRemoveTask,
+  },
   authApi: { avatar: vi.fn(), me: vi.fn(), login: vi.fn(), logout: vi.fn() },
+}))
+
+vi.mock('vue-router', () => ({
+  useRouter: () => ({ push: mocks.push }),
 }))
 
 vi.mock('@/api/stream', () => ({
@@ -75,6 +86,9 @@ beforeEach(() => {
   mocks.streamMessage.mockReset()
   mocks.streamMessageWithImages.mockReset()
   mocks.streamResume.mockReset()
+  mocks.planDetail.mockReset()
+  mocks.planRemoveTask.mockReset()
+  mocks.push.mockReset()
   // happy-dom 没有实现元素滚动，组件里会调 scrollTo
   Element.prototype.scrollTo = (() => undefined) as never
   // happy-dom 没实现 createObjectURL/revokeObjectURL，图片预览会用到
@@ -499,5 +513,177 @@ describe('会话管理', () => {
 
     expect(mocks.clear).toHaveBeenCalledTimes(1)
     confirmSpy.mockRestore()
+  })
+})
+
+describe('计划确认卡的任务详情', () => {
+  function planConfirmation(onEvent: (event: string, data: Record<string, unknown>) => void) {
+    onEvent('confirmation_required', {
+      run_id: 'r2',
+      approval_type: 'plan',
+      message: '计划需要你确认后才会生效，确认前可以要求修改',
+      summary: { title: '7天健康管理计划', duration_days: 7, goal: '保持现有作息', task_count: 3 },
+      assessment_id: 'a1',
+      plan_id: 'p1',
+      plan_version_id: 'v1',
+    })
+  }
+
+  function planPayload(tasks: Record<string, unknown>[]) {
+    return {
+      id: 'p1',
+      title: '7天健康管理计划',
+      duration_days: 7,
+      start_date: '2026-12-10',
+      end_date: '2026-12-16',
+      status: 'pending_review',
+      current_version_id: 'v1',
+      assessment_id: 'a1',
+      created_at: '',
+      goal: '保持现有作息',
+      cautions: ['未完成的任务不等于健康变差'],
+      basis: [{ title: '中国居民膳食指南', version: '2021' }],
+      dimensions: ['diet'],
+      adjustment: null,
+      pending_version: { id: 'v1', version_no: 1, change_reason: '首次生成', tasks },
+      tasks: [],
+      versions: [],
+    }
+  }
+
+  const TASKS = [
+    { id: 't1', title: '早餐：燕麦牛奶', category: 'meal', description: '燕麦 40 克', completion_criteria: '按搭配吃完', scheduled_date: '2026-12-10', scheduled_time: '07:30', duration_minutes: 20 },
+    { id: 't2', title: '午餐：青椒牛肉丝', category: 'meal', description: null, completion_criteria: '少油少盐', scheduled_date: '2026-12-10', scheduled_time: '12:00', duration_minutes: 25 },
+    { id: 't3', title: '睡前测血压', category: 'monitoring', description: null, completion_criteria: '读数写入记录', scheduled_date: '2026-12-11', scheduled_time: '21:00', duration_minutes: 5 },
+  ]
+
+  it('卡片一出现就拉计划详情，并按日期分组展开任务', async () => {
+    mocks.streamMessage.mockImplementation(async (_id: string, _content: string, onEvent: (e: string, d: Record<string, unknown>) => void) => {
+      planConfirmation(onEvent)
+    })
+    mocks.planDetail.mockResolvedValue(planPayload(TASKS))
+
+    const { wrapper } = await mountChat()
+    await sendMessage(wrapper, '给我生成一份7天计划')
+    await flushPromises()
+
+    expect(mocks.planDetail).toHaveBeenCalledWith('p1')
+    // 默认展开：不点任何按钮就能看到任务
+    expect(wrapper.text()).toContain('早餐：燕麦牛奶')
+    expect(wrapper.text()).toContain('睡前测血压')
+    // 按日期分组，两天各一组
+    expect(wrapper.text()).toContain('2026-12-10')
+    expect(wrapper.text()).toContain('2026-12-11')
+    expect(wrapper.text()).toContain('注意事项')
+    expect(wrapper.text()).toContain('中国居民膳食指南')
+  })
+
+  it('折叠后再展开复用已取回的数据，不重复打接口', async () => {
+    mocks.streamMessage.mockImplementation(async (_id: string, _content: string, onEvent: (e: string, d: Record<string, unknown>) => void) => {
+      planConfirmation(onEvent)
+    })
+    mocks.planDetail.mockResolvedValue(planPayload(TASKS))
+
+    const { wrapper } = await mountChat()
+    await sendMessage(wrapper, '给我生成一份7天计划')
+    await flushPromises()
+
+    await wrapper.findAll('button').find((b) => b.text().includes('收起计划详情'))!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('早餐：燕麦牛奶')
+
+    await wrapper.findAll('button').find((b) => b.text().includes('查看计划详情'))!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('早餐：燕麦牛奶')
+    expect(mocks.planDetail).toHaveBeenCalledTimes(1)
+  })
+
+  it('点任务行展开完成标准与做法', async () => {
+    mocks.streamMessage.mockImplementation(async (_id: string, _content: string, onEvent: (e: string, d: Record<string, unknown>) => void) => {
+      planConfirmation(onEvent)
+    })
+    mocks.planDetail.mockResolvedValue(planPayload(TASKS))
+
+    const { wrapper } = await mountChat()
+    await sendMessage(wrapper, '给我生成一份7天计划')
+    await flushPromises()
+
+    expect(wrapper.text()).not.toContain('按搭配吃完')
+    await wrapper.findAll('button').find((b) => b.text() === '早餐：燕麦牛奶')!.trigger('click')
+    await wrapper.vm.$nextTick()
+    expect(wrapper.text()).toContain('按搭配吃完')
+    expect(wrapper.text()).toContain('燕麦 40 克')
+  })
+
+  it('删除草稿任务后摘要的任务数跟着减一', async () => {
+    mocks.streamMessage.mockImplementation(async (_id: string, _content: string, onEvent: (e: string, d: Record<string, unknown>) => void) => {
+      planConfirmation(onEvent)
+    })
+    mocks.planDetail.mockResolvedValue(planPayload(TASKS))
+    mocks.planRemoveTask.mockResolvedValue(planPayload([TASKS[1], TASKS[2]]))
+
+    const { wrapper } = await mountChat()
+    await sendMessage(wrapper, '给我生成一份7天计划')
+    await flushPromises()
+    expect(wrapper.text()).toContain('共 3 项任务')
+
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await wrapper.findAll('button').find((b) => b.text() === '删除')!.trigger('click')
+    await flushPromises()
+
+    expect(mocks.planRemoveTask).toHaveBeenCalledWith('p1', 'v1', 't1')
+    expect(wrapper.text()).not.toContain('早餐：燕麦牛奶')
+    // 摘要是后端给的 3，列表删完剩 2，两处不能对不上
+    expect(wrapper.text()).toContain('共 2 项任务')
+    confirmSpy.mockRestore()
+  })
+
+  it('去计划页查看带着 plan 查询参数跳转', async () => {
+    mocks.streamMessage.mockImplementation(async (_id: string, _content: string, onEvent: (e: string, d: Record<string, unknown>) => void) => {
+      planConfirmation(onEvent)
+    })
+    mocks.planDetail.mockResolvedValue(planPayload(TASKS))
+
+    const { wrapper } = await mountChat()
+    await sendMessage(wrapper, '给我生成一份7天计划')
+    await flushPromises()
+
+    await wrapper.findAll('button').find((b) => b.text().includes('去计划页查看'))!.trigger('click')
+    expect(mocks.push).toHaveBeenCalledWith({ path: '/plans', query: { plan: 'p1' } })
+  })
+
+  it('详情接口失败时给出提示，不静默留空', async () => {
+    mocks.streamMessage.mockImplementation(async (_id: string, _content: string, onEvent: (e: string, d: Record<string, unknown>) => void) => {
+      planConfirmation(onEvent)
+    })
+    mocks.planDetail.mockRejectedValue(new Error('网络错误'))
+
+    const { wrapper } = await mountChat()
+    await sendMessage(wrapper, '给我生成一份7天计划')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('网络错误')
+  })
+
+  it('plan_draft 第一轮卡片不拉详情，只有摘要', async () => {
+    mocks.streamMessage.mockImplementation(async (_id: string, _content: string, onEvent: (e: string, d: Record<string, unknown>) => void) => {
+      onEvent('confirmation_required', {
+        run_id: 'r3',
+        approval_type: 'plan_draft',
+        message: '需要先确认计划周期与目标',
+        summary: { title: '新建健康计划', duration_days: 7, goal: '综合健康管理', tasks: [], task_count: 0 },
+        assessment_id: null,
+        plan_id: null,
+        plan_version_id: null,
+      })
+    })
+
+    const { wrapper } = await mountChat()
+    await sendMessage(wrapper, '做一份增肌计划')
+    await flushPromises()
+
+    expect(mocks.planDetail).not.toHaveBeenCalled()
+    expect(wrapper.text()).not.toContain('查看计划详情')
+    expect(wrapper.text()).toContain('新建健康计划')
   })
 })

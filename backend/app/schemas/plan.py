@@ -48,6 +48,11 @@ class AdjustmentOut(BaseModel):
 class PendingTaskOut(BaseModel):
     id: UUID
     title: str
+    # 聊天页的计划确认卡就地展示任务，需要分类、做法与完成标准；
+    # 少这几项时用户只能看到标题，提不出具体修改意见
+    category: str
+    description: str | None
+    completion_criteria: str
     scheduled_date: date
     scheduled_time: str | None
     duration_minutes: int | None

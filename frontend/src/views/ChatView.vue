@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 
-import { chatApi } from '@/api'
+import { chatApi, planApi } from '@/api'
 import { streamMessage, streamMessageWithImages, streamResume } from '@/api/stream'
 import type {
   ChatMessage,
@@ -10,6 +11,7 @@ import type {
   HistoryCandidate,
   HistoryChoice,
   PendingRun,
+  PlanPendingTask,
 } from '@/api/types'
 import AppIcon from '@/components/AppIcon.vue'
 import AppLogo from '@/components/AppLogo.vue'
@@ -18,9 +20,12 @@ import EmptyState from '@/components/EmptyState.vue'
 import UserAvatar from '@/components/UserAvatar.vue'
 import { useToastStore } from '@/stores/toast'
 import { isAbortError } from '@/utils/abort'
+import { weekdayLabel } from '@/utils/datetime'
 import { shouldSubmitOnEnter } from '@/utils/keyboard'
+import { categoryLabel } from '@/views/planLogic'
 
 const toast = useToastStore()
+const router = useRouter()
 const conversations = ref<Conversation[]>([])
 const activeId = ref('')
 const messages = ref<ChatMessage[]>([])
@@ -34,6 +39,17 @@ const confirmation = ref<ConfirmationPayload | null>(null)
 const historyChoices = ref<Record<string, HistoryChoice>>({})
 const feedback = ref('')
 const feedbackOpen = ref(false)
+// 计划确认卡的任务详情。卡片原来只画摘要，21 项任务一条都看不到，用户对着
+// 「要求修改」的输入框不知道从哪改起。展开时按 plan_id 拉待确认版本的完整任务，
+// 按日期分组，就地展开每条的做法与完成标准
+const detailOpen = ref(false)
+const detailTasks = ref<PlanPendingTask[]>([])
+const detailCautions = ref<string[]>([])
+const detailBasis = ref<Array<{ title: string | null; version: string | null }>>([])
+const detailLoading = ref(false)
+const detailError = ref('')
+// 展开到哪一条的「做法/完成标准」。key 是任务 id，只影响那一行的展开态
+const openedTask = ref<Record<string, boolean>>({})
 const scroller = ref<HTMLDivElement | null>(null)
 const conversationDrawer = ref(false)
 const conversationsCollapsed = ref(false)
@@ -71,6 +87,7 @@ async function loadConversations() {
 async function openConversation(id: string) {
   activeId.value = id
   confirmation.value = null
+  resetPlanDetail()
   conversationDrawer.value = false
   messages.value = await chatApi.messages(id)
   // 刷新页面后 SSE 里的确认卡片已经丢了。后端把 interrupt 的 approval_type/message/summary
@@ -92,6 +109,13 @@ function historyItems(): HistoryCandidate[] {
 
 function setConfirmation(payload: ConfirmationPayload) {
   confirmation.value = payload
+  resetPlanDetail()
+  // 计划确认卡默认展开：用户要看着任务才知道该改哪里。顺手把详情拉回来，
+  // 这样卡片一出现内容就是齐的，不用再点一次
+  if (payload.approval_type === 'plan' && payload.plan_id) {
+    detailOpen.value = true
+    void loadPlanDetail(payload.plan_id)
+  }
   if (payload.approval_type !== 'history') {
     historyChoices.value = {}
     return
@@ -139,6 +163,7 @@ async function newConversation() {
   activeId.value = created.id
   messages.value = []
   confirmation.value = null
+  resetPlanDetail()
   conversationDrawer.value = false
   // 新建对话要把输入区的残留状态清干净：待发图片、输入草稿、进度与流式残留。
   // 之前不清，上一轮选好的图会跟着飘到新对话的发送窗口里。
@@ -163,6 +188,7 @@ async function deleteConversation(id: string) {
     activeId.value = ''
     messages.value = []
     confirmation.value = null
+    resetPlanDetail()
     clearImages()
     input.value = ''
   }
@@ -183,6 +209,7 @@ async function clearAllConversations() {
   activeId.value = ''
   messages.value = []
   confirmation.value = null
+  resetPlanDetail()
   clearImages()
   input.value = ''
   await loadConversations()
@@ -204,6 +231,7 @@ function handleEvent(event: string, data: Record<string, unknown>) {
     toast.error(String(data.message || '执行失败'))
     // 确认过期被拒、或执行本身失败，卡片都不能再留着让人反复点
     confirmation.value = null
+    resetPlanDetail()
     feedbackOpen.value = false
   }
 }
@@ -272,6 +300,7 @@ async function send() {
   // 待确认时又发了新消息：旧卡片作废。后端会把那条 waiting_user run 标成 cancelled，
   // 前端若还留着卡片，点下去只会拿到「确认已过期」
   confirmation.value = null
+  resetPlanDetail()
   feedbackOpen.value = false
   feedback.value = ''
   progress.value = '正在连接'
@@ -322,6 +351,8 @@ async function resume(decision: 'approve' | 'modify' | 'reject') {
   const target = confirmation.value
   if (decision === 'modify' && !feedback.value.trim()) {
     feedbackOpen.value = true
+    // 要改就得先看得见要改什么，详情默认展开
+    if (canShowDetail.value) detailOpen.value = true
     return
   }
 
@@ -350,7 +381,10 @@ async function resume(decision: 'approve' | 'modify' | 'reject') {
       handleEvent,
       startStream(),
     )
-    if (decision === 'approve' || decision === 'reject') confirmation.value = null
+    if (decision === 'approve' || decision === 'reject') {
+      confirmation.value = null
+      resetPlanDetail()
+    }
   } catch (error) {
     if (!isAbortError(error)) toast.error(error instanceof Error ? error.message : '确认失败')
   } finally {
@@ -373,12 +407,93 @@ function imagesOf(item: ChatMessage): string[] {
   return images.map((src) => String(src || '')).filter(Boolean)
 }
 
-// 待确认计划草稿：周期、任务数、目标与前三条任务，卡片里只画摘要，完整列表在计划页
-const draftPreview = computed(() => {
-  const summary = confirmation.value?.summary || {}
-  const tasks = Array.isArray(summary.tasks) ? summary.tasks : []
-  return tasks.slice(0, 3)
+// 计划确认卡的任务详情只能从计划详情接口拿：确认卡 summary 里后端只放了
+// 标题、周期、目标、任务数，没有任何一条任务。草稿在弹卡前已经落库
+// （graph_service._enrich_interrupt），所以 plan_id 是有效的，直接读计划详情
+// 分组头做 sticky，滚动时当前日期一直贴着顶部，长列表里不会看丢是哪一天
+const detailGroups = computed(() => {
+  const map = new Map<string, PlanPendingTask[]>()
+  for (const task of detailTasks.value) {
+    const list = map.get(task.scheduled_date) || []
+    list.push(task)
+    map.set(task.scheduled_date, list)
+  }
+  return Array.from(map.entries())
+    .sort((left, right) => left[0].localeCompare(right[0]))
+    .map(([date, tasks]) => ({ date, tasks }))
 })
+
+const detailDayCount = computed(() => detailGroups.value.length)
+
+// 计划确认卡才需要详情；plan_draft 是第一轮问周期那张，计划还没生成
+const canShowDetail = computed(() => {
+  const current = confirmation.value
+  return !!current && current.approval_type === 'plan' && !!current.plan_id
+})
+
+async function loadPlanDetail(planId: string) {
+  detailLoading.value = true
+  detailError.value = ''
+  try {
+    const plan = await planApi.detail(planId)
+    // 待确认版本才是这张卡对应的内容；没有待确认版本说明它已经被处理过
+    detailTasks.value = plan.pending_version?.tasks || []
+    detailCautions.value = plan.cautions || []
+    detailBasis.value = plan.basis || []
+    if (!detailTasks.value.length) detailError.value = '这个版本已经没有待确认的任务'
+  } catch (error) {
+    detailError.value = error instanceof Error ? error.message : '读取计划详情失败'
+  } finally {
+    detailLoading.value = false
+  }
+}
+
+async function toggleDetail() {
+  detailOpen.value = !detailOpen.value
+  if (!detailOpen.value) return
+  const planId = confirmation.value?.plan_id
+  if (!planId) return
+  // 展开过一次就复用，反复折叠不该反复打接口
+  if (detailTasks.value.length && !detailError.value) return
+  await loadPlanDetail(planId)
+}
+
+function resetPlanDetail() {
+  detailOpen.value = false
+  detailTasks.value = []
+  detailCautions.value = []
+  detailBasis.value = []
+  detailError.value = ''
+  detailLoading.value = false
+  openedTask.value = {}
+}
+
+function toggleTask(id: string) {
+  openedTask.value = { ...openedTask.value, [id]: !openedTask.value[id] }
+}
+
+async function removeDraftTask(taskId: string) {
+  const current = confirmation.value
+  if (!current?.plan_id || !current.plan_version_id) return
+  if (!window.confirm('从这份待确认计划里删掉这条任务？')) return
+  try {
+    const plan = await planApi.removeDraftTask(current.plan_id, current.plan_version_id, taskId)
+    detailTasks.value = plan.pending_version?.tasks || []
+    // 摘要里的任务数同步减一，否则卡上说 21 项、列表只剩 20 条
+    const summary = { ...(current.summary || {}) }
+    summary.task_count = detailTasks.value.length
+    confirmation.value = { ...current, summary }
+    toast.success('已删除这条任务')
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : '删除失败')
+  }
+}
+
+function goPlanPage() {
+  const planId = confirmation.value?.plan_id
+  if (!planId) return
+  router.push({ path: '/plans', query: { plan: planId } })
+}
 
 function summaryLines(): string[] {
   const summary = confirmation.value?.summary || {}
@@ -598,18 +713,120 @@ onBeforeUnmount(() => {
             </li>
           </ul>
 
-          <!-- 计划草稿确认卡：周期、任务数、目标 + 前三条任务预览，完整内容到计划页看 -->
+          <!-- 计划草稿确认卡：第一轮问周期用，计划还没生成，只有摘要 -->
           <div v-else-if="confirmation.approval_type === 'plan_draft'" class="mt-2 flex flex-col gap-2">
             <ul class="flex flex-col gap-1 text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
               <li v-for="line in summaryLines()" :key="line">{{ line }}</li>
             </ul>
-            <div v-if="draftPreview.length" class="rounded-[12px] p-2.5" :style="{ background: 'var(--color-bg-secondary)' }">
-              <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">前三条任务</p>
-              <ul class="mt-1 flex flex-col gap-1 text-[12px]">
-                <li v-for="task in draftPreview" :key="String(task.id)" class="truncate">
-                  {{ task.scheduled_date }} {{ task.scheduled_time || '' }} {{ task.title }}
-                </li>
-              </ul>
+          </div>
+
+          <!-- 计划确认卡：摘要 + 可折叠的任务详情。
+               摘要只有标题、周期、目标三行，用户看不到任何一条任务就没法提修改意见，
+               所以默认展开，按日期分组列出全部任务 -->
+          <div v-else-if="confirmation.approval_type === 'plan'" class="mt-2 flex flex-col gap-2">
+            <ul class="flex flex-col gap-1 text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
+              <li v-for="line in summaryLines()" :key="line">{{ line }}</li>
+            </ul>
+
+            <div v-if="canShowDetail" class="flex flex-col gap-2">
+              <button
+                class="flex w-full items-center justify-between gap-2 rounded-[8px] px-3 py-2 text-[12px]"
+                :style="{ background: 'var(--color-bg-secondary)', color: 'var(--color-text-primary)' }"
+                type="button"
+                :aria-expanded="detailOpen"
+                @click="toggleDetail"
+              >
+                <span>
+                  {{ detailOpen ? '收起计划详情' : '查看计划详情' }}
+                  <span :style="{ color: 'var(--color-text-tertiary)' }">
+                    · {{ detailTasks.length || Number(confirmation.summary?.task_count) || 0 }} 项任务
+                  </span>
+                </span>
+                <span class="flex items-center gap-1" :style="{ color: 'var(--color-text-tertiary)' }">
+                  {{ detailOpen ? '收起' : '展开' }}
+                  <AppIcon name="chevron-right" :size="16" :class="detailOpen ? 'rotate-90' : ''" />
+                </span>
+              </button>
+
+              <div v-if="detailOpen" class="plan-detail">
+                <p v-if="detailLoading" class="px-3 py-4 text-[12px]" :style="{ color: 'var(--color-text-tertiary)' }">
+                  正在读取计划详情
+                </p>
+                <p v-else-if="detailError" class="px-3 py-4 text-[12px]" :style="{ color: 'var(--color-text-tertiary)' }">
+                  {{ detailError }}
+                </p>
+                <template v-else>
+                  <div v-for="group in detailGroups" :key="group.date">
+                    <div class="plan-detail-day">
+                      <span class="font-medium">{{ group.date }}</span>
+                      <span>{{ weekdayLabel(group.date) }}</span>
+                      <span class="ml-auto">{{ group.tasks.length }} 项</span>
+                    </div>
+                    <div v-for="task in group.tasks" :key="task.id" class="plan-detail-task">
+                      <!-- 两行排：第一行时间 + 分类 + 时长 + 删除，第二行标题。
+                           单行排时窄屏把标题挤到只剩几个字，看不出是哪一项 -->
+                      <div class="flex items-center gap-2 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+                        <span class="shrink-0">{{ task.scheduled_time || '任意' }}</span>
+                        <span class="chip chip-muted shrink-0">{{ categoryLabel(task.category) }}</span>
+                        <span v-if="task.duration_minutes" class="shrink-0">{{ task.duration_minutes }} 分钟</span>
+                        <button
+                          class="btn btn-ghost ml-auto shrink-0 !px-2 !py-0.5 text-[11px]"
+                          type="button"
+                          :style="{ color: 'var(--color-danger)' }"
+                          @click="removeDraftTask(task.id)"
+                        >
+                          删除
+                        </button>
+                      </div>
+                      <button
+                        class="mt-1 w-full text-left text-[12px]"
+                        type="button"
+                        :aria-expanded="!!openedTask[task.id]"
+                        @click="toggleTask(task.id)"
+                      >
+                        {{ task.title }}
+                      </button>
+                      <div v-if="openedTask[task.id]" class="plan-detail-note">
+                        <p><span :style="{ color: 'var(--color-text-primary)' }">完成标准：</span>{{ task.completion_criteria }}</p>
+                        <p v-if="task.description" class="mt-1">
+                          <span :style="{ color: 'var(--color-text-primary)' }">做法：</span>{{ task.description }}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div v-if="detailTasks.length" class="plan-detail-foot">
+                    <p v-if="detailCautions.length">
+                      <span :style="{ color: 'var(--color-text-primary)' }">注意事项</span>
+                      <span class="ml-2">{{ detailCautions.join('；') }}</span>
+                    </p>
+                    <p v-if="detailBasis.length" class="mt-1">
+                      <span :style="{ color: 'var(--color-text-primary)' }">依据资料</span>
+                      <span class="ml-2">
+                        {{ detailBasis.map((src) => src.title || '资料').join(' · ') }}
+                      </span>
+                    </p>
+                    <p class="mt-1">
+                      共 {{ detailDayCount }} 天 {{ detailTasks.length }} 项，列表内可上下滚动
+                    </p>
+                  </div>
+                </template>
+              </div>
+
+              <div class="flex flex-col gap-1 pt-1">
+                <button
+                  class="flex w-fit items-center gap-0.5 text-[11px] underline-offset-2 hover:underline"
+                  type="button"
+                  :style="{ color: 'var(--color-text-secondary)' }"
+                  @click="goPlanPage"
+                >
+                  去计划页查看
+                  <AppIcon name="chevron-right" :size="16" />
+                </button>
+                <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+                  要逐条改名或改期，去计划页操作；这里删的只是待确认版本里的任务
+                </p>
+              </div>
             </div>
           </div>
 
@@ -798,5 +1015,56 @@ onBeforeUnmount(() => {
     animation: none;
     opacity: 0.6;
   }
+}
+
+/* 计划详情：按日期分组的任务清单。列表自己滚，30 天最多 90 条也不会把卡片
+   撑到把输入框顶出去；滚动条沿用全局隐藏规则 */
+.plan-detail {
+  max-height: 320px;
+  overflow-y: auto;
+  scrollbar-width: none;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+}
+
+.plan-detail::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+}
+
+.plan-detail-day {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  font-size: 11px;
+  color: var(--color-text-tertiary);
+  background: var(--color-bg-secondary);
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+
+.plan-detail-task {
+  padding: 8px 10px;
+  border-top: 1px solid var(--color-border);
+}
+
+.plan-detail-note {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 11px;
+  line-height: 1.7;
+  color: var(--color-text-secondary);
+  background: var(--color-bg-secondary);
+}
+
+.plan-detail-foot {
+  padding: 8px 10px;
+  border-top: 1px solid var(--color-border);
+  font-size: 11px;
+  line-height: 1.7;
+  color: var(--color-text-tertiary);
 }
 </style>

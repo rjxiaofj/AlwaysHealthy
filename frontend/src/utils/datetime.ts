@@ -14,3 +14,11 @@ export function localToday(now: Date = new Date(), offsetMinutes?: number): stri
 export function localDateTimeInput(now: Date = new Date(), offsetMinutes?: number): string {
   return localDateInput(now, offsetMinutes).slice(0, 16)
 }
+
+// 日期串转「周四」。聊天确认卡与计划页都要标星期，放这里共用，
+// 避免两处各写一份对不齐。非法日期返回空串，不给假星期
+export function weekdayLabel(date: string): string {
+  const value = new Date(`${date}T00:00:00`)
+  if (Number.isNaN(value.getTime())) return ''
+  return `周${'日一二三四五六'[value.getDay()]}`
+}
