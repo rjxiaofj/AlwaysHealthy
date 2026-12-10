@@ -121,7 +121,7 @@ body {
 }
 
 .card-pad {
-  padding: 20px;
+  padding: 16px;
 }
 
 /* 页面与卡片的排版只有这几档，模板里不要再各写一套字号与间距 */
@@ -166,7 +166,7 @@ body {
 }
 
 .card-pad-sm {
-  padding: 16px;
+  padding: 12px;
 }
 
 /* 二级面：列表项、统计块、抽屉里的条目都用这一种描边与圆角。
@@ -256,14 +256,22 @@ body {
 
 .field {
   width: 100%;
+  height: 40px;
   border-radius: var(--radius-control);
   border: 1px solid var(--color-border);
   background: var(--color-surface-glass-strong);
-  padding: 10px 14px;
+  padding: 0 12px;
   font-size: 13px;
   color: var(--color-text-primary);
   outline: none;
   transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+
+/* textarea 不能被固定高度卡住，单独放开；模板里显式写了 h-* 的仍以模板为准 */
+textarea.field:not([class*='h-']) {
+  height: auto;
+  padding: 8px 12px;
+  line-height: 1.6;
 }
 
 .field:focus {
@@ -424,9 +432,12 @@ body {
   background: var(--color-border);
 }
 
+/* 滚动条完全隐藏，滚动能力保留。
+   之前是变细的可见滚动条，右侧留了一条灰线，切页时还会闪；
+   用 width 0 + 透明 thumb，Firefox 用 scrollbar-width: none */
 .scroll-thin {
-  scrollbar-width: thin;
-  scrollbar-color: rgba(133, 139, 150, 0.4) transparent;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
 }
 
 /* 应用外壳：整页锁死一屏，只有 main 内部滚动。
@@ -446,13 +457,13 @@ body {
 }
 
 .scroll-thin::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 0;
+  height: 0;
+  display: none;
 }
 
 .scroll-thin::-webkit-scrollbar-thumb {
-  background: rgba(133, 139, 150, 0.35);
-  border-radius: 3px;
+  background: transparent;
 }
 
 .nav-item {

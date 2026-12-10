@@ -131,10 +131,11 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-/* 浮窗挂在触发按钮上方，宽度固定，靠左对齐向右展开，不顶出侧栏 */
+/* 浮窗挂在触发按钮下方。触发按钮贴卡片右边缘，所以浮窗向右对齐按钮的右边界，
+   这样它朝左展开、不会顶出卡片。窄屏时宽度压到视口内 */
 .device-guide {
   position: absolute;
-  left: 0;
+  right: 0;
   top: calc(100% + 8px);
   z-index: 50;
   width: 260px;

@@ -234,7 +234,7 @@ onMounted(load)
 </script>
 
 <template>
-  <div class="flex flex-col gap-4">
+  <div class="flex flex-col gap-3">
     <section class="glass card-pad">
       <div class="page-head">
         <div class="min-w-0">
@@ -248,7 +248,7 @@ onMounted(load)
       </div>
     </section>
 
-    <div class="grid items-stretch gap-4">
+    <div class="grid items-stretch gap-3">
       <section class="glass card-pad">
         <div class="card-head">
           <h2 class="card-title">头像与昵称</h2>
@@ -259,7 +259,7 @@ onMounted(load)
       </section>
     </div>
 
-    <div class="grid gap-4 xl:grid-cols-2">
+    <div class="grid items-stretch gap-3 xl:grid-cols-2">
       <section class="glass card-pad xl:row-span-2">
         <h2 class="card-title">基础信息</h2>
         <div class="grid gap-3 sm:grid-cols-2">
@@ -394,9 +394,7 @@ onMounted(load)
           还没有记录。也可以直接在对话里说「我有高血压，我爸有糖尿病」，AI 会认出来，等你确认后再记。
         </p>
       </section>
-    </div>
 
-    <div class="grid items-stretch gap-4 xl:grid-cols-2">
       <section class="glass card-pad flex flex-col">
         <h2 class="card-title">隐私与授权</h2>
         <ul class="flex flex-col gap-2">

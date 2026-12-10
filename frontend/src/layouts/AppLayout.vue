@@ -59,10 +59,10 @@ onMounted(async () => {
 
 <template>
   <!-- 外壳锁死一屏：整页不再随窗口滚动，只有右侧内容区自己滚。
-       左右两栏都是圆角矩形面板，间距 16，颜色靠描边分层不靠底色 -->
-  <div class="shell flex h-screen w-full gap-4 overflow-hidden p-4 lg:p-5">
-    <aside class="glass card-pad-sm hidden w-[240px] shrink-0 flex-col lg:flex lg:h-full">
-      <div class="flex items-center gap-2 px-2 pb-5 pt-2">
+       左右两栏都是圆角矩形面板，间距 12，外边距 12，内容贴着视口四角 -->
+  <div class="shell flex h-screen w-full gap-3 overflow-hidden p-3">
+    <aside class="glass card-pad-sm hidden w-[232px] shrink-0 flex-col lg:flex lg:h-full">
+      <div class="flex items-center gap-2 px-2 pb-4 pt-1">
         <AppLogo :size="32" />
         <div>
           <p class="text-[14px] font-semibold leading-tight">AlwaysHealthy</p>
@@ -126,7 +126,7 @@ onMounted(async () => {
            右栏成了有边框的面板，内容需要自己的内距，否则卡片贴边 -->
       <main
         class="min-h-0 flex-1"
-        :class="mainScrolls ? 'scroll-thin overflow-y-auto p-4 lg:p-5' : 'overflow-hidden'"
+        :class="mainScrolls ? 'scroll-thin overflow-y-auto p-3' : 'overflow-hidden'"
       >
         <RouterView />
       </main>
