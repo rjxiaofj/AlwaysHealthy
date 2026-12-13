@@ -50,6 +50,8 @@ async def generate_plan(
         llm=request.app.state.llm,
         # 菜谱要跟知识库里的膳食依据对齐，不是让模型凭空编
         retriever=request.app.state.retriever,
+        # 目标决定三餐结构：增肌和减脂不该拿到同一份菜谱
+        goal=payload.goal,
     )
     draft = plan_agent.build(
         latest["recommendations"],
@@ -310,6 +312,8 @@ async def update_day_meals(
         preference=payload.note or "",
         llm=request.app.state.llm,
         retriever=request.app.state.retriever,
+        # 改某天的三餐也要守住整份计划的目标
+        goal=plan.get("goal"),
     )
     await plan_service.replace_day_meals(session, user.id, plan_id, day, meals)
     return ok(request, await plan_service.detail(session, user.id, plan_id), "这天的饮食已更新")

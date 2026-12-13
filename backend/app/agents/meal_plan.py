@@ -23,28 +23,198 @@ MEAL_SLOTS: tuple[tuple[str, str, int], ...] = (
 )
 
 # 兜底菜谱库：每项是 (菜名, 搭配说明)。按天轮换，命中过敏源关键词的会被跳过。
-_FALLBACK = {
-    "早餐": [
-        ("燕麦牛奶配水煮蛋", "燕麦 50g 用热牛奶冲泡，配水煮蛋一个，加一小把坚果"),
-        ("全麦面包配豆浆", "两片全麦面包，一杯无糖豆浆，配一个鸡蛋"),
-        ("小米粥配凉拌菜", "小米粥一碗，凉拌黄瓜或木耳，配一个白煮蛋"),
-        ("蒸红薯配牛奶", "一个中等红薯蒸熟，一杯牛奶，配几颗圣女果"),
-    ],
-    "午餐": [
-        ("杂粮饭配清蒸鱼", "半碗杂粮饭，清蒸鱼一份，炒时蔬一份"),
-        ("米饭配番茄炒蛋和青菜", "一小碗米饭，番茄炒蛋，清炒绿叶菜"),
-        ("荞麦面配鸡胸肉", "一碗荞麦面，水煮鸡胸肉，焯西兰花"),
-        ("杂粮饭配豆腐和青菜", "半碗杂粮饭，家常豆腐，清炒菜心"),
-    ],
-    "晚餐": [
-        ("小米粥配蒸南瓜和青菜", "小米粥一碗，蒸南瓜，清炒时蔬，分量偏少"),
-        ("杂粮饭配清炒虾仁", "小半碗杂粮饭，清炒虾仁，凉拌菠菜"),
-        ("蔬菜汤配鸡蛋", "一碗蔬菜汤，一个水煮蛋，少量主食"),
-        ("藜麦饭配香菇青菜", "小半碗藜麦饭，香菇炒青菜，清淡少油"),
-    ],
+#
+# 按目标分库。原先是单一一套，不管要增肌还是减脂，模型不可用时端上来的都是
+# 「小米粥配蒸南瓜」——用户第一眼就看出来是套模板。现在增肌有加餐和足量主食，
+# 减脂主食减半、蛋白顶住，控糖压精制碳水。
+_FALLBACK: dict[str, dict[str, list[tuple[str, str]]]] = {
+    "general": {
+        "早餐": [
+            ("燕麦牛奶配水煮蛋", "燕麦 50g 用热牛奶冲泡，配水煮蛋一个，加一小把坚果"),
+            ("全麦面包配豆浆", "两片全麦面包，一杯无糖豆浆，配一个鸡蛋"),
+            ("小米粥配凉拌菜", "小米粥一碗，凉拌黄瓜或木耳，配一个白煮蛋"),
+            ("蒸红薯配牛奶", "一个中等红薯蒸熟，一杯牛奶，配几颗圣女果"),
+        ],
+        "午餐": [
+            ("杂粮饭配清蒸鱼", "半碗杂粮饭，清蒸鱼一份，炒时蔬一份"),
+            ("米饭配番茄炒蛋和青菜", "一小碗米饭，番茄炒蛋，清炒绿叶菜"),
+            ("荞麦面配鸡胸肉", "一碗荞麦面，水煮鸡胸肉，焯西兰花"),
+            ("杂粮饭配豆腐和青菜", "半碗杂粮饭，家常豆腐，清炒菜心"),
+        ],
+        "晚餐": [
+            ("小米粥配蒸南瓜和青菜", "小米粥一碗，蒸南瓜，清炒时蔬，分量偏少"),
+            ("杂粮饭配清炒虾仁", "小半碗杂粮饭，清炒虾仁，凉拌菠菜"),
+            ("蔬菜汤配鸡蛋", "一碗蔬菜汤，一个水煮蛋，少量主食"),
+            ("藜麦饭配香菇青菜", "小半碗藜麦饭，香菇炒青菜，清淡少油"),
+        ],
+    },
+    "muscle": {
+        "早餐": [
+            ("鸡蛋牛奶燕麦碗", "燕麦 60g 加牛奶 300ml，两个水煮蛋，一把坚果，一根香蕉"),
+            ("全麦三明治配豆浆", "两片全麦面包夹鸡蛋与生菜，无糖豆浆 300ml，配一小把核桃"),
+            ("牛肉粥配鸡蛋", "牛肉末 50g 煮粥一碗，配两个水煮蛋，一碟凉拌菠菜"),
+            ("希腊酸奶配杂粮馒头", "无糖希腊酸奶 200g 加燕麦与蓝莓，杂粮馒头一个，鸡蛋一个"),
+        ],
+        "午餐": [
+            ("米饭配香煎鸡胸和西兰花", "米饭一碗半，鸡胸肉 150g 少油香煎，西兰花 200g，淋少量橄榄油"),
+            ("杂粮饭配牛肉炒彩椒", "杂粮饭一碗半，牛里脊 120g 与彩椒同炒，配一碗紫菜蛋花汤"),
+            ("意面配番茄牛肉末", "全麦意面 100g（干重），牛肉末 120g 番茄炖，配一份拌菠菜"),
+            ("米饭配清蒸鲈鱼和豆腐", "米饭一碗半，鲈鱼 150g 清蒸，北豆腐 100g，炒时蔬一份"),
+        ],
+        "晚餐": [
+            ("杂粮饭配虾仁炒蛋", "杂粮饭一碗，虾仁 100g 炒蛋两个，焯西兰花 150g"),
+            ("米饭配香菇滑鸡和青菜", "米饭一碗，鸡腿肉 120g 与香菇同烧，清炒油麦菜 150g"),
+            ("红薯配烤鸡腿和牛奶", "中等红薯一个，去皮鸡腿 130g 烤制，牛奶 250ml，蔬菜沙拉一份"),
+            ("藜麦饭配三文鱼和芦笋", "藜麦饭一碗，三文鱼 120g 少油煎，芦笋 150g"),
+        ],
+        # 增肌的加餐：训练前后补蛋白，不是「顺便吃点零食」
+        "加餐": [
+            ("酸奶配坚果", "无糖酸奶 150g 加杏仁十颗左右"),
+            ("鸡蛋配全麦面包", "一个水煮蛋，一片全麦面包"),
+        ],
+    },
+    "fat_loss": {
+        "早餐": [
+            ("鸡蛋配无糖豆浆", "两个水煮蛋，无糖豆浆 300ml，一根黄瓜"),
+            ("燕麦配脱脂牛奶", "燕麦 30g 用脱脂牛奶冲泡，配一个蛋白和半根玉米"),
+            ("蔬菜蛋饼配牛奶", "两个鸡蛋加菠菜摊成蛋饼，脱脂牛奶 200ml"),
+            ("杂粮粥配凉拌菜", "杂粮粥小半碗，凉拌木耳黄瓜，一个水煮蛋"),
+        ],
+        "午餐": [
+            ("鸡胸肉沙拉配杂粮饭", "鸡胸肉 120g，大份生菜番茄黄瓜，杂粮饭小半碗，油醋汁"),
+            ("清蒸鱼配焯青菜", "鲈鱼 120g 清蒸，青菜 250g 焯水，红薯半个当主食"),
+            ("牛肉片配大量蔬菜", "牛里脊 100g 少油快炒，配西兰花与胡萝卜，米饭小半碗"),
+            ("虾仁豆腐配杂粮饭", "虾仁 100g 与豆腐同烧，杂粮饭小半碗，凉拌菠菜"),
+        ],
+        "晚餐": [
+            ("蔬菜汤配鸡蛋", "一大碗蔬菜汤，两个水煮蛋，不吃主食"),
+            ("清炒虾仁配西兰花", "虾仁 100g 清炒，西兰花 250g，南瓜两小块"),
+            ("豆腐菌菇汤配鸡胸", "豆腐 100g 菌菇汤一碗，鸡胸肉 80g 水煮，凉拌黄瓜"),
+            ("番茄龙利鱼配青菜", "龙利鱼 120g 番茄炖，青菜 200g，玉米半根"),
+        ],
+    },
+    "glucose": {
+        "早餐": [
+            ("杂粮馒头配鸡蛋豆浆", "杂粮馒头一个，水煮蛋一个，无糖豆浆 250ml"),
+            ("荞麦面配青菜鸡蛋", "荞麦面 60g（干重），青菜一把，鸡蛋一个，少油"),
+            ("燕麦配牛奶和坚果", "钢切燕麦 40g 用牛奶煮，配几颗杏仁，不加糖"),
+            ("杂粮粥配凉拌豆干", "杂粮粥小半碗，凉拌豆干与菠菜，一个水煮蛋"),
+        ],
+        "午餐": [
+            ("杂粮饭配清蒸鱼和蔬菜", "杂粮饭小半碗，鲈鱼 120g 清蒸，蔬菜 250g 占盘子一半"),
+            ("荞麦面配鸡胸和西兰花", "荞麦面 80g（干重），鸡胸 100g，西兰花 200g"),
+            ("糙米饭配虾仁豆腐", "糙米饭小半碗，虾仁 100g 与豆腐同烧，清炒菜心"),
+            ("杂粮饭配牛肉炒芹菜", "杂粮饭小半碗，牛肉 100g 与芹菜同炒，凉拌海带丝"),
+        ],
+        "晚餐": [
+            ("蔬菜汤配鸡蛋和杂粮饭", "蔬菜汤一碗，水煮蛋一个，杂粮饭小半碗"),
+            ("清蒸鱼配焯青菜", "鱼 120g 清蒸，青菜 250g，红薯小块一个"),
+            ("豆腐虾仁配杂粮饭", "豆腐 100g 与虾仁同烧，杂粮饭小半碗，拌菠菜"),
+            ("鸡胸肉配杂蔬", "鸡胸肉 100g 水煮，西兰花与胡萝卜共 250g，玉米半根"),
+        ],
+    },
+    "pressure": {
+        "早餐": [
+            ("燕麦牛奶配鸡蛋", "燕麦 50g 用牛奶冲泡，一个水煮蛋，无盐坚果一小把"),
+            ("蒸红薯配豆浆", "红薯一个，无糖豆浆 300ml，一个鸡蛋"),
+            ("杂粮粥配凉拌菠菜", "杂粮粥一碗，凉拌菠菜（少盐），一个水煮蛋"),
+            ("全麦面包配香蕉", "全麦面包两片，香蕉一根，低脂牛奶 250ml"),
+        ],
+        "午餐": [
+            ("杂粮饭配清蒸鱼", "杂粮饭半碗，清蒸鲈鱼 120g（不放酱油），焯青菜 250g"),
+            ("米饭配白灼虾和蔬菜", "米饭一小碗，白灼虾 120g，清炒芥蓝 200g，醋少量调味"),
+            ("杂粮饭配豆腐和菌菇", "杂粮饭半碗，豆腐 150g 与菌菇同烧，清炒菜心"),
+            ("荞麦面配鸡胸和番茄", "荞麦面 80g，鸡胸 100g 水煮，番茄一个，少盐"),
+        ],
+        "晚餐": [
+            ("小米粥配蒸南瓜和青菜", "小米粥一碗，蒸南瓜，清炒时蔬（少盐少油）"),
+            ("杂粮饭配香菇青菜", "杂粮饭小半碗，香菇炒青菜，一碗紫菜汤（不额外加盐）"),
+            ("蔬菜汤配鸡蛋", "蔬菜汤一碗，水煮蛋一个，红薯小块一个"),
+            ("藜麦饭配清炒虾仁", "藜麦饭小半碗，清炒虾仁 100g，凉拌菠菜"),
+        ],
+    },
 }
 
 _MEAL_CATEGORY = "meal"
+
+# 用户目标决定三餐结构。同一个「7 天计划」，增肌和减脂的三餐不该是同一份。
+# 这里给的是「结构差异」而不是「换几道菜名」：增肌要加餐、蛋白质量上去；
+# 减脂要控总量、提高蛋白占比；控糖要压精制碳水。没有这个映射，
+# 模型只会照着系统提示词里的「清淡少油」写，每份计划开头几天长得一模一样
+GOAL_NUTRITION = {
+    "muscle": (
+        "增肌",
+        "每餐保证优质蛋白（鸡蛋、奶、鱼、禽、瘦肉、豆制品），早餐也要有蛋白；"
+        "主食不能过少，训练日前后可加一次加餐（如酸奶配坚果、鸡蛋）；"
+        "总量略高于日常，不要刻意节食。",
+    ),
+    "fat_loss": (
+        "减脂",
+        "控制总能量，主食减到小半碗并优先全谷物；每餐先吃蔬菜再吃蛋白；"
+        "蛋白质要够（避免掉肌肉），少油烹调，不加含糖饮料与甜点。",
+    ),
+    "glucose": (
+        "控糖",
+        "主食定量、粗细搭配，优先低升糖的全谷物与杂豆；"
+        "进餐顺序先蔬菜、再蛋白、后主食；水果限量并在两餐之间吃。",
+    ),
+    "pressure": (
+        "控压",
+        "每日食盐控制在 5 克以内，少用酱油蚝油与加工肉；"
+        "多安排富钾的新鲜蔬果与豆类，烹调以蒸煮炖为主。",
+    ),
+    "general": (
+        "平衡膳食",
+        "荤素搭配、粗细搭配，三餐规律，少油少盐少糖。",
+    ),
+}
+
+# 目标词表：用户原话里的关键词优先，命中即用
+GOAL_KEYWORDS = (
+    ("muscle", ("增肌", "长肌肉", "肌肉量", "力量训练", "增重")),
+    ("fat_loss", ("减脂", "减肥", "瘦身", "掉秤", "控制体重")),
+    ("glucose", ("控糖", "血糖", "糖尿病", "降糖")),
+    ("pressure", ("控压", "血压", "高血压", "降压")),
+)
+
+
+def resolve_goal(goal_text: str | None, dimensions: list[str] | None = None) -> str:
+    """把目标归到一个营养方向。
+
+    先看用户原话（「增肌」「减脂」），再看风险维度兜底。
+    两处都没有就按平衡膳食处理，不假装知道用户想干什么。
+    """
+    text = (goal_text or "").strip()
+    if text:
+        for key, words in GOAL_KEYWORDS:
+            if any(word in text for word in words):
+                return key
+    for dimension in dimensions or []:
+        if dimension == "metabolic":
+            return "glucose"
+        if dimension == "cardiovascular":
+            return "pressure"
+    return "general"
+
+
+def _goal_block(goal_text: str | None, dimensions: list[str] | None) -> str:
+    key = resolve_goal(goal_text, dimensions)
+    label, guide = GOAL_NUTRITION[key]
+    return f"饮食目标：{label}。{guide}"
+
+
+# 目标对应的检索词。知识库里没有专门的增肌/减脂营养资料，
+# 所以目标这一路只查「能落到具体食材」的通用句（蛋白来源、主食选择），
+# 结构上的差异由 GOAL_NUTRITION 直接写进提示词，不指望检索给出。
+# 特别注意不要拿「增肌 蛋白质 摄入量」去查：会命中慢性肾病指南里的
+# 「限制蛋白质」，与增肌目标正好相反
+GOAL_QUERY = {
+    "muscle": "优质蛋白质来源 鱼禽蛋奶豆 奶制品 深绿色蔬菜",
+    "fat_loss": "控制总能量 全谷物 蔬菜 少油 烹调方式",
+    "glucose": "主食定量 全谷物 杂豆 低血糖生成指数 进餐顺序",
+    "pressure": "每日食盐 烹调油 富钾蔬果 蒸煮炖",
+    "general": "成人平衡膳食 谷类 蔬菜 蛋白质 搭配",
+}
 
 # 维度对应的检索口径。直接拿维度名去查会召回「危险因素」「运动指导」这类段落，
 # 要的是这三餐怎么配，所以带上具体食材与量的限定词。实测这两组词能把
@@ -79,11 +249,21 @@ def _allergy_blocked(text: str, allergies: list[str]) -> bool:
     return False
 
 
-def _fallback_day(day_index: int, current: date, allergies: list[str]) -> list[dict[str, Any]]:
-    """按天轮换内置菜谱，跳过命中过敏源的搭配。"""
+def _fallback_day(
+    day_index: int,
+    current: date,
+    allergies: list[str],
+    goal_key: str = "general",
+) -> list[dict[str, Any]]:
+    """按天轮换内置菜谱，跳过命中过敏源的搭配。
+
+    菜库按目标分开取：增肌和减脂拿到的是两套完全不同的搭配，
+    不再出现「不管要干什么，开头三天都是小米粥配南瓜」。
+    """
+    library = _FALLBACK.get(goal_key) or _FALLBACK["general"]
     tasks = []
     for slot, time_str, minutes in MEAL_SLOTS:
-        options = _FALLBACK[slot]
+        options = library.get(slot) or _FALLBACK["general"][slot]
         # 从当天索引开始往后找一个不过敏的搭配
         chosen = None
         for offset in range(len(options)):
@@ -107,13 +287,30 @@ def _fallback_day(day_index: int, current: date, allergies: list[str]) -> list[d
                 "checkin_type": "boolean",
             }
         )
+    # 增肌多一档加餐：只加蛋白，不是加零食
+    snacks = library.get("加餐")
+    if snacks:
+        name, detail = snacks[day_index % len(snacks)]
+        tasks.append(
+            {
+                "title": f"加餐 · {name}",
+                "category": _MEAL_CATEGORY,
+                "description": detail,
+                "scheduled_date": current,
+                "scheduled_time": "16:00",
+                "frequency": "daily",
+                "duration_minutes": 10,
+                "completion_criteria": "训练前后补充，别用含糖饮料代替",
+                "checkin_type": "boolean",
+            }
+        )
     return tasks
 
 
-def _fallback_meals(days: int, start: date, allergies: list[str]) -> list[dict[str, Any]]:
+def _fallback_meals(days: int, start: date, allergies: list[str], goal_key: str = "general") -> list[dict[str, Any]]:
     tasks: list[dict[str, Any]] = []
     for index in range(days):
-        tasks.extend(_fallback_day(index, start + timedelta(days=index), allergies))
+        tasks.extend(_fallback_day(index, start + timedelta(days=index), allergies, goal_key))
     return tasks
 
 
@@ -123,10 +320,13 @@ _SYSTEM_PROMPT = (
     "数组长度必须等于给定天数，顺序对应第 1 天到最后一天。\n"
     "2. name 是具体菜名，detail 是简明搭配与做法（一句话，含大致分量），不要出现剂量、疗效、药名。\n"
     "3. 严格排除用户过敏源，任何含过敏源的菜都不能出现。\n"
-    "4. 清淡、少油少盐、荤素搭配，适合中国家庭日常操作。\n"
+    "4. 荤素搭配，适合中国家庭日常操作。\n"
     "5. 不写「建议就医」「遵医嘱」这类话，那不是菜谱内容。\n"
     "6. 如果给出了膳食依据，菜品的搭配方向必须与依据一致（例如限盐、控制精制碳水、增加膳食纤维），"
-    "但不要把依据原文抄进 detail，要说人话。"
+    "但不要把依据原文抄进 detail，要说人话。\n"
+    "7. 营养结构必须服从用户的目标：说增肌就要蛋白质充足、主食不少；说减脂就要控总量、蛋白顶住；"
+    "说控糖就要压精制碳水。目标比「清淡少油」优先级高，两者冲突时按目标来。\n"
+    "8. 每天的菜不要重复。同一份计划里，七天的早中晚都不该出现雷同搭配。"
 )
 
 
@@ -202,8 +402,9 @@ async def retrieve_evidence(
     dimensions: list[str],
     allergies: list[str],
     top_k: int = 3,
+    goal: str | None = None,
 ) -> list[dict[str, Any]]:
-    """按健康维度检索膳食依据。
+    """按健康维度与营养目标检索膳食依据。
 
     每个维度查一次，同一份资料只留一条，避免三档取回同一段。
     检索失败一律返回空列表：没有依据时照常生成菜谱，不能因为检索挂了就不做饭。
@@ -213,6 +414,11 @@ async def retrieve_evidence(
     queries: list[tuple[str, str | None]] = []
     for dimension in dimensions or []:
         queries.append((DIMENSION_QUERY.get(dimension, f"{DIMENSION_LABEL.get(dimension, dimension)} 饮食安排"), dimension))
+    # 目标不同，要查的东西也不同：增肌要蛋白与能量，减脂要控能量，控糖要主食选择
+    goal_key = resolve_goal(goal, dimensions)
+    goal_query = GOAL_QUERY.get(goal_key)
+    if goal_query:
+        queries.insert(0, (goal_query, None))
     if not queries:
         queries.append(("成人平衡膳食 一日三餐 搭配", None))
     if allergies:
@@ -253,17 +459,30 @@ def _dimension_text(dimensions: list[str]) -> str:
     return "、".join(labels) if labels else "一般健康管理"
 
 
-def _user_prompt(days: int, allergies: list[str], dimensions: list[str], evidence: list[dict[str, Any]] | None = None) -> str:
+def _user_prompt(
+    days: int,
+    allergies: list[str],
+    dimensions: list[str],
+    evidence: list[dict[str, Any]] | None = None,
+    goal: str | None = None,
+    avoid_dishes: list[str] | None = None,
+) -> str:
     allergy_text = "、".join(allergies) if allergies else "无"
     dim_text = _dimension_text(dimensions)
     parts = [
         f"天数：{days} 天。",
+        # 目标放在最前面：这是决定三餐结构的东西，混在维度里只会被当成一句背景话
+        _goal_block(goal, dimensions),
         f"过敏源（必须完全避开，含这些食材的菜一律不要）：{allergy_text}。",
         f"需要兼顾的健康方向：{dim_text}。",
     ]
     block = _evidence_lines(evidence or [])
     if block:
         parts.append(f"膳食依据（菜品方向要与之一致）：\n{block}")
+    if avoid_dishes:
+        # 用户刚说过「前几天都是这些」，再端上来同一批菜等于没听
+        used = "、".join(avoid_dishes[:40])
+        parts.append(f"以下是这份计划里已经安排过的菜，不要再重复：{used}。")
     parts.append(f"请生成连续 {days} 天的早餐、午餐、晚餐。")
     return "\n".join(parts)
 
@@ -387,29 +606,35 @@ async def generate_meals(
     llm=None,
     agent: str = "plan",
     retriever=None,
+    goal: str | None = None,
+    avoid_dishes: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """生成逐日三餐任务。优先用模型，失败或不合规时回落到内置轮换。
 
     retriever 传进来时先查知识库，把膳食依据一起交给模型。早先只传 llm，
     菜谱全靠模型自己编，和知识库里的限盐、控碳水这些结论完全脱钩——
     用户看到的「低盐」只是模型的通用说法，不是我们那份指南里的要求。
+
+    goal 是用户的目标原话（「增肌」「减脂」）。早先这个参数压根没往餐食这层传，
+    用户说「增肌一定要按增肌合理去生成」，实际拿到的还是通用清淡三餐，
+    每份计划开头几天都长一个样。
     """
     days = max(1, int(days))
     allergy_list = [item for item in (allergies or []) if item]
     dimension_list = [item for item in (dimensions or []) if item]
 
     if llm is not None and getattr(llm, "ready", False):
-        evidence = await retrieve_evidence(retriever, dimension_list, allergy_list)
+        evidence = await retrieve_evidence(retriever, dimension_list, allergy_list, goal=goal)
         raw = await llm.try_complete(
             _SYSTEM_PROMPT,
-            _user_prompt(days, allergy_list, dimension_list, evidence),
+            _user_prompt(days, allergy_list, dimension_list, evidence, goal, avoid_dishes),
             temperature=0.4,
             agent=agent,
         )
         if raw:
             parsed = _parse_llm_days(raw, days, start, allergy_list)
             if parsed:
-                log.info("meal plan generated by llm days=%s evidence=%s", days, len(evidence))
+                log.info("meal plan generated by llm days=%s evidence=%s goal=%s", days, len(evidence), resolve_goal(goal, dimension_list))
                 return parsed
             # 把原文长度记下来：模型输出被 max_tokens 截断时只是 JSON 不完整，
             # 只看「unusable」查不出是被截断还是天数不够
@@ -420,7 +645,8 @@ async def generate_meals(
                 len(evidence),
             )
 
-    return _fallback_meals(days, start, allergy_list)
+    goal_key = resolve_goal(goal, dimension_list)
+    return _fallback_meals(days, start, allergy_list, goal_key)
 
 
 _SINGLE_DAY_SYSTEM_PROMPT = (
@@ -439,11 +665,13 @@ def _single_day_prompt(
     dimensions: list[str],
     preference: str = "",
     evidence: list[dict[str, Any]] | None = None,
+    goal: str | None = None,
 ) -> str:
     allergy_text = "、".join(allergies) if allergies else "无"
     dim_text = _dimension_text(dimensions)
     lines = [
         f"日期：{day.isoformat()}。",
+        _goal_block(goal, dimensions),
         f"过敏源（必须完全避开，含这些食材的菜一律不要）：{allergy_text}。",
         f"需要兼顾的健康方向：{dim_text}。",
     ]
@@ -466,6 +694,7 @@ async def generate_meals_for_day(
     llm=None,
     agent: str = "plan",
     retriever=None,
+    goal: str | None = None,
 ) -> list[dict[str, Any]]:
     """重新生成某一天的三餐。优先用模型，失败或不合规时回落到内置轮换。
 
@@ -477,10 +706,10 @@ async def generate_meals_for_day(
     wanted = (preference or "").strip()
 
     if llm is not None and getattr(llm, "ready", False):
-        evidence = await retrieve_evidence(retriever, dimension_list, allergy_list)
+        evidence = await retrieve_evidence(retriever, dimension_list, allergy_list, goal=goal)
         raw = await llm.try_complete(
             _SINGLE_DAY_SYSTEM_PROMPT,
-            _single_day_prompt(day, allergy_list, dimension_list, wanted, evidence),
+            _single_day_prompt(day, allergy_list, dimension_list, wanted, evidence, goal),
             temperature=0.4,
             agent=agent,
         )
@@ -491,4 +720,4 @@ async def generate_meals_for_day(
                 return parsed
             log.warning("meal plan llm single day unusable, fallback to rotation")
 
-    return _fallback_day(day.toordinal(), day, allergy_list)
+    return _fallback_day(day.toordinal(), day, allergy_list, resolve_goal(goal, dimension_list))

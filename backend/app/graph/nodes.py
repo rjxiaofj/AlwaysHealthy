@@ -49,6 +49,10 @@ async def supervisor_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]
     }
     if intent in ("assessment", "plan_create", "plan_adjust"):
         update["plan_duration_days"] = supervisor.plan_duration_from(text)
+        # 用户原话里的目标（增肌/减脂）要一路带到餐食生成，不能只写在计划卡上
+        goal = supervisor.plan_goal_from(text)
+        if goal:
+            update["plan_goal"] = goal
 
     # 要生成计划但一次评估都没做过：先走评估链路，别凭空造计划。
     # plan_create 是旁路，不经过 assess 和 intervene，拿不到任何风险维度，
@@ -335,7 +339,10 @@ async def plan_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
     reason = feedback or "首次生成"
     snapshot = state.get("profile_snapshot", {})
     recommendations = state.get("recommendations", [])
-    # 逐日三餐：按过敏源与风险维度让模型给具体菜名，模型不可用回落到内置轮换
+    # 逐日三餐：按过敏源、风险维度与用户目标让模型给具体菜名，模型不可用回落到内置轮换。
+    # goal 必须传下去：早先只写进计划卡，餐食生成完全不知道用户要增肌还是减脂
+    # 原话目标优先：用户说增肌就是这个计划的主目标，风险维度只是要兼顾的方向
+    goal = state.get("plan_goal") or state.get("validation_result", {}).get("goal") or feedback
     meals = await meal_plan.generate_meals(
         duration,
         business_today(),
@@ -343,12 +350,16 @@ async def plan_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
         dimensions=[item["dimension"] for item in recommendations if item.get("dimension")],
         llm=getattr(deps, "llm", None),
         retriever=getattr(deps, "retriever", None),
+        goal=goal,
     )
     draft = plan.build(
         recommendations,
         duration,
         start_date=business_today(),
-        goal=state.get("validation_result", {}).get("goal"),
+        # 与上面交给餐食生成的 goal 同一口径。这里传 validation_result 的话，
+        # 用户明确说的「增肌」就丢了，卡上写的是「保持现有作息」，
+        # 跟他自己说的话对不上
+        goal=goal,
         change_reason=reason,
         # 修改意见里带明确每日任务上限时才动结构，模糊表述不猜数字
         max_daily_tasks=plan.daily_task_limit(feedback),
@@ -371,6 +382,8 @@ async def plan_create_node(state: HealthState, deps: GraphDeps) -> dict[str, Any
     """
     duration = int(state.get("plan_duration_days", 14))
     feedback = state.get("human_feedback") or ""
+    # 确认卡补答里说了新目标时用它覆盖原话目标
+    goal_override = ""
 
     # 已有执行中的计划时不再问「要不要新建」：用户说的其实是「改一下」，
     # 多问一轮周期只会让他以为又要从头做一份
@@ -408,6 +421,11 @@ async def plan_create_node(state: HealthState, deps: GraphDeps) -> dict[str, Any
             parsed = supervisor.plan_duration_from(user_note, default=0)
             if parsed:
                 duration = parsed
+            # 同理，卡上补「要增肌的」也改目标。不重新解析的话，
+            # 用户在第一轮没说目标、补答时才说，餐食还是按通用三餐生成
+            retry_goal = supervisor.plan_goal_from(user_note)
+            if retry_goal:
+                goal_override = retry_goal
 
     snapshot = state.get("profile_snapshot", {})
     recommendations = state.get("recommendations", [])
@@ -431,6 +449,14 @@ async def plan_create_node(state: HealthState, deps: GraphDeps) -> dict[str, Any
                 "current_stage": "plan_create",
             }
 
+    # 目标先算出来，餐食与计划卡用同一个口径。之前餐食这层完全收不到 goal：
+    # 「增肌」只写进了计划卡的 goal 字段，三餐还是通用清淡模板
+    plan_goal = (
+        goal_override
+        or state.get("plan_goal")
+        or feedback
+        or state.get("validation_result", {}).get("goal")
+    )
     meals = await meal_plan.generate_meals(
         duration,
         business_today(),
@@ -438,12 +464,13 @@ async def plan_create_node(state: HealthState, deps: GraphDeps) -> dict[str, Any
         dimensions=[item["dimension"] for item in recommendations if item.get("dimension")],
         llm=getattr(deps, "llm", None),
         retriever=getattr(deps, "retriever", None),
+        goal=plan_goal,
     )
     draft = plan.build(
         recommendations,
         duration,
         start_date=business_today(),
-        goal=feedback or state.get("validation_result", {}).get("goal"),
+        goal=plan_goal,
         change_reason=feedback[:120] or "用户要求生成",
         # 用户在这条路上说「每天只安排两项」也要真的收任务，与 plan_node / adjust_node 同口径
         max_daily_tasks=plan.daily_task_limit(feedback),
@@ -602,12 +629,36 @@ async def report_query_node(state: HealthState, deps: GraphDeps) -> dict[str, An
     return {"reply": reply, "workflow_status": "completed", "current_stage": "report_query"}
 
 
+async def _existing_meal_names(session, plan_id) -> list[str]:
+    """取目标计划当前版本里已经用过的菜名。
+
+    重新生成时把这些带进提示词，模型才不会端出同一批菜。
+    用户说「怎么又是这些」时，光靠换目标措辞压不住。
+    """
+    if not plan_id:
+        return []
+    plan = await plan_service.detail(session, plan_id)
+    version = plan.get("pending_version") or {}
+    names: list[str] = []
+    for task in version.get("tasks") or plan.get("tasks") or []:
+        if task.get("category") != "meal":
+            continue
+        title = str(task.get("title") or "")
+        # 「早餐 · 燕麦牛奶配水煮蛋」只留菜名部分，去掉槽位前缀
+        dish = title.split("·", 1)[-1].strip() if "·" in title else title
+        if dish and dish not in names:
+            names.append(dish)
+    return names
+
+
 async def adjust_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
     user_id = UUID(state["user_id"])
     async with deps.session_factory() as session:
         latest = await assessment_service.latest_full(session, user_id)
         # 调整也带三餐，过敏源从当前档案读，保证新版本不把用户过敏的东西排进去
         allergies = await profile_service.allergy_names(session, user_id)
+        # 旧版用过的菜名，重新生成时要避开
+        previous_dishes = await _existing_meal_names(session, state.get("adjust_target_plan_id"))
 
     if not latest or not latest.get("recommendations"):
         return {
@@ -629,6 +680,10 @@ async def adjust_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
         dimensions=[item["dimension"] for item in recommendations if item.get("dimension")],
         llm=getattr(deps, "llm", None),
         retriever=getattr(deps, "retriever", None),
+        # 调整时也要守住原计划的目标，不能因为要改就退回通用三餐
+        goal=state.get("plan_goal") or state.get("validation_result", {}).get("goal") or feedback,
+        # 旧版已经用过的菜名带进去，避免改完还是同一批
+        avoid_dishes=previous_dishes,
     )
     draft = plan.build(
         recommendations,

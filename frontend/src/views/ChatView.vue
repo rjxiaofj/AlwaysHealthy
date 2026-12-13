@@ -680,7 +680,7 @@ onBeforeUnmount(() => {
           </div>
 
           <!-- 修改记录卡：与下方计划确认卡用同一个宽度上限，两张卡必定同宽 -->
-          <div v-if="changeCardOf(item)" class="min-w-0 max-w-[600px] flex-1">
+          <div v-if="changeCardOf(item)" class="min-w-0 max-w-[860px] flex-1">
             <ChangeCard :meta="changeCardOf(item)!" :time="formatTime(item.created_at)" />
           </div>
 
@@ -731,12 +731,13 @@ onBeforeUnmount(() => {
         </div>
 
         <!-- 确认卡跟 AI 消息一起缩进，与上方的修改记录卡用同一个宽度上限（600px）：
-          两张卡一宽一窄会明显错位，撑满整行又显得像系统公告 -->
+          两张卡一宽一窄会明显错位；上限收到 600px 时任务列表挤成两列断行，
+         放到 860px 既能容纳「时间 + 分类 + 时长 + 标题」一行，也不会顶到窗边 -->
         <div v-if="confirmation" class="flex items-start justify-start gap-2">
           <div class="mt-0.5 shrink-0">
             <AppLogo :size="28" />
           </div>
-          <div class="glass-strong card-pad-sm min-w-0 max-w-[600px] flex-1">
+          <div class="glass-strong card-pad-sm min-w-0 max-w-[860px] flex-1">
           <p class="text-[13px] font-medium">{{ confirmation.message }}</p>
 
           <!-- 既往史确认卡：一条一行，每条三选。改不改、记不记都由用户点 -->

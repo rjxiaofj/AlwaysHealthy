@@ -371,3 +371,100 @@ async def test_evidence_skips_safety_only_sentences():
     assert "不能代替药物" not in lines
     assert "停药" not in lines
     assert "食盐不超过 5 克" in lines
+
+
+# ------------------------------------------------------------ 目标决定三餐结构
+
+
+def _dishes(tasks):
+    return [t["title"].split("·", 1)[-1].strip() for t in tasks if t["category"] == "meal"]
+
+
+@pytest.mark.asyncio
+async def test_goal_reaches_meal_prompt():
+    """用户说增肌，提示词里必须出现增肌的结构要求。"""
+    llm = CapturingLLM(VALID_PAYLOAD)
+    await meal_plan.generate_meals(1, date(2026, 12, 1), allergies=[], llm=llm, goal="增肌")
+    prompt = llm.prompts[0]
+    assert "增肌" in prompt
+    assert "优质蛋白" in prompt
+    # 不能只有「清淡少油」，那是通用模板的来源
+    assert "主食不能过少" in prompt or "不要刻意节食" in prompt
+
+
+@pytest.mark.asyncio
+async def test_different_goals_get_different_prompts():
+    """增肌和减脂的提示词必须不一样，否则就是套模板。"""
+    muscle = CapturingLLM(VALID_PAYLOAD)
+    await meal_plan.generate_meals(1, date(2026, 12, 1), allergies=[], llm=muscle, goal="增肌")
+    fat = CapturingLLM(VALID_PAYLOAD)
+    await meal_plan.generate_meals(1, date(2026, 12, 1), allergies=[], llm=fat, goal="减脂")
+
+    assert muscle.prompts[0] != fat.prompts[0]
+    assert "增肌" in muscle.prompts[0]
+    assert "减脂" in fat.prompts[0]
+
+
+@pytest.mark.asyncio
+async def test_resolve_goal_from_text_and_dimensions():
+    assert meal_plan.resolve_goal("增肌", []) == "muscle"
+    assert meal_plan.resolve_goal("想减脂", []) == "fat_loss"
+    assert meal_plan.resolve_goal("控糖为主", []) == "glucose"
+    # 没有目标原话时按风险维度兜底
+    assert meal_plan.resolve_goal(None, ["metabolic"]) == "glucose"
+    assert meal_plan.resolve_goal(None, ["cardiovascular"]) == "pressure"
+    assert meal_plan.resolve_goal(None, []) == "general"
+    # 原话优先于维度：说要增肌，即使代谢有风险也按增肌组织三餐
+    assert meal_plan.resolve_goal("增肌", ["metabolic"]) == "muscle"
+
+
+@pytest.mark.asyncio
+async def test_fallback_meals_differ_by_goal():
+    """模型不可用时兜底菜谱也要按目标分开，不能都端小米粥配南瓜。"""
+    start = date(2026, 12, 1)
+    muscle = await meal_plan.generate_meals(3, start, allergies=[], llm=None, goal="增肌")
+    fat = await meal_plan.generate_meals(3, start, allergies=[], llm=None, goal="减脂")
+
+    muscle_dishes = set(_dishes(muscle))
+    fat_dishes = set(_dishes(fat))
+    assert muscle_dishes != fat_dishes
+    # 增肌有加餐，减脂没有
+    assert any(t["title"].startswith("加餐") for t in muscle)
+    assert not any(t["title"].startswith("加餐") for t in fat)
+
+
+@pytest.mark.asyncio
+async def test_muscle_fallback_has_enough_protein_and_staple():
+    """增肌的兜底里，早餐要有蛋白，主食分量不能是「小半碗」。"""
+    tasks = await meal_plan.generate_meals(1, date(2026, 12, 1), allergies=[], goal="增肌")
+    breakfast = next(t for t in tasks if t["title"].startswith("早餐"))
+    detail = breakfast["description"]
+    assert any(word in detail for word in ("蛋", "奶", "豆浆"))
+    # 减脂那种「小半碗」不该出现在增肌里
+    assert "小半碗" not in detail
+
+
+@pytest.mark.asyncio
+async def test_avoid_dishes_reaches_prompt():
+    """重新生成时要把旧菜名带进去，避免改完还是同一批。"""
+    llm = CapturingLLM(VALID_PAYLOAD)
+    await meal_plan.generate_meals(
+        1,
+        date(2026, 12, 1),
+        allergies=[],
+        llm=llm,
+        goal="增肌",
+        avoid_dishes=["燕麦牛奶配水煮蛋", "小米粥配蒸南瓜和青菜"],
+    )
+    assert "不要再重复" in llm.prompts[0]
+    assert "燕麦牛奶配水煮蛋" in llm.prompts[0]
+
+
+@pytest.mark.asyncio
+async def test_goal_query_added_for_muscle_but_not_kidney():
+    """增肌要查蛋白来源，不能查到肾病指南的「限制蛋白质」。"""
+    retriever = FakeRetriever()
+    await meal_plan.retrieve_evidence(retriever, [], [], goal="增肌")
+    queries = [q for q, _ in retriever.queries]
+    assert any("优质蛋白质来源" in q for q in queries)
+    assert not any("肾病" in q or "肾脏" in q for q in queries)

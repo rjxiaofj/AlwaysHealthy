@@ -1120,7 +1120,7 @@ describe('两张卡片宽度一致', () => {
     const confirmCard = wrapper.findAll('div').find((d) => d.classes().includes('glass-strong'))!.element as HTMLElement
 
     // 两侧都带同一个 max-w，宽度上限相同才会真正同宽
-    const upper = 'max-w-[600px]'
+    const upper = 'max-w-[860px]'
     expect(changeHolder.className).toContain(upper)
     expect(confirmCard.className).toContain(upper)
     // 也要都是 flex-1，否则一个撑满一个按内容收，还是会差一截

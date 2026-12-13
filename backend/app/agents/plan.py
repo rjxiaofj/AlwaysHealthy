@@ -94,14 +94,17 @@ TASK_TEMPLATES: dict[str, list[dict[str, Any]]] = {
             "completion_criteria": "连续快走不少于二十分钟",
             "checkin_type": "boolean",
         },
+        # 这里不要写「每餐增加一份蔬菜」：三餐已经是按目标排的具体菜谱，
+        # 每餐都有蔬菜，再单独排一条「加一份蔬菜」只是把同一件事说两遍，
+        # 还会让「每天任务数」看起来比实际多。换成真正独立的一件事
         {
-            "title": "每餐增加一份蔬菜",
+            "title": "记录当天饮食",
             "category": "diet",
-            "description": "优先深色蔬菜，不额外增加烹调油",
-            "scheduled_time": "12:00",
+            "description": "记下三餐大致吃了什么，油炸与含糖饮料单独标一下",
+            "scheduled_time": "20:30",
             "frequency": "daily",
-            "duration_minutes": 1,
-            "completion_criteria": "三餐中至少两餐有蔬菜",
+            "duration_minutes": 5,
+            "completion_criteria": "当天饮食有记录，含零食与饮料",
             "checkin_type": "boolean",
         },
     ],

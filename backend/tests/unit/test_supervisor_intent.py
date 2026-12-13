@@ -82,3 +82,40 @@ def test_assessment_data_with_allergy_stays_assessment() -> None:
     # 一句话里既有成串指标又提到过敏，仍按评估走，不能降级成只改档案
     text = "我39岁，男，身高175，体重88公斤，血压150/95，我对花生过敏"
     assert supervisor.detect(text) == "assessment"
+
+
+# ------------------------------------------------------------ 计划目标
+
+
+def test_plan_goal_from_common_phrases():
+    """用户说增肌/减脂要能读出来。早先这层压根没有，餐食生成拿不到目标。"""
+    from app.agents.supervisor import plan_goal_from
+
+    assert plan_goal_from("给我生成一个七天增肌计划") == "增肌"
+    assert plan_goal_from("做一个减脂计划") == "减脂"
+    assert plan_goal_from("我想增肌，帮我排个两周计划") == "增肌"
+    assert plan_goal_from("帮我安排控糖的饮食计划") == "控糖"
+    assert plan_goal_from("血压有点高，排个降压计划") == "控压"
+
+
+def test_plan_goal_from_returns_empty_when_no_goal():
+    """没说目标就返回空，让下游按风险维度兜底，不凭空编一个目标。"""
+    from app.agents.supervisor import plan_goal_from
+
+    assert plan_goal_from("给我生成一个7天的计划") == ""
+    assert plan_goal_from("") == ""
+    assert plan_goal_from(None) == ""
+    assert plan_goal_from("随便排个计划") == ""
+
+
+def test_plan_goal_and_duration_are_independent():
+    """周期和目标互不吃掉对方：七天增肌 → 7 天 + 增肌。"""
+    from app.agents.supervisor import plan_duration_from, plan_goal_from
+
+    text = "给我生成一个七天增肌计划"
+    assert plan_duration_from(text) == 7
+    assert plan_goal_from(text) == "增肌"
+
+    text2 = "做一个两周减脂计划"
+    assert plan_duration_from(text2) == 14
+    assert plan_goal_from(text2) == "减脂"

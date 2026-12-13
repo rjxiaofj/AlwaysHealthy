@@ -244,3 +244,36 @@ def plan_duration_from(text: str, default: int = 14) -> int:
         if weeks and 1 <= weeks <= 4:
             return weeks * 7
     return default
+
+# 计划目标词表：用户说「增肌」「减脂」这类，是他真正想要的，必须一路带到餐食生成。
+# 词表顺序有意义——一句话里同时出现「增肌」和「减脂」时按先出现的算。
+_GOAL_WORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("增肌", ("增肌", "长肌肉", "增重", "长肉", "力量训练", "练肌肉")),
+    ("减脂", ("减脂", "减肥", "瘦身", "掉秤", "减重", "控体重")),
+    ("控糖", ("控糖", "降糖", "降血糖")),
+    ("控压", ("控压", "降压", "降血压")),
+)
+
+
+def plan_goal_from(text: str, default: str = "") -> str:
+    """从用户原话里读计划目标。
+
+    早先这层压根没有：用户说「给我生成一个七天增肌计划」，目标只写进了计划卡的
+    goal 字段，餐食生成那一层完全收不到，端上来的还是通用清淡三餐，
+    每份计划开头几天长得一模一样。这里把原话里的目标词抓出来往下传。
+
+    认不出就返回 default（通常是空串），让下游按风险维度兜底，
+    而不是凭空编一个用户没说过目标。
+    """
+    lowered = (text or "").strip()
+    if not lowered:
+        return default
+    best_pos = len(lowered)
+    best_goal = default
+    for goal, words in _GOAL_WORDS:
+        for word in words:
+            pos = lowered.find(word)
+            if pos != -1 and pos < best_pos:
+                best_pos = pos
+                best_goal = goal
+    return best_goal

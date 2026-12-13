@@ -1,4 +1,6 @@
-from app.agents import plan
+import pytest
+
+from app.agents import meal_plan, plan
 from app.graph import nodes
 
 RECOMMENDATIONS = [
@@ -97,7 +99,7 @@ def test_plan_create_falls_back_to_latest_assessment():
     async def fake_allergies(session, user_id):
         return []
 
-    async def fake_meals(days, start, allergies=None, dimensions=None, llm=None, retriever=None):
+    async def fake_meals(days, start, allergies=None, dimensions=None, llm=None, retriever=None, goal=None, avoid_dishes=None):
         return []
 
     import app.graph.nodes as nodes_module
@@ -136,3 +138,35 @@ def test_plan_create_falls_back_to_latest_assessment():
             continue
         per_day[task["scheduled_date"]] = per_day.get(task["scheduled_date"], 0) + 1
     assert max(per_day.values()) <= 2
+
+
+@pytest.mark.asyncio
+async def test_plan_card_goal_uses_user_words(monkeypatch) -> None:
+    """计划卡上的目标要用用户原话，不能被「保持现有作息」盖掉。
+
+    用户说「七天增肌计划」，卡上写「保持现有作息」跟他说的话对不上。
+    """
+    captured: dict[str, object] = {}
+
+    async def fake_meals(days, start, allergies=None, dimensions=None, llm=None, retriever=None, goal=None, avoid_dishes=None):
+        captured["goal"] = goal
+        return []
+
+    monkeypatch.setattr(meal_plan, "generate_meals", fake_meals)
+
+    # 直接构造 state，走 plan_node 的分支
+    state = {
+        "user_id": "u1",
+        "plan_goal": "增肌",
+        "validation_result": {"goal": "保持现有作息，完成每日记录"},
+        "profile_snapshot": {},
+        "recommendations": [{"dimension": "metabolic", "title": "控制精制碳水", "priority": "high", "cautions": [], "evidence_sources": []}],
+        "plan_duration_days": 7,
+        "human_feedback": "",
+    }
+    deps = type("Deps", (), {"llm": None, "retriever": None})()
+    from app.graph import nodes
+
+    result = await nodes.plan_node(state, deps)
+    assert captured["goal"] == "增肌"
+    assert result["plan_draft"]["goal"] == "增肌"
