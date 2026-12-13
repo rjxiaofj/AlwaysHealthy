@@ -388,6 +388,12 @@ async def revise_draft(
     return version
 
 
+# 可以补打卡的计划状态。completed 也在里面：计划到期后 close_expired 会把它置成
+# completed，原来只认 active，导致周期最后一天过了零点就再也补不上，用户丢的记录是真的执行过。
+# 但补打只允许落在计划周期内的某一天，且不能是未来——过期不等于可以随便补到明天
+CHECKIN_PLAN_STATUSES = ("active", "completed")
+
+
 async def checkin(session: AsyncSession, user_id: UUID, task_id: UUID, payload) -> TaskCheckin:
     task = await repo.task_of(session, user_id, task_id)
     if task is None:
@@ -398,10 +404,13 @@ async def checkin(session: AsyncSession, user_id: UUID, task_id: UUID, payload) 
         .join(HealthPlanVersion, HealthPlanVersion.plan_id == HealthPlan.id)
         .where(HealthPlanVersion.id == task.plan_version_id, HealthPlan.user_id == user_id)
     )
-    if plan is None or plan.status != "active" or plan.current_version_id != task.plan_version_id:
+    if plan is None or plan.status not in CHECKIN_PLAN_STATUSES or plan.current_version_id != task.plan_version_id:
         raise Conflict("计划未生效或该任务属于历史版本，不能打卡")
 
-    checkin_date = payload.checkin_date or business_today()
+    # 补打卡的落点：默认就记在这条任务真正排到的那一天。
+    # 原来不传就是今天，隔天补打昨天的任务会记成今天，打卡地图上昨天仍是 0、
+    # 今天平白多出一条。显式传日期仍按传入值处理，兼容批量补录的场景
+    checkin_date = payload.checkin_date or task.scheduled_date
     if not plan.start_date <= checkin_date <= plan.end_date:
         raise IllegalPlan("打卡日期不在计划周期内")
     # 不能提前给还没到的日子打卡：完成是一个发生在过去或当下的动作，
@@ -607,6 +616,11 @@ async def remove(session: AsyncSession, user_id: UUID, plan_id: UUID) -> None:
 
 
 async def close_expired(session: AsyncSession, user_id: UUID) -> None:
+    """把过了结束日的计划置为 completed。
+
+    只动状态，不影响补打卡：状态收了才说明这个周期已经结束，用户才该看到总结。
+    补打卡的放行在 `checkin` 里按 CHECKIN_PLAN_STATUSES 单独判断，两者不耦合。
+    """
     expired = await session.scalars(
         select(HealthPlan).where(
             HealthPlan.user_id == user_id,

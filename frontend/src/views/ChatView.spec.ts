@@ -739,3 +739,139 @@ describe('确认卡文案不重复出现', () => {
     expect(wrapper.text()).not.toContain('计划需要你确认后才会生效')
   })
 })
+
+describe('修改记录卡', () => {
+  it('计划改动消息渲染成卡片，带版本、计数与逐条 diff', async () => {
+    mocks.messages.mockResolvedValue([
+      { id: 'm1', role: 'user', content: '中午想吃辣', message_type: 'text', meta: {}, created_at: '2026-12-14T04:00:00Z' },
+      {
+        id: 'm2',
+        role: 'assistant',
+        content: '计划已修改：v2 → v3，共 2 处改动',
+        message_type: 'change_card',
+        meta: {
+          kind: 'plan_change',
+          action: 'revised',
+          plan_id: 'p1',
+          plan_title: '14天健康管理计划',
+          from_version: 2,
+          to_version: 3,
+          reason: '中午和晚上想吃辣，越辣越好',
+          duration_days: 14,
+          task_count: 21,
+          counts: { changed: 2, added: 0, removed: 0 },
+          total: 2,
+          status: 'pending',
+          items: [
+            { date: '2026-12-14', slot: '午餐', before: '清炒虾仁', after: '辣子鸡丁' },
+            { date: '2026-12-14', slot: '晚餐', before: '冬瓜丸子汤', after: '麻辣豆腐鱼片' },
+          ],
+        },
+        created_at: '2026-12-14T04:00:01Z',
+      },
+    ])
+
+    const { wrapper } = await mountChat()
+    await flushPromises()
+
+    expect(wrapper.find('.change-card').exists()).toBe(true)
+    const text = wrapper.text()
+    expect(text).toContain('计划已修改')
+    expect(text).toContain('v2 → v3')
+    expect(text).toContain('14 天')
+    expect(text).toContain('21 项任务')
+    expect(text).toContain('待确认')
+    expect(text).toContain('清炒虾仁')
+    expect(text).toContain('辣子鸡丁')
+    expect(text).toContain('午餐')
+    // 卡片文案不能被当成普通气泡再渲染一遍
+    expect(text).not.toContain('计划已修改：v2 → v3，共 2 处改动')
+  })
+
+  it('答案更正卡显示字段前后值，并标出已记录', async () => {
+    mocks.messages.mockResolvedValue([
+      {
+        id: 'm1',
+        role: 'assistant',
+        content: '档案已更正：体重 88 → 92',
+        message_type: 'change_card',
+        meta: {
+          kind: 'answer_revision',
+          total: 1,
+          status: 'done',
+          items: [{ field: 'weight_kg', label: '体重', before: 88, after: 92, unit: 'kg' }],
+        },
+        created_at: '2026-12-14T04:00:00Z',
+      },
+    ])
+
+    const { wrapper } = await mountChat()
+    await flushPromises()
+
+    const text = wrapper.text()
+    expect(text).toContain('档案已更正')
+    expect(text).toContain('体重')
+    expect(text).toContain('88 kg')
+    expect(text).toContain('92 kg')
+    expect(text).toContain('已记录')
+  })
+
+  it('卡片状态跟随计划确认结果', async () => {
+    mocks.messages.mockResolvedValue([
+      {
+        id: 'm1',
+        role: 'assistant',
+        content: '计划已修改：v1 → v2',
+        message_type: 'change_card',
+        meta: {
+          kind: 'plan_change',
+          action: 'revised',
+          plan_id: 'p1',
+          from_version: 1,
+          to_version: 2,
+          counts: { changed: 1, added: 0, removed: 0 },
+          total: 1,
+          status: 'approved',
+          items: [{ date: '2026-12-14', slot: '午餐', before: 'A', after: 'B' }],
+        },
+        created_at: '2026-12-14T04:00:00Z',
+      },
+    ])
+
+    const { wrapper } = await mountChat()
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('已生效')
+    expect(wrapper.find('.change-card').classes()).toContain('is-approved')
+  })
+
+  it('卡片上的「查看这一版计划」跳到计划页并带上 id', async () => {
+    mocks.messages.mockResolvedValue([
+      {
+        id: 'm1',
+        role: 'assistant',
+        content: '计划已生成',
+        message_type: 'change_card',
+        meta: {
+          kind: 'plan_change',
+          action: 'created',
+          plan_id: 'plan-123',
+          to_version: 1,
+          duration_days: 7,
+          task_count: 21,
+          counts: { changed: 0, added: 21, removed: 0 },
+          total: 21,
+          status: 'pending',
+          items: [],
+        },
+        created_at: '2026-12-14T04:00:00Z',
+      },
+    ])
+
+    const { wrapper } = await mountChat()
+    await flushPromises()
+
+    await wrapper.find('.change-card-link').trigger('click')
+    expect(mocks.push).toHaveBeenCalledWith({ path: '/plans', query: { plan: 'plan-123' } })
+  })
+})

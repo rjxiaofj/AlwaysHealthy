@@ -108,15 +108,22 @@ export function canReassessPlan(plan: Plan | null, daysLeft: number): boolean {
   return plan.status === 'active' && daysLeft <= 2
 }
 
-// 打卡只允许 active 计划的当前版本任务
+// 打卡允许 active 与 completed：计划到期后状态会被后端收成 completed，
+// 但周期内漏掉的那几天仍要能补。补打的日期由任务本身决定，不会打到未来
 export function canCheckinPlan(plan: Plan | null): boolean {
-  return plan?.status === 'active'
+  return plan?.status === 'active' || plan?.status === 'completed'
 }
 
 // 任务日期还没到（严格晚于今天）时不能打卡，也不该显示可点按钮。
 // 拿今天和任务日期都按本地零点比，避开时区导致的「同一天却判成未来」。
 export function isFutureTask(scheduledDate: string, today: string): boolean {
   return scheduledDate > today
+}
+
+// 补打卡：任务排在过去、且还没有任何打卡记录。
+// 这类任务要单独标出来，不然用户看不出「昨天漏了还能补」
+export function isBackfillTask(scheduledDate: string, today: string, checkinStatus: string | null): boolean {
+  return scheduledDate < today && !checkinStatus
 }
 
 export function canCancelPlan(plan: Plan | null): boolean {

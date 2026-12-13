@@ -5,6 +5,10 @@ from app.agents import data_collector
 KEYWORDS = {
     # 从零生成计划：用户说「做一份计划」「增肌计划」这类，没有现成计划可调整
     "plan_create": ("生成计划", "做一份计划", "制定计划", "增肌计划", "减脂计划", "安排计划", "定制计划"),
+    # 上面这些是连续短语，实际口语几乎不会一字不差地说出来。
+    # 「帮我生成一个7天的计划」「做份7天计划」这类中间插了周期的表达全漏，
+    # 被当成咨询回答，用户自然觉得「说了做计划却没做」。这里补一层组合判定
+    "plan_create_verbs": ("生成", "做", "制定", "安排", "定制", "创建", "想要", "要一", "来个", "来一份", "来一个", "来份", "做份", "做个", "出个"),
     "plan_adjust": ("调整计划", "改计划", "换计划", "计划太长", "计划太短", "重新制定"),
     "tracking": ("打卡", "任务", "执行情况", "跟踪", "完成情况", "今天要做什么"),
     "report": ("报告", "历史记录", "上次评估"),
@@ -144,6 +148,11 @@ def detect(text: str) -> str:
     for intent in ("plan_create", "plan_adjust", "tracking", "report", "assessment"):
         if any(word in text for word in KEYWORDS[intent]):
             return intent
+    # 计划生成的口语表达：「帮我生成一个7天的计划」「做份7天计划」。
+    # 判定要求「动作词 + 计划」同时出现，光说「生成」或光说「计划」都不算。
+    # 放在咨询之前：这类句子没有任何健康提问，落到咨询只会被检索口径挡回去
+    if "计划" in text and any(word in text for word in KEYWORDS["plan_create_verbs"]):
+        return "plan_create"
     # 用户直接报了一串身体数据时按评估处理，不必等他说出评估两个字。
     # 这一步要早于档案维护：一句话里既有完整评估数据又提到「过敏」时，
     # 用户显然是想做评估，顺带一句过敏不能把整轮降级成只改档案。
@@ -169,10 +178,69 @@ def describe(intent: str) -> str:
     return INTENT_STAGE.get(intent, "consult")
 
 
+# 中文数字到阿拉伯数字。周期表达里「七天」「两周」比「7天」还常见，
+# 之前只认阿拉伯数字，用户说「七天」必然拿到默认 14 天
+_CN_NUMERALS = {
+    "一": 1,
+    "二": 2,
+    "两": 2,
+    "三": 3,
+    "四": 4,
+    "五": 5,
+    "六": 6,
+    "七": 7,
+    "八": 8,
+    "九": 9,
+    "十": 10,
+    "十一": 11,
+    "十二": 12,
+    "十三": 13,
+    "十四": 14,
+    "十五": 15,
+    "二十": 20,
+    "二十一": 21,
+    "三十": 30,
+}
+
+
+def _parse_duration_token(token: str) -> int | None:
+    """把周期片段换成天数。只接受 7 到 30，越界的不是周期。"""
+    token = token.strip()
+    if token.isdigit():
+        value = int(token)
+    else:
+        value = _CN_NUMERALS.get(token)
+    if value is None:
+        return None
+    return value if 7 <= value <= 30 else None
+
+
 def plan_duration_from(text: str, default: int = 14) -> int:
-    # 只认明确带天数的表达，避免把年龄、体重里的数字当周期
+    """从用户原话里读计划周期。
+
+    认三种表达，按先后顺序取第一个合法值：
+    1. 阿拉伯数字 + 天：7天、14 天
+    2. 中文数字 + 天：七天、两周（周按 7 天折算）
+    3. 周 / 星期：一周、1 周、两个星期
+
+    只认明确写了周期的表达，避免把年龄、体重里的数字当周期。
+    """
+    # 1. 阿拉伯数字 + 天
     for match in re.findall(r"(\d{1,2})\s*天", text):
-        value = int(match)
-        if 7 <= value <= 30:
+        value = _parse_duration_token(match)
+        if value is not None:
             return value
+    # 2. 中文数字 + 天。用长词优先匹配，「二十一」不能被「一」先吃掉
+    cn_pattern = "|".join(sorted(_CN_NUMERALS, key=len, reverse=True))
+    for match in re.findall(rf"({cn_pattern})\s*天", text):
+        value = _parse_duration_token(match)
+        if value is not None:
+            return value
+    # 3. 周：一周 / 1 周 / 两个星期。周一律按 7 天折算，只接受 1 到 4 周
+    for match in re.findall(r"(\d{1,2}|[一二两三四])\s*(?:个)?\s*(?:周|星期)", text):
+        weeks = _parse_duration_token(match) if not match.isdigit() else int(match)
+        if weeks is None:
+            weeks = _CN_NUMERALS.get(match)
+        if weeks and 1 <= weeks <= 4:
+            return weeks * 7
     return default

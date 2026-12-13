@@ -50,6 +50,24 @@ async def supervisor_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]
     if intent in ("assessment", "plan_create", "plan_adjust"):
         update["plan_duration_days"] = supervisor.plan_duration_from(text)
 
+    # 要生成计划但一次评估都没做过：先走评估链路，别凭空造计划。
+    # plan_create 是旁路，不经过 assess 和 intervene，拿不到任何风险维度，
+    # 生成出来只有三餐。这里改判成评估，走完 collect → assess → plan 的完整链路，
+    # 用户下一轮的计划才会真的按他的风险项排
+    if intent == "plan_create":
+        try:
+            user_id = UUID(state["user_id"])
+            async with deps.session_factory() as session:
+                has_assessment = await assessment_service.latest_full(session, user_id) is not None
+        except Exception:  # 查不到就按原意图走，不因为一次查询失败挡住流程
+            has_assessment = True
+        if not has_assessment:
+            # 必须写路由表的键（health_assessment），不能写 detect() 的原始意图名。
+            # 写错会落到 route_intent 的默认分支，直接变成咨询
+            update["user_intent"] = supervisor.describe("assessment")
+            update["current_stage"] = "supervisor"
+            return update
+
     # 已经有执行中的计划时，"再做一份计划"要落成对这份计划的调整，而不是新建。
     # 新建会把旧计划顶成 superseded 藏进历史区，用户看到的就是「多了一份空计划、
     # 原来那份不见了」，打卡记录也跟着断开
@@ -79,9 +97,18 @@ async def collect_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
     extracted = data_collector.extract(_last_text(state))
     supplement = state.get("human_feedback") or ""
     corrected: dict[str, Any] = {}
+    corrections: list[dict[str, Any]] = []
     if supplement:
         corrected = data_collector.extract(supplement)
         extracted = {**extracted, **corrected}
+        # 记下补充里真正改掉的字段：对话里要有一张「答案已更正」的卡片，
+        # 让用户看见这次纠正改了哪几项、从多少变成多少。
+        # 只算补充文字抽出来的值，原文重抽出来的不算改动
+        for field, after in corrected.items():
+            before = snapshot.get(field)
+            if before is None or before == after:
+                continue
+            corrections.append({"field": field, "before": before, "after": after})
         reply = data_collector.describe_captured(corrected) if corrected else "这段补充没有识别出可结构化的数值，已按原描述继续。"
     else:
         reply = data_collector.describe_captured(extracted)
@@ -138,6 +165,8 @@ async def collect_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
         "human_feedback": "",
         # 抽不出字段的补充仍要在评估局限里留一句，不能因为结构化为空就整段丢掉
         "profile_note": supplement if supplement and not corrected else "",
+        # 本次纠正真正改掉的字段，由 graph_service 落成「答案已更正」卡
+        "profile_corrections": corrections,
         "allergy_updates": allergy_updates,
         "history_updates": history_updates,
         "reply": reply,
@@ -372,9 +401,35 @@ async def plan_create_node(state: HealthState, deps: GraphDeps) -> dict[str, Any
         user_note = (payload.get("feedback") or "").strip()
         if user_note:
             feedback = user_note
+            # 卡上补的「7天」改的是周期，不是目标。duration 在进节点时就从
+            # state 定死了，这里不重新解析的话，用户明明写了 7 天，生成的还是 14 天。
+            # default=0 表示「这句话里没写周期」，没写就沿用原值，不能被默认 14 盖掉
+            parsed = supervisor.plan_duration_from(user_note, default=0)
+            if parsed:
+                duration = parsed
 
     snapshot = state.get("profile_snapshot", {})
     recommendations = state.get("recommendations", [])
+    # plan_create 是 supervisor 的旁路，不经过 assess → intervene，state 里没有
+    # recommendations，也没有 profile_snapshot。不兜这一层，生成出来的计划只有三餐，
+    # 没有任何监测与运动任务——用户看到「7天健康管理计划」，点开全是吃什么，一次血压都不用测。
+    # 回落取最近一次评估的结论；一次评估都没有就明说先评估，不拿三餐冒充健康计划。
+    if not recommendations:
+        async with deps.session_factory() as session:
+            latest = await assessment_service.latest_full(session, UUID(state["user_id"]))
+            allergies = await profile_service.allergy_names(session, UUID(state["user_id"]))
+        recommendations = [
+            {**item, "evidence_sources": item.get("evidence_sources", [])}
+            for item in (latest or {}).get("recommendations", [])
+        ]
+        snapshot = {**snapshot, "allergies": allergies}
+        if not recommendations:
+            return {
+                "reply": "还没有可用的评估结论。先完成一次健康评估，我再按你的风险维度生成计划。",
+                "workflow_status": "completed",
+                "current_stage": "plan_create",
+            }
+
     meals = await meal_plan.generate_meals(
         duration,
         business_today(),
@@ -388,6 +443,8 @@ async def plan_create_node(state: HealthState, deps: GraphDeps) -> dict[str, Any
         start_date=business_today(),
         goal=feedback or state.get("validation_result", {}).get("goal"),
         change_reason=feedback[:120] or "用户要求生成",
+        # 用户在这条路上说「每天只安排两项」也要真的收任务，与 plan_node / adjust_node 同口径
+        max_daily_tasks=plan.daily_task_limit(feedback),
         meal_tasks=meals,
     )
     return {

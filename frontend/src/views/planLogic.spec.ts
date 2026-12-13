@@ -12,6 +12,7 @@ import {
   daysUntil,
   groupTasksByDate,
   isAdjustmentPending,
+  isBackfillTask,
   isFutureTask,
 } from '@/views/planLogic'
 
@@ -166,10 +167,19 @@ describe('能否发起重新评估', () => {
 })
 
 describe('打卡与取消的入口', () => {
-  it('只有执行中的计划能打卡', () => {
+  it('执行中的计划能打卡', () => {
     expect(canCheckinPlan(plan({ status: 'active' }))).toBe(true)
-    expect(canCheckinPlan(plan({ status: 'completed' }))).toBe(false)
     expect(canCheckinPlan(null)).toBe(false)
+  })
+
+  it('已结束的计划也能补打，周期内漏掉的任务不该因为过期就作废', () => {
+    expect(canCheckinPlan(plan({ status: 'completed' }))).toBe(true)
+  })
+
+  it('暂停、取消、草稿都不给打卡', () => {
+    expect(canCheckinPlan(plan({ status: 'paused' }))).toBe(false)
+    expect(canCheckinPlan(plan({ status: 'cancelled' }))).toBe(false)
+    expect(canCheckinPlan(plan({ status: 'pending_review' }))).toBe(false)
   })
 
   it('未来日期判为未到，今天与过去不算未来', () => {
@@ -177,6 +187,14 @@ describe('打卡与取消的入口', () => {
     expect(isFutureTask('2026-12-04', today)).toBe(true)
     expect(isFutureTask('2026-12-03', today)).toBe(false)
     expect(isFutureTask('2026-12-02', today)).toBe(false)
+  })
+
+  it('过去未打卡的任务算补打，已打卡与今天的都不算', () => {
+    const today = '2026-12-03'
+    expect(isBackfillTask('2026-12-02', today, null)).toBe(true)
+    expect(isBackfillTask('2026-12-02', today, 'completed')).toBe(false)
+    expect(isBackfillTask('2026-12-03', today, null)).toBe(false)
+    expect(isBackfillTask('2026-12-04', today, null)).toBe(false)
   })
 
   it('执行中与待确认的计划能取消', () => {

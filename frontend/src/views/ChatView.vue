@@ -15,6 +15,7 @@ import type {
 } from '@/api/types'
 import AppIcon from '@/components/AppIcon.vue'
 import AppLogo from '@/components/AppLogo.vue'
+import ChangeCard, { type ChangeCardMeta } from '@/components/ChangeCard.vue'
 import ConversationItem from '@/components/ConversationItem.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import UserAvatar from '@/components/UserAvatar.vue'
@@ -37,6 +38,9 @@ const messages = ref<ChatMessage[]>([])
  * （「计划需要你确认后才会生效」这类）。这些话由确认卡本身承载，
  * 再当普通气泡渲染一遍，用户就会看到同一句重复三四行——
  * 调一次计划就多一行。确认卡当前状态由 pending run 恢复，不靠这些消息。
+ *
+ * message_type='change_card' 不同：它是一条独立的修改记录，内容与 meta 都要展示，
+ * 交给 ChangeCard 渲染，不能当普通气泡当纯文本吐出来
  */
 const visibleMessages = computed(() => messages.value.filter((item) => item.message_type !== 'confirm'))
 const input = ref('')
@@ -417,6 +421,20 @@ function imagesOf(item: ChatMessage): string[] {
   return images.map((src) => String(src || '')).filter(Boolean)
 }
 
+/** 修改记录卡：meta 是后端写的结构化快照，类型在组件里收口 */
+function changeCardOf(item: ChatMessage): ChangeCardMeta | null {
+  if (item.message_type !== 'change_card') return null
+  const meta = item.meta as unknown as ChangeCardMeta
+  if (!meta || (meta.kind !== 'plan_change' && meta.kind !== 'answer_revision')) return null
+  return meta
+}
+
+function formatTime(raw: string): string {
+  const date = new Date(raw)
+  if (Number.isNaN(date.getTime())) return ''
+  return date.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+}
+
 // 计划确认卡的任务详情只能从计划详情接口拿：确认卡 summary 里后端只放了
 // 标题、周期、目标、任务数，没有任何一条任务。草稿在弹卡前已经落库
 // （graph_service._enrich_interrupt），所以 plan_id 是有效的，直接读计划详情
@@ -637,7 +655,14 @@ onBeforeUnmount(() => {
           <div v-if="item.role !== 'user'" class="mt-0.5 shrink-0">
             <AppLogo :size="28" />
           </div>
+
+          <!-- 修改记录卡：独立于气泡，宽度按内容收，别铺满整行显得像系统公告 -->
+          <div v-if="changeCardOf(item)" class="min-w-0 max-w-[76%] flex-1 sm:max-w-[560px]">
+            <ChangeCard :meta="changeCardOf(item)!" :time="formatTime(item.created_at)" />
+          </div>
+
           <div
+            v-else
             class="max-w-[76%] whitespace-pre-wrap rounded-[14px] px-4 py-3 text-[13px] leading-relaxed"
             :style="
               item.role === 'user'

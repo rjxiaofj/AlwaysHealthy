@@ -20,6 +20,7 @@ import {
   categoryLabel,
   daysUntil,
   isAdjustmentPending,
+  isBackfillTask,
   isFutureTask,
 } from '@/views/planLogic'
 
@@ -721,7 +722,9 @@ async function checkin(task: Task, status: 'completed' | 'partial' | 'skipped') 
   busy.value = true
   try {
     const feedback = feedbackTask.value === task.id ? feedbackText.value : undefined
-    await planApi.checkin(task.id, status, feedback)
+    // 带上任务自己的日期：补打昨天必须记在昨天。不带的话后端会用今天，
+    // 打卡地图上昨天仍是 0，今天平白多出一条，周期完成率也是错的
+    await planApi.checkin(task.id, status, feedback, task.scheduled_date)
     feedbackTask.value = ''
     await load(selected.value?.id)
   } catch (error) {
@@ -1272,16 +1275,19 @@ onUnmounted(() => {
                         </span>
                         <span v-else-if="isFutureTask(task.scheduled_date, today)" class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">未到日期</span>
                         <template v-else>
+                          <span v-if="isBackfillTask(task.scheduled_date, today, task.checkin_status)" class="chip chip-muted">补打</span>
                           <button class="btn btn-ghost !px-2 !py-1 text-[11px]" type="button" @click="openFeedback(task)">未完成原因</button>
                           <button
-                            v-if="!task.checkin_status"
+                            v-if="!task.checkin_status && task.scheduled_date >= today"
                             class="btn btn-ghost !px-2 !py-1 text-[11px]"
                             type="button"
                             @click="openReschedule(task)"
                           >
                             调整
                           </button>
-                          <button class="btn btn-primary !px-3 !py-1 text-[11px]" type="button" :disabled="busy" @click="checkin(task, 'completed')">完成</button>
+                          <button class="btn btn-primary !px-3 !py-1 text-[11px]" type="button" :disabled="busy" @click="checkin(task, 'completed')">
+                            {{ isBackfillTask(task.scheduled_date, today, task.checkin_status) ? '补记完成' : '完成' }}
+                          </button>
                           <button class="btn btn-ghost !px-3 !py-1 text-[11px]" type="button" :disabled="busy" @click="checkin(task, 'skipped')">跳过</button>
                         </template>
                       </template>

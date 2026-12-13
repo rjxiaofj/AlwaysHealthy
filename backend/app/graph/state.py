@@ -39,6 +39,9 @@ class HealthState(TypedDict, total=False):
     profile_note: str
     # 本轮对话里被说出的过敏源增删，由 collect_node 产出、_save_profile 落库
     allergy_updates: dict[str, list[str]]
+    # 画像补充里真正改掉的字段 [{field, before, after}]，由 collect_node 产出、
+    # graph_service 落成「答案已更正」卡。只带改动项，没变的不进
+    profile_corrections: list[dict[str, Any]]
     # 本轮对话里被说出的既往史增删。与过敏源不同，这一项必须过确认卡才落库：
     # condition_code 参与风险判定，AI 擅自改写成规范名或凭空添一条都算改判定口径。
     # 每一项 {"history_type", "condition_code", "condition_label",

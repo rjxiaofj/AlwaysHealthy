@@ -271,8 +271,11 @@ export const planApi = {
   resume: (id: string) => api<Plan>(`/plans/${id}/resume`, { body: {} }),
   // 硬删除：任务与打卡记录一起没，调之前必须让用户确认
   remove: (id: string) => api<null>(`/plans/${id}`, { method: 'DELETE' }),
-  checkin: (taskId: string, status: string, feedback?: string) =>
-    api<{ id: string; status: string }>(`/tasks/${taskId}/checkins`, { body: { status, feedback } }),
+  // checkinDate 传任务自己的排期日：补打昨天要记在昨天，不传就落到今天
+  checkin: (taskId: string, status: string, feedback?: string, checkinDate?: string) =>
+    api<{ id: string; status: string }>(`/tasks/${taskId}/checkins`, {
+      body: { status, feedback, checkin_date: checkinDate },
+    }),
   updateDayMeals: (planId: string, date: string, payload: { note?: string }) =>
     api<Plan>(`/plans/${planId}/days/${date}/meals`, { method: 'PATCH', body: payload }),
   patchTask: (

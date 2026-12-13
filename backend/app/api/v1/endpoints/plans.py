@@ -21,7 +21,7 @@ from app.schemas.plan import (
     TaskPatchIn,
     DayMealsIn,
 )
-from app.services import assessment_service, plan_service, profile_service, tracking_service
+from app.services import assessment_service, change_card_service, plan_service, profile_service, tracking_service
 from app.tools import plan_validator
 
 router = APIRouter(tags=["plan"])
@@ -107,6 +107,10 @@ async def approve_plan(
     session: AsyncSession = Depends(db_session),
 ):
     await plan_service.approve(session, user.id, plan_id, payload.version_id)
+    # 对话里的修改记录卡跟着改状态。计划页的确认不走聊天流，服务层拿不到会话，
+    # 只能按版本反查。漏了这一步卡会永远停在「待确认」
+    await change_card_service.update_status_by_version(session, user.id, payload.version_id, "approved")
+    await session.commit()
     return ok(request, await plan_service.detail(session, user.id, plan_id))
 
 
@@ -119,6 +123,8 @@ async def reject_version(
     session: AsyncSession = Depends(db_session),
 ):
     message = await plan_service.reject_version(session, user.id, plan_id, version_id)
+    await change_card_service.update_status_by_version(session, user.id, version_id, "rejected")
+    await session.commit()
     return ok(request, await plan_service.detail(session, user.id, plan_id), message)
 
 

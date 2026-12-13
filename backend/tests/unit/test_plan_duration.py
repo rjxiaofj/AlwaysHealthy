@@ -1,0 +1,76 @@
+"""周期解析：用户说几天就得是几天。
+
+真实缺陷：用户说「帮我生成一个7天的计划」，系统生成 14 天。三层都断了：
+1. `detect` 只认「生成计划」这种连续短语，中间插了周期就判成咨询；
+2. `plan_duration_from` 只认阿拉伯数字，说「七天」「一周」全部落默认 14；
+3. 确认卡上补一句「7天」，节点不重新解析，duration 还是 14。
+"""
+
+import pytest
+
+from app.agents import supervisor
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        # 用户原话就是这一类
+        ("帮我生成一个7天的计划", 7),
+        ("帮我生成一个7天的健康计划", 7),
+        ("生成7天计划", 7),
+        ("做一个7天的计划", 7),
+        ("我想做一个7天计划", 7),
+        ("来一份7天的减脂计划", 7),
+        # 中文数字，口语里比阿拉伯数字还常见
+        ("生成一个七天计划", 7),
+        ("帮我制定七天计划", 7),
+        ("做一个十天的计划", 10),
+        ("生成一个21天的计划", 21),
+        # 周的表达，一周按 7 天折算
+        ("给我来一个一周的计划", 7),
+        ("想要两周的计划", 14),
+        ("生成三个星期的计划", 21),
+        # 明确写了 30 天，不能被默认值盖掉
+        ("生成一个30天的计划", 30),
+        # 没写周期就用默认值
+        ("帮我生成计划", 14),
+    ],
+)
+def test_duration_follows_user_words(text: str, expected: int) -> None:
+    assert supervisor.plan_duration_from(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "帮我生成一个7天的计划",
+        "生成7天计划",
+        "生成一个七天计划",
+        "给我来一个一周的计划",
+        "来一份7天的减脂计划",
+        "帮我做个7天计划",
+    ],
+)
+def test_plan_request_with_duration_is_plan_create(text: str) -> None:
+    """说了周期就是在要计划，不能被判成咨询丢给检索口径。"""
+    assert supervisor.detect(text) == "plan_create"
+
+
+def test_duration_ignores_non_period_numbers() -> None:
+    """年龄、体重、血压里的数字不是周期。"""
+    assert supervisor.plan_duration_from("我今年39岁，男，身高175，体重88公斤") == 14
+    assert supervisor.plan_duration_from("血压150/95") == 14
+    assert supervisor.plan_duration_from("") == 14
+
+
+def test_duration_with_zero_default_means_unset() -> None:
+    """确认卡补答用 default=0 区分「这句话里没写周期」，没写就沿用原值。"""
+    assert supervisor.plan_duration_from("7天", default=0) == 7
+    assert supervisor.plan_duration_from("想减重", default=0) == 0
+    assert supervisor.plan_duration_from("改成两周吧", default=0) == 14
+
+
+def test_consult_question_is_not_plan_create() -> None:
+    """光提到「计划」但在问问题，仍按咨询走。"""
+    assert supervisor.detect("这个计划对心脏有没有影响") == "consult"
+    assert supervisor.detect("每天喝多少水合适") == "consult"

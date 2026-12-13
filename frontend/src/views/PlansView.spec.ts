@@ -638,3 +638,116 @@ describe('暂停、删除与三环显示', () => {
     expect(wrapper.find('svg[aria-label="周期进度环"]').exists()).toBe(true)
   })
 })
+
+/**
+ * 补打卡：周期内漏掉的日子要能补，且必须记在那一天。
+ * 原来计划一过期就整页变只读，最后一天过了零点再也补不上。
+ */
+describe('补打卡', () => {
+  const today = new Date()
+  const pad = (value: number) => String(value).padStart(2, '0')
+  const iso = (date: Date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+  const yesterday = new Date(today)
+  yesterday.setDate(today.getDate() - 1)
+  const tomorrow = new Date(today)
+  tomorrow.setDate(today.getDate() + 1)
+
+  function backfillPlan() {
+    return {
+      ...planDetail,
+      status: 'completed',
+      start_date: iso(yesterday),
+      end_date: iso(today),
+      duration_days: 2,
+      tasks: [
+        {
+          id: 'past-task',
+          title: '记录晨起血压',
+          category: 'monitoring',
+          description: null,
+          scheduled_date: iso(yesterday),
+          scheduled_time: '07:30',
+          frequency: null,
+          duration_minutes: 5,
+          completion_criteria: '早上起床后测量一次',
+          checkin_type: 'boolean',
+          reminder_enabled: true,
+          status: 'pending',
+          checkin_status: null,
+        },
+        {
+          id: 'today-task',
+          title: '晚餐后散步',
+          category: 'exercise',
+          description: null,
+          scheduled_date: iso(today),
+          scheduled_time: '19:00',
+          frequency: null,
+          duration_minutes: 20,
+          completion_criteria: '连续走 20 分钟',
+          checkin_type: 'boolean',
+          reminder_enabled: true,
+          status: 'pending',
+          checkin_status: null,
+        },
+      ],
+    }
+  }
+
+  it('已结束的计划里，过去未完成的任务能补打并标出「补打」', async () => {
+    mocks.detail.mockResolvedValue(backfillPlan())
+    mocks.list.mockResolvedValue([planSummary])
+    const { wrapper } = mountPlans()
+    await flushPromises()
+
+    const cells = wrapper.findAll('[data-testid="plan-day"]')
+    await cells[0].trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('补打')
+    expect(wrapper.text()).toContain('补记完成')
+  })
+
+  it('补打时把任务自己的日期传下去，不能落成今天', async () => {
+    mocks.detail.mockResolvedValue(backfillPlan())
+    mocks.list.mockResolvedValue([planSummary])
+    const { wrapper } = mountPlans()
+    await flushPromises()
+
+    const cells = wrapper.findAll('[data-testid="plan-day"]')
+    await cells[0].trigger('click')
+    await flushPromises()
+
+    await wrapper.findAll('button').find((b) => b.text() === '补记完成')!.trigger('click')
+    await flushPromises()
+
+    const planApi = await import('@/api')
+    expect(planApi.planApi.checkin).toHaveBeenCalledWith('past-task', 'completed', undefined, iso(yesterday))
+  })
+
+  it('未来的任务仍然不给打卡按钮', async () => {
+    mocks.detail.mockResolvedValue({
+      ...backfillPlan(),
+      status: 'active',
+      start_date: iso(today),
+      end_date: iso(tomorrow),
+      tasks: [
+        {
+          ...backfillPlan().tasks[0],
+          id: 'future-task',
+          scheduled_date: iso(tomorrow),
+        },
+      ],
+    })
+    mocks.list.mockResolvedValue([planSummary])
+    const { wrapper } = mountPlans()
+    await flushPromises()
+
+    const cells = wrapper.findAll('[data-testid="plan-day"]')
+    await cells[1].trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('未到日期')
+    expect(wrapper.findAll('button').some((b) => b.text() === '完成')).toBe(false)
+  })
+})
