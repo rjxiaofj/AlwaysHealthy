@@ -80,7 +80,20 @@ async def test_upload_pptx_into_record(client, auth, session) -> None:
     data = detail.json()["data"]
     assert data["file_count"] == 1
     assert data["files"][0]["original_filename"] == "report.pptx"
-    assert data["parse_summary"] == "1 份文件均已识别"
+    # 上传只落盘不解析，识别要用户显式触发
+    assert data["files"][0]["parse_status"] == "pending"
+    assert data["parse_summary"] == "全部待识别"
+
+    parsed = await client.post(
+        f"/api/v1/reports/records/{record_id}/files/{data['files'][0]['id']}/parse",
+        headers=auth,
+        json={},
+    )
+    assert parsed.status_code == 200, parsed.text
+    detail = await client.get(f"/api/v1/reports/records/{record_id}", headers=auth)
+    data = detail.json()["data"]
+    assert data["files"][0]["parse_status"] == "parsed"
+    assert data["parse_summary"] == "全部已识别"
 
 
 async def test_upload_rejects_unknown_record(client, auth) -> None:

@@ -16,14 +16,28 @@ def blank_pdf() -> bytes:
     return buffer.getvalue()
 
 
-async def upload(client, headers) -> dict:
+async def upload(client, headers, *, parse: bool = True) -> dict:
+    """上传一个空白 PDF。默认顺手触发识别，保持原有断言口径。
+
+    上传本身不再解析（只落盘、状态 pending），识别是单独一步。
+    """
     files = {"file": ("report.pdf", blank_pdf(), "application/pdf")}
     response = await client.post("/api/v1/profiles/me/documents", files=files, headers=headers)
     assert response.status_code == 200, response.text
-    return response.json()["data"]
+    data = response.json()["data"]
+    if not parse:
+        return data
+    parsed = await client.post(f"/api/v1/profiles/me/documents/{data['id']}/reparse", headers=headers, json={})
+    assert parsed.status_code == 200, parsed.text
+    data["parse_status"] = parsed.json()["data"]["parse_status"]
+    return data
 
 
 async def test_upload_records_real_parse_state(client, auth) -> None:
+    """上传只落盘，状态是 pending；识别后才变成真实结果。"""
+    raw = await upload(client, auth, parse=False)
+    assert raw["parse_status"] == "pending"
+
     data = await upload(client, auth)
     assert data["parse_status"] == "unsupported"
 
@@ -141,7 +155,12 @@ async def test_upload_docx_is_accepted_and_parsed(client, auth) -> None:
     response = await client.post("/api/v1/profiles/me/documents", files=files, headers=auth)
     assert response.status_code == 200, response.text
     data = response.json()["data"]
-    assert data["parse_status"] == "parsed"
+    # 上传只存原件，识别要另外触发
+    assert data["parse_status"] == "pending"
+
+    parsed = await client.post(f"/api/v1/profiles/me/documents/{data['id']}/reparse", headers=auth, json={})
+    assert parsed.status_code == 200, parsed.text
+    assert parsed.json()["data"]["parse_status"] == "parsed"
 
 
 async def test_apply_profile_fields_writes_profile(client, auth, session) -> None:

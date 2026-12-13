@@ -14,16 +14,30 @@ log = get_logger(__name__)
 
 
 def _summary(files: list[FileAsset]) -> str:
-    """一句话说明这些文件的识别状态，卡片上直接显示，不让用户自己数。"""
+    """一句话说明这些文件的识别状态，卡片上直接显示，不让用户自己数。
+
+    不重复带文件总数：页面模板已经写了「N 份文件 ·」，这里再写一遍会变成
+    「2 份文件 · 2 份文件待识别」。只说状态。
+    """
     if not files:
         return "还没有文件"
     parsed = sum(1 for item in files if item.parse_status == "parsed")
     failed = sum(1 for item in files if item.parse_status == "failed")
+    pending = sum(1 for item in files if item.parse_status == "pending")
+    if pending == len(files):
+        return "全部待识别"
     if parsed == len(files):
-        return f"{len(files)} 份文件均已识别"
+        return "全部已识别"
     if failed == len(files):
-        return f"{len(files)} 份文件识别失败"
-    return f"{len(files)} 份文件，{parsed} 份已识别"
+        return "全部识别失败"
+    parts = []
+    if pending:
+        parts.append(f"{pending} 份待识别")
+    if parsed:
+        parts.append(f"{parsed} 份已识别")
+    if failed:
+        parts.append(f"{failed} 份识别失败")
+    return "，".join(parts)
 
 
 def _as_dict(record: ReportRecord, files: list[FileAsset]) -> dict:
@@ -36,6 +50,9 @@ def _as_dict(record: ReportRecord, files: list[FileAsset]) -> dict:
         "parse_summary": _summary(files),
         "created_at": record.created_at,
         "updated_at": record.updated_at,
+        # 分析结果读快照，不重算。没生成过就是 null，前端据此决定按钮文案
+        "ai_analysis": record.ai_analysis,
+        "ai_analyzed_at": record.ai_analyzed_at,
     }
 
 

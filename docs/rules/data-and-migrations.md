@@ -48,7 +48,12 @@
 
 - 报告记录 `report_records` 是用户自建的原件归档袋，与系统生成的 `health_reports` 分开：前者只是用户上传体检单、影像报告、医生资料的容器，不参与评估；后者是只读快照。`file_assets.report_record_id` 为空表示还没归档，可挂进任意一条本人记录；已归档到另一条记录时拒绝重复归档。
 - 上传入口在报告记录详情页；个人中心不再保留体检资料与历史报告两块，避免同一份文件有两个入口、两套状态。
-- 体检资料上传后立刻解析，状态落在 `file_assets.parse_status`：`parsed`、`unsupported`、`failed`。不存在长期停在 `pending` 的中间态。
+- **上传与解析分开，别再串回一个请求。** `POST /reports/records/{id}/files` 与 `POST /profiles/me/documents` 只做准入与落盘，立即返回 `parse_status='pending'`，不做任何模型调用。一份 PDF 走多模态 + LLM 结构化实测要三十秒，串在上传里浏览器会先超时，用户看到「上传失败」但文件早就落盘了，重复传还会在库里积一堆。
+- 识别是显式动作：`POST /reports/records/{id}/files/{file_id}/parse`（资料走 `/profiles/me/documents/{id}/reparse`）。这是唯一会调模型的入口，结果写 `file_assets.parsed_payload`，`parse_status` 取值 `pending`、`parsed`、`unsupported`、`failed`。
+- 报告记录的分析是第二步，不是上传的附属动作：`POST /reports/records/{id}/analyze` 汇总该记录下所有已识别字段交给模型，结果落 `report_records.ai_analysis` + `ai_analyzed_at`。分析结果必须保留，页面只读不重算——重跑模型既慢又贵，同一份资料还会前后不一致。
+- 一条记录下没有任何已识别文件时，`analyze` 直接拒绝并提示先识别，不拿空数据跑模型产出一段「资料不足」的废话。
+- 重新识别单个文件不会清掉已有分析：分析是记录级快照，只有用户点「重新生成分析」才变。`DELETE /reports/records/{id}/analyze` 只清分析，文件与识别结果不动。
+- 体检资料上传后立刻解析（旧口径，已被上面替换）。历史数据里 `parse_status` 为 `parsed`/`unsupported`/`failed` 的文件不受影响。
 - `file_assets.admission_status` 记入库前的准入校验结果，通过写 `passed`。校验内容是扩展名白名单、单文件大小上限、文件头签名与扩展名一致，**不做病毒扫描**，列值不要写成 `verified` 之类让人误以为杀过毒。被拒的请求在写盘前就抛错，库里不该出现失败态。
 - 扩展名白名单：PDF、Word(docx)、PPT(pptx)、Excel(xlsx)、JPG、PNG、WEBP。旧版二进制 doc/ppt 不在白名单，直接拒绝——它们与 docx/pptx 的文件头签名不同，靠扩展名蒙混不过去。
 - 识别结果只写 `file_assets.parsed_payload`，用户逐项确认后才写 `health_metric_records`，来源记 `document`。跳过确认直接入库会让认错的数字顺着评估链路放大成错误风险等级。
@@ -79,3 +84,11 @@
 
 默认全部为模拟数据。不要导入真实体检报告。
 演示账号通过注册接口创建，不在代码里内置固定密码。
+
+## 报告记录的 AI 分析（补充）
+
+- `report_records.ai_analysis` 存分析结果，`ai_analyzed_at` 存生成时间。两者都为空表示还没生成过。
+- 分析请求 `POST /reports/records/{id}/analyze` 只读 `file_assets.parsed_payload`，不碰原件，也不再跑识别。
+- 分析被清掉（`DELETE .../analyze`）时只清这两列，文件、识别结果、已写入指标表的值都不动。
+- 重新识别某个文件不会清分析：分析是记录级快照，只有用户显式点「重新生成分析」才覆盖。这样用户先看分析、后补传资料时，旧分析不会凭空消失。
+- 分析提示词在 `app/services/report_analysis_service.py::_SYSTEM`，与评估链路同口径：不给诊断、不写剂量、异常提示就医。模型返回结构不合法时退化成 `{"summary": 前200字, "sections": [], "raw": 原文}`，不把畸形 JSON 抛给前端。

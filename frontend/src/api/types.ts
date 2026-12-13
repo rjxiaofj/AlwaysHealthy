@@ -518,6 +518,28 @@ export interface ReportRecordDetail {
   created_at: string
   updated_at: string
   files: FileItem[]
+  /** AI 分析结果。没生成过为 null，生成后一直保留 */
+  ai_analysis: RecordAnalysis | null
+  ai_analyzed_at: string | null
+}
+
+export interface RecordAnalysisSection {
+  heading: string
+  paragraphs: string[]
+  items: string[]
+}
+
+export interface RecordAnalysis {
+  summary: string
+  sections: RecordAnalysisSection[]
+  source_files?: string[]
+  source_file_names?: string[]
+  metric_count?: number
+  profile_field_count?: number
+  pending_files?: string[]
+  model?: string
+  generated_at?: string
+  raw?: string
 }
 
 export interface ReportSection {

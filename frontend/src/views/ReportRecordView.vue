@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 
 import { profileApi, reportApi } from '@/api'
 import { tokens } from '@/api/client'
-import type { FileItem, ReportRecordDetail } from '@/api/types'
+import type { ExtractedDocument, FileItem, ReportRecordDetail } from '@/api/types'
 import AppIcon from '@/components/AppIcon.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import { useToastStore } from '@/stores/toast'
@@ -12,8 +12,10 @@ import { downloadBlob } from '@/utils/download'
 
 /**
  * 报告记录详情：一条记录就是一个归档袋。
- * 文件传进来先做准入与识别，识别结果留在文件上，用户在这里看、下载、重新识别或移出。
- * 这里只做归档，不把识别结果写进指标表，写指标仍走指标趋势页的确认流程。
+ *
+ * 上传只做准入与落盘，不解析——一份 PDF 跑模型要几十秒，串在上传请求里用户会以为
+ * 传失败了（文件其实已经存好）。识别由用户点「AI 识别」显式触发，结果留在文件上，
+ * 之后要生成分析直接取这份结果，不重跑模型。
  */
 const toast = useToastStore()
 const route = useRoute()
@@ -29,18 +31,35 @@ const editForm = ref({ title: '', record_date: '', note: '' })
 const saving = ref(false)
 const orphans = ref<FileItem[]>([])
 const picking = ref(false)
+// 每份文件识别出的字段，点「查看结果」时按文件 id 缓存，避免反复请求
+const extracted = ref<Record<string, ExtractedDocument>>({})
+const openExtracted = ref('')
+const analyzing = ref(false)
 
 const recordId = computed(() => String(route.params.id))
+
+// 这条记录的分析快照。后端算一次存一次，页面只读，不会重算
+const analysis = computed(() => record.value?.ai_analysis || null)
+// 已识别的文件数决定分析按钮能不能点：一份都没识别就先别跑模型
+const parsedCount = computed(() => (record.value?.files || []).filter((item) => item.parse_status === 'parsed').length)
+const pendingCount = computed(() => (record.value?.files || []).filter((item) => item.parse_status === 'pending').length)
 
 const PARSE_LABELS: Record<string, string> = {
   parsed: '已识别',
   unsupported: '无法识别',
   failed: '识别失败',
   pending: '待识别',
+  parsing: '识别中',
 }
 
 function parseText(status: string) {
   return PARSE_LABELS[status] || status
+}
+
+function parseTone(status: string) {
+  if (status === 'parsed') return 'chip-active'
+  if (status === 'failed') return 'level-high'
+  return 'chip-muted'
 }
 
 function sizeText(size: number) {
@@ -94,17 +113,30 @@ async function uploadFiles(files: FileList | File[]) {
   const list = Array.from(files)
   if (!list.length) return
   uploading.value = true
+  let done = 0
+  let failed = 0
   try {
     for (const file of list) {
-      await reportApi.uploadRecordFile(recordId.value, file)
+      // 逐个传，失败的不影响后面的。上传只落盘，几百毫秒就回来，
+      // 不会再出现「等了半分钟提示失败、其实文件已经在库里」的情况
+      try {
+        await reportApi.uploadRecordFile(recordId.value, file)
+        done += 1
+      } catch (error) {
+        failed += 1
+        toast.error(`${file.name}：${error instanceof Error ? error.message : '上传失败'}`)
+      }
     }
-    toast.success(list.length > 1 ? `已上传 ${list.length} 份文件` : '文件已上传')
-    await load()
-  } catch (error) {
-    toast.error(error instanceof Error ? error.message : '上传失败')
-    await load()
+    if (done) {
+      toast.success(
+        failed
+          ? `已上传 ${done} 份，${failed} 份失败`
+          : `已上传 ${done} 份文件，点「AI 识别」开始解析`,
+      )
+    }
   } finally {
     uploading.value = false
+    await load()
   }
 }
 
@@ -142,17 +174,94 @@ function previewFile(item: FileItem) {
   window.open(reportApi.filePreviewUrl(item.id), '_blank')
 }
 
-async function reparse(item: FileItem) {
-  if (!window.confirm('重新识别会覆盖这份文件的识别结果，已写入指标表的数值不会改变。继续？')) return
-  busy.value = `reparse-${item.id}`
+async function parseItem(item: FileItem) {
+  busy.value = `parse-${item.id}`
   try {
-    await profileApi.reparseFile(item.id)
-    toast.success('重新识别完成')
+    const result = await reportApi.parseRecordFile(recordId.value, item.id)
+    toast.success(result.parse_message || '识别完成')
+    // 识别结果变了，缓存的旧结果作废，下次展开重新取
+    delete extracted.value[item.id]
+    if (openExtracted.value === item.id) openExtracted.value = ''
     await load()
   } catch (error) {
-    toast.error(error instanceof Error ? error.message : '重新识别失败')
+    toast.error(error instanceof Error ? error.message : '识别失败')
   } finally {
     busy.value = ''
+  }
+}
+
+async function toggleExtracted(item: FileItem) {
+  if (openExtracted.value === item.id) {
+    openExtracted.value = ''
+    return
+  }
+  openExtracted.value = item.id
+  if (extracted.value[item.id]) return
+  busy.value = `view-${item.id}`
+  try {
+    extracted.value = { ...extracted.value, [item.id]: await profileApi.extracted(item.id) }
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : '读取识别结果失败')
+    openExtracted.value = ''
+  } finally {
+    busy.value = ''
+  }
+}
+
+async function reparse(item: FileItem) {
+  if (!window.confirm('重新识别会覆盖这份文件的识别结果，已写入指标表的数值不会改变。继续？')) return
+  await parseItem(item)
+}
+
+async function parseAll() {
+  const pending = (record.value?.files || []).filter((item) => item.parse_status === 'pending')
+  if (!pending.length) return
+  busy.value = 'parse-all'
+  let done = 0
+  try {
+    for (const item of pending) {
+      try {
+        await reportApi.parseRecordFile(recordId.value, item.id)
+        done += 1
+      } catch (error) {
+        toast.error(`${item.original_filename}：${error instanceof Error ? error.message : '识别失败'}`)
+      }
+    }
+    if (done) toast.success(`已识别 ${done} 份文件`)
+  } finally {
+    busy.value = ''
+    await load()
+  }
+}
+
+async function runAnalysis() {
+  if (!parsedCount.value) {
+    toast.error('先把文件识别出来，再生成分析')
+    return
+  }
+  analyzing.value = true
+  try {
+    await reportApi.analyzeRecord(recordId.value)
+    toast.success('分析已生成')
+    await load()
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : '生成分析失败')
+  } finally {
+    analyzing.value = false
+  }
+}
+
+async function clearAnalysis() {
+  if (!window.confirm('清除这份分析？文件与识别结果都会保留，下次可以重新生成。')) return
+  analyzing.value = true
+  try {
+    await reportApi.clearRecordAnalysis(recordId.value)
+    toast.success('分析已清除')
+    await load()
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : '清除失败')
+  } finally {
+    analyzing.value = false
   }
 }
 
@@ -275,6 +384,15 @@ onMounted(load)
         <div class="card-head">
           <h2 class="card-title">文件</h2>
           <div class="flex items-center gap-2">
+            <button
+              v-if="pendingCount"
+              class="btn btn-ghost !px-3 !py-1 text-[11px]"
+              type="button"
+              :disabled="busy === 'parse-all'"
+              @click="parseAll"
+            >
+              {{ busy === 'parse-all' ? '识别中' : `识别全部（${pendingCount}）` }}
+            </button>
             <button class="btn btn-ghost !px-3 !py-1 text-[11px]" type="button" @click="openPicker">从已有资料归档</button>
             <label class="btn btn-primary !px-3 !py-1 text-[11px] cursor-pointer" :class="{ 'opacity-50': uploading }">
               {{ uploading ? '上传中' : '上传文件' }}
@@ -293,6 +411,9 @@ onMounted(load)
           <p class="text-[12px]">把文件拖到这里，或点右上角上传</p>
           <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
             支持 PDF、Word(docx)、PPT(pptx)、Excel(xlsx)、JPG、PNG、WEBP，单个不超过 10MB
+          </p>
+          <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+            上传只保存原件，识别与分析都由你手动触发
           </p>
         </div>
 
@@ -317,8 +438,7 @@ onMounted(load)
           class="mt-3"
           title="这条记录还没有文件"
           description="上传体检单、影像报告或医生给的资料，识别结果会留在文件上"
-        />
-        <ul v-else class="mt-3 flex flex-col gap-2">
+        />        <ul v-else class="mt-3 flex flex-col gap-2">
           <li v-for="item in record.files" :key="item.id" class="tile flex flex-wrap items-center justify-between gap-3">
             <div class="flex min-w-0 items-center gap-3">
               <div
@@ -336,23 +456,133 @@ onMounted(load)
               <div class="min-w-0">
                 <p class="truncate text-[13px] font-medium">{{ item.original_filename }}</p>
                 <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-                  {{ sizeText(item.file_size) }} · {{ parseText(item.parse_status) }} · {{ new Date(item.created_at).toLocaleDateString('zh-CN') }}
+                  {{ sizeText(item.file_size) }} ·
+                  <span :class="parseTone(item.parse_status)">{{ parseText(item.parse_status) }}</span>
+                  · {{ new Date(item.created_at).toLocaleDateString('zh-CN') }}
                 </p>
               </div>
             </div>
             <div class="flex flex-wrap items-center gap-1.5">
+              <!-- 未识别的先给「AI 识别」主按钮，已识别的收成次要的「重新识别」 -->
+              <button
+                v-if="item.parse_status === 'pending' || item.parse_status === 'failed'"
+                class="btn btn-primary !px-3 !py-1 text-[11px]"
+                type="button"
+                :disabled="busy === `parse-${item.id}`"
+                @click="parseItem(item)"
+              >
+                {{ busy === `parse-${item.id}` ? '识别中' : 'AI 识别' }}
+              </button>
+              <button
+                v-else
+                class="btn btn-ghost !px-2 !py-1 text-[11px]"
+                type="button"
+                :disabled="busy === `parse-${item.id}`"
+                @click="reparse(item)"
+              >
+                {{ busy === `parse-${item.id}` ? '识别中' : '重新识别' }}
+              </button>
+              <button
+                v-if="item.parse_status === 'parsed'"
+                class="btn btn-ghost !px-2 !py-1 text-[11px]"
+                type="button"
+                :disabled="busy === `view-${item.id}`"
+                @click="toggleExtracted(item)"
+              >
+                {{ openExtracted === item.id ? '收起结果' : '查看结果' }}
+              </button>
               <button v-if="canPreview(item)" class="btn btn-ghost !px-2 !py-1 text-[11px]" type="button" @click="previewFile(item)">预览</button>
               <button class="btn btn-ghost !px-2 !py-1 text-[11px]" type="button" :disabled="busy === `download-${item.id}`" @click="downloadFile(item)">
                 {{ busy === `download-${item.id}` ? '下载中' : '下载' }}
               </button>
-              <button class="btn btn-ghost !px-2 !py-1 text-[11px]" type="button" :disabled="busy === `reparse-${item.id}`" @click="reparse(item)">
-                {{ busy === `reparse-${item.id}` ? '识别中' : '重新识别' }}
-              </button>
               <button class="btn btn-ghost !px-2 !py-1 text-[11px]" type="button" :disabled="busy === `detach-${item.id}`" @click="detach(item)">移出</button>
               <button class="btn btn-ghost !px-2 !py-1 text-[11px]" type="button" :disabled="busy === `delete-${item.id}`" @click="deleteFile(item)">删除</button>
             </div>
+
+            <!-- 识别结果就地展开：结果已经存在文件上，这里只是读出来，不会再跑模型 -->
+            <div v-if="openExtracted === item.id && extracted[item.id]" class="extracted-panel">
+              <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+                {{ extracted[item.id].parse_message || '已读取文件内容' }}
+              </p>
+              <div v-if="extracted[item.id].fields.length" class="mt-2">
+                <p class="text-[11px] font-medium">指标</p>
+                <ul class="mt-1 flex flex-wrap gap-1.5">
+                  <li v-for="field in extracted[item.id].fields" :key="field.metric_code" class="chip chip-muted">
+                    {{ field.label }} {{ field.value }} {{ field.unit }}
+                  </li>
+                </ul>
+              </div>
+              <div v-if="extracted[item.id].profile_fields.length" class="mt-2">
+                <p class="text-[11px] font-medium">档案字段</p>
+                <ul class="mt-1 flex flex-wrap gap-1.5">
+                  <li v-for="field in extracted[item.id].profile_fields" :key="field.field_key" class="chip chip-muted">
+                    {{ field.label }} {{ field.value }} {{ field.unit }}
+                  </li>
+                </ul>
+              </div>
+              <p
+                v-if="!extracted[item.id].fields.length && !extracted[item.id].profile_fields.length"
+                class="mt-1 text-[11px]"
+                :style="{ color: 'var(--color-text-tertiary)' }"
+              >
+                这份文件里没有识别出可用的指标或档案字段
+              </p>
+            </div>
           </li>
         </ul>
+      </section>
+
+      <!-- AI 分析：只吃已识别字段，结果存在记录上，刷新、换设备都在 -->
+      <section class="glass card-pad">
+        <div class="card-head">
+          <h2 class="card-title">AI 分析</h2>
+          <div class="flex flex-wrap items-center gap-2">
+            <span v-if="analysis" class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+              {{ analysis.metric_count || 0 }} 项指标 · {{ analysis.profile_field_count || 0 }} 项档案字段
+              <template v-if="analysis.generated_at">· {{ new Date(analysis.generated_at).toLocaleString('zh-CN') }}</template>
+            </span>
+            <button
+              class="btn btn-primary !px-3 !py-1 text-[11px]"
+              type="button"
+              :disabled="analyzing || !parsedCount"
+              @click="runAnalysis"
+            >
+              {{ analyzing ? '分析中' : analysis ? '重新生成分析' : '生成分析' }}
+            </button>
+            <button
+              v-if="analysis"
+              class="btn btn-ghost !px-3 !py-1 text-[11px]"
+              type="button"
+              :disabled="analyzing"
+              @click="clearAnalysis"
+            >
+              清除
+            </button>
+          </div>
+        </div>
+
+        <p v-if="!parsedCount" class="text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
+          还没有识别成功的文件。先在上方点「AI 识别」，识别结果会保留在文件上，之后再生成分析。
+        </p>
+
+        <template v-else-if="analysis">
+          <p class="analysis-summary">{{ analysis.summary || '分析已完成，具体内容见下方小节。' }}</p>
+          <div v-for="(section, index) in analysis.sections" :key="index" class="analysis-section">
+            <p class="analysis-heading">{{ section.heading }}</p>
+            <p v-for="(paragraph, pIndex) in section.paragraphs" :key="`p-${pIndex}`" class="analysis-paragraph">{{ paragraph }}</p>
+            <ul v-if="section.items.length" class="analysis-items">
+              <li v-for="(item, iIndex) in section.items" :key="`i-${iIndex}`">{{ item }}</li>
+            </ul>
+          </div>
+          <p v-if="!analysis.sections.length && analysis.raw" class="analysis-paragraph">{{ analysis.raw }}</p>
+          <p class="analysis-foot">
+            分析只依据本记录已识别的数据，不构成诊断或处方；指标异常请携原件就医。
+          </p>
+        </template>
+
+        <p v-else class="text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
+          已识别 {{ parsedCount }} 份文件，可以生成分析。分析结果会保存在这条记录上，下次打开直接看。
+        </p>
       </section>
     </template>
   </div>
@@ -370,5 +600,63 @@ onMounted(load)
 .drop-zone.is-dragging {
   border-color: var(--color-primary);
   background: color-mix(in srgb, var(--color-primary) 7%, transparent);
+}
+
+/* 识别结果面板：接在文件行下方，整行宽度，和上方 file 行共用一条分隔 */
+.extracted-panel {
+  flex-basis: 100%;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sub);
+  background: var(--color-bg-secondary);
+}
+
+/* AI 分析正文：与计划页的说明块同一套字号，长段落可读 */
+.analysis-summary {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sub);
+  background: var(--color-bg-secondary);
+  font-size: 13px;
+  line-height: 1.75;
+}
+
+.analysis-section {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--color-border);
+}
+
+.analysis-section:first-of-type {
+  border-top: 0;
+}
+
+.analysis-heading {
+  margin: 0 0 4px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-text-primary);
+}
+
+.analysis-paragraph {
+  margin: 0 0 6px;
+  font-size: 12px;
+  line-height: 1.8;
+  color: var(--color-text-secondary);
+}
+
+.analysis-items {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  font-size: 12px;
+  line-height: 1.8;
+  color: var(--color-text-secondary);
+}
+
+.analysis-foot {
+  margin: 12px 0 0;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--color-text-tertiary);
 }
 </style>

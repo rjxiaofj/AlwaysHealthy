@@ -44,7 +44,7 @@ const record = {
   record_date: '2026-11-20',
   note: '社区医院年度体检',
   file_count: 2,
-  parse_summary: '2 份文件均已识别',
+  parse_summary: '全部已识别',
   created_at: '',
   updated_at: '',
 }
@@ -77,7 +77,7 @@ describe('报告中心', () => {
     expect(wrapper.text()).toContain('我的上传')
     expect(wrapper.text()).toContain('2026 年 11 月体检')
     expect(wrapper.text()).toContain('2 份文件')
-    expect(wrapper.text()).toContain('2 份文件均已识别')
+    expect(wrapper.text()).toContain('全部已识别')
   })
 
   it('新建报告记录：标题为空拦下，填好后提交', async () => {

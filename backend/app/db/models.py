@@ -469,6 +469,10 @@ class ReportRecord(Base, TimestampMixin):
     title: Mapped[str] = mapped_column(String(128))
     record_date: Mapped[date | None] = mapped_column(Date)
     note: Mapped[str | None] = mapped_column(Text)
+    # AI 分析结果。分析一次要跑模型，结果必须留着，不能每次打开页面重算。
+    # 结构：{"summary": str, "sections": [...], "source_file_ids": [...], "model": str}
+    ai_analysis: Mapped[dict[str, Any] | None] = mapped_column(Json)
+    ai_analyzed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class FileAsset(Base):

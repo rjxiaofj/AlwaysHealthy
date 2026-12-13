@@ -36,6 +36,7 @@ import type {
   ReportDetail,
   ReportRecord,
   ReportRecordDetail,
+  RecordAnalysis,
   ReportSummary,
   RuntimeConfig,
   SecurityIncident,
@@ -330,11 +331,22 @@ export const reportApi = {
   uploadRecordFile: (recordId: string, file: File) => {
     const form = new FormData()
     form.append('file', file)
-    return api<{ id: string; parse_status: string; parse_message: string }>(
+    return api<{ id: string; original_filename: string; parse_status: string; parse_message: string | null }>(
       `/reports/records/${recordId}/files`,
       { formData: form },
     )
   },
+  // 对单份文件跑 AI 识别。上传不再自动解析，这一步才是唯一会调模型的动作
+  parseRecordFile: (recordId: string, fileId: string) =>
+    api<{ id: string; parse_status: string; parse_message: string }>(
+      `/reports/records/${recordId}/files/${fileId}/parse`,
+      { body: {} },
+    ),
+  // 对整条记录生成 AI 分析。只吃已识别字段，结果落库保留
+  analyzeRecord: (recordId: string) =>
+    api<RecordAnalysis>(`/reports/records/${recordId}/analyze`, { body: {} }),
+  clearRecordAnalysis: (recordId: string) =>
+    api<null>(`/reports/records/${recordId}/analyze`, { method: 'DELETE' }),
   attachRecordFile: (recordId: string, fileId: string) =>
     api<ReportRecordDetail>(`/reports/records/${recordId}/files/${fileId}`, { body: {} }),
   detachRecordFile: (recordId: string, fileId: string) =>
