@@ -364,6 +364,11 @@ async function resume(decision: 'approve' | 'modify' | 'reject') {
   if (!confirmation.value) return
   const target = confirmation.value
   if (decision === 'modify' && !feedback.value.trim()) {
+    // 已经展开输入框时不该再「展开一次」，提示用户先写要改什么
+    if (feedbackOpen.value) {
+      toast.error('先说说要改哪里')
+      return
+    }
     feedbackOpen.value = true
     // 要改就得先看得见要改什么，详情默认展开
     if (canShowDetail.value) detailOpen.value = true
@@ -525,6 +530,24 @@ async function removeDraftTask(taskId: string) {
   }
 }
 
+function startModify() {
+  feedbackOpen.value = true
+  feedback.value = ''
+  // 要改就得先看得见要改什么，详情默认展开并确保任务已经拉回来
+  if (canShowDetail.value) {
+    detailOpen.value = true
+    const planId = confirmation.value?.plan_id
+    if (planId && !detailTasks.value.length && !detailError.value) void loadPlanDetail(planId)
+  }
+  // 输入框与按钮组在卡片底部，展开详情后会被推到视口外，滚到底才看得见
+  void scrollToBottom()
+}
+
+function cancelModify() {
+  feedbackOpen.value = false
+  feedback.value = ''
+}
+
 function goPlanPage() {
   const planId = confirmation.value?.plan_id
   if (!planId) return
@@ -656,8 +679,8 @@ onBeforeUnmount(() => {
             <AppLogo :size="28" />
           </div>
 
-          <!-- 修改记录卡：与下方计划确认卡同宽，右边缘对齐，不在对话流里显得矮一截 -->
-          <div v-if="changeCardOf(item)" class="min-w-0 flex-1">
+          <!-- 修改记录卡：与下方计划确认卡用同一个宽度上限，两张卡必定同宽 -->
+          <div v-if="changeCardOf(item)" class="min-w-0 max-w-[600px] flex-1">
             <ChangeCard :meta="changeCardOf(item)!" :time="formatTime(item.created_at)" />
           </div>
 
@@ -707,12 +730,13 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <!-- 确认卡跟 AI 消息一起缩进，与上方的修改记录卡同宽；直接铺满整行会让两张卡左右都不齐 -->
+        <!-- 确认卡跟 AI 消息一起缩进，与上方的修改记录卡用同一个宽度上限（600px）：
+          两张卡一宽一窄会明显错位，撑满整行又显得像系统公告 -->
         <div v-if="confirmation" class="flex items-start justify-start gap-2">
           <div class="mt-0.5 shrink-0">
             <AppLogo :size="28" />
           </div>
-          <div class="glass-strong card-pad-sm min-w-0 flex-1">
+          <div class="glass-strong card-pad-sm min-w-0 max-w-[600px] flex-1">
           <p class="text-[13px] font-medium">{{ confirmation.message }}</p>
 
           <!-- 既往史确认卡：一条一行，每条三选。改不改、记不记都由用户点 -->
@@ -882,12 +906,18 @@ onBeforeUnmount(() => {
             <li v-for="line in summaryLines()" :key="line">{{ line }}</li>
           </ul>
 
-          <textarea
-            v-if="feedbackOpen"
-            v-model="feedback"
-            class="field mt-3 h-20 resize-none"
-            placeholder="说明需要调整的地方"
-          />
+          <!-- 修改意见：贴着按钮组，避免输入框展开后把按钮挤出视口 -->
+          <div v-if="feedbackOpen" class="mt-3">
+            <textarea
+              v-model="feedback"
+              class="field h-16 w-full resize-none"
+              placeholder="说明需要调整的地方，例如：每天只安排两项、晚餐换清淡些"
+              @keydown.esc="cancelModify"
+            />
+            <p class="mt-1 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+              写清楚要改什么，我会按这句话重排这一版计划
+            </p>
+          </div>
 
           <div v-if="confirmation.approval_type === 'history'" class="mt-3 flex flex-wrap gap-2">
             <button class="btn btn-primary" :disabled="sending" @click="resume('approve')">
@@ -897,13 +927,24 @@ onBeforeUnmount(() => {
           </div>
 
           <div v-else class="mt-3 flex flex-wrap gap-2">
-            <button class="btn btn-primary" :disabled="sending" @click="resume('approve')">
-              {{ confirmation.approval_type === 'profile' ? '信息正确，继续' : confirmation.approval_type === 'plan_draft' ? '按这个周期生成' : '确认启用计划' }}
-            </button>
-            <button class="btn btn-ghost" :disabled="sending" @click="feedbackOpen ? resume('modify') : (feedbackOpen = true)">
-              {{ confirmation.approval_type === 'profile' ? '需要补充' : confirmation.approval_type === 'plan_draft' ? '换个周期或目标' : '要求修改' }}
-            </button>
-            <button class="btn btn-danger" :disabled="sending" @click="resume('reject')">放弃</button>
+            <!-- 点了「要求修改」之后就不该再摆「确认启用计划」：用户已经表明要改，
+                 那个按钮留在最左边最显眼，很容易反手点成直接确认 -->
+            <template v-if="feedbackOpen">
+              <button class="btn btn-primary" :disabled="sending || !feedback.trim()" @click="resume('modify')">
+                {{ sending ? '提交中' : '确认修改' }}
+              </button>
+              <button class="btn btn-ghost" :disabled="sending" @click="cancelModify">不改了</button>
+              <button class="btn btn-danger" :disabled="sending" @click="resume('reject')">放弃</button>
+            </template>
+            <template v-else>
+              <button class="btn btn-primary" :disabled="sending" @click="resume('approve')">
+                {{ confirmation.approval_type === 'profile' ? '信息正确，继续' : confirmation.approval_type === 'plan_draft' ? '按这个周期生成' : '确认启用计划' }}
+              </button>
+              <button class="btn btn-ghost" :disabled="sending" @click="startModify">
+                {{ confirmation.approval_type === 'profile' ? '需要补充' : confirmation.approval_type === 'plan_draft' ? '换个周期或目标' : '要求修改' }}
+              </button>
+              <button class="btn btn-danger" :disabled="sending" @click="resume('reject')">放弃</button>
+            </template>
           </div>
           </div>
         </div>
