@@ -97,7 +97,7 @@ def test_plan_create_falls_back_to_latest_assessment():
     async def fake_allergies(session, user_id):
         return []
 
-    async def fake_meals(days, start, allergies=None, dimensions=None, llm=None):
+    async def fake_meals(days, start, allergies=None, dimensions=None, llm=None, retriever=None):
         return []
 
     import app.graph.nodes as nodes_module

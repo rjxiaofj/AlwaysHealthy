@@ -342,6 +342,7 @@ async def plan_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
         allergies=snapshot.get("allergies") or [],
         dimensions=[item["dimension"] for item in recommendations if item.get("dimension")],
         llm=getattr(deps, "llm", None),
+        retriever=getattr(deps, "retriever", None),
     )
     draft = plan.build(
         recommendations,
@@ -436,6 +437,7 @@ async def plan_create_node(state: HealthState, deps: GraphDeps) -> dict[str, Any
         allergies=snapshot.get("allergies") or [],
         dimensions=[item["dimension"] for item in recommendations if item.get("dimension")],
         llm=getattr(deps, "llm", None),
+        retriever=getattr(deps, "retriever", None),
     )
     draft = plan.build(
         recommendations,
@@ -626,6 +628,7 @@ async def adjust_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
         allergies=allergies,
         dimensions=[item["dimension"] for item in recommendations if item.get("dimension")],
         llm=getattr(deps, "llm", None),
+        retriever=getattr(deps, "retriever", None),
     )
     draft = plan.build(
         recommendations,

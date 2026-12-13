@@ -875,3 +875,81 @@ describe('修改记录卡', () => {
     expect(mocks.push).toHaveBeenCalledWith({ path: '/plans', query: { plan: 'plan-123' } })
   })
 })
+
+describe('卡片宽度与布局', () => {
+  it('修改记录卡与确认卡同宽，都不被 max-w 收窄', async () => {
+    // 两张卡在对话流里上下相邻，宽度不一致会明显错位
+    mocks.messages.mockResolvedValue([
+      {
+        id: 'm1',
+        role: 'assistant',
+        content: '计划已生成',
+        message_type: 'change_card',
+        meta: { kind: 'plan_change', action: 'created', plan_id: 'p1', to_version: 1, task_count: 3, counts: { changed: 0, added: 3, removed: 0 }, total: 3, items: [] },
+        created_at: '2026-12-13T08:00:00Z',
+      },
+    ])
+    mocks.detail.mockResolvedValue({
+      id: 'c1',
+      title: 't',
+      status: 'active',
+      runs: [],
+      pending: {
+        run_id: 'r1',
+        status: 'waiting_user',
+        meta: {
+          approval_type: 'plan',
+          message: '计划需要你确认后才会生效',
+          summary: { title: '七天计划', duration_days: 7, goal: '增肌', tasks: [], task_count: 3 },
+          assessment_id: null,
+          plan_id: 'p1',
+          plan_version_id: 'v1',
+        },
+      },
+    })
+
+    const { wrapper } = await mountChat()
+    await flushPromises()
+
+    const card = wrapper.find('.change-card')
+    expect(card.exists()).toBe(true)
+    // 卡片容器不能带 max-w-[76%] 这类收窄，否则比下方的确认卡窄一截
+    const holder = card.element.parentElement as HTMLElement
+    expect(holder.className).toContain('flex-1')
+    expect(holder.className).not.toContain('max-w-[76%]')
+    expect(holder.className).not.toContain('max-w-[560px]')
+  })
+
+  it('确认卡与上面的 AI 消息对齐，不铺满整行', async () => {
+    mocks.detail.mockResolvedValue({
+      id: 'c1',
+      title: 't',
+      status: 'active',
+      runs: [],
+      pending: {
+        run_id: 'r1',
+        status: 'waiting_user',
+        meta: {
+          approval_type: 'plan',
+          message: '计划需要你确认后才会生效',
+          summary: { title: '七天计划', duration_days: 7, goal: '增肌', tasks: [], task_count: 3 },
+          assessment_id: null,
+          plan_id: 'p1',
+          plan_version_id: 'v1',
+        },
+      },
+    })
+
+    const { wrapper } = await mountChat()
+    await flushPromises()
+
+    // 确认卡外层是一行 flex，左侧留头像位，这样和上方消息的左边距一致
+    const text = wrapper.text()
+    expect(text).toContain('计划需要你确认后才会生效')
+    const row = wrapper.findAll('div').find((d) => d.classes().includes('glass-strong'))
+    expect(row).toBeTruthy()
+    // glass-strong 本身在带 gap-2 的 flex 行里，宽度由内容撑满剩余空间
+    const outer = row!.element.parentElement as HTMLElement
+    expect(outer.className).toContain('flex')
+  })
+})

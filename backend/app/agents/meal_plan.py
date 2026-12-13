@@ -46,6 +46,25 @@ _FALLBACK = {
 
 _MEAL_CATEGORY = "meal"
 
+# 维度对应的检索口径。直接拿维度名去查会召回「危险因素」「运动指导」这类段落，
+# 要的是这三餐怎么配，所以带上具体食材与量的限定词。实测这两组词能把
+# 「每日食盐 5 克」「蔬菜 500 克」「主食定量优先全谷物」这类可直接落到菜谱的句子顶上来
+DIMENSION_QUERY = {
+    "cardiovascular": "高血压 每日食盐 烹调油 蔬菜 搭配",
+    "metabolic": "糖尿病 主食 全谷物 蔬菜 蛋白质 搭配",
+    "sleep": "晚餐 睡眠 咖啡因 进食时间 搭配",
+    "mental": "情绪 压力 规律进餐 饮食 搭配",
+    "lifestyle": "成人平衡膳食 一日三餐 谷类 蔬菜 搭配",
+}
+
+DIMENSION_LABEL = {
+    "cardiovascular": "心血管",
+    "metabolic": "代谢",
+    "sleep": "睡眠",
+    "mental": "心理",
+    "lifestyle": "生活方式",
+}
+
 
 def _clean(text: Any) -> str:
     return " ".join(str(text or "").split())
@@ -105,19 +124,148 @@ _SYSTEM_PROMPT = (
     "2. name 是具体菜名，detail 是简明搭配与做法（一句话，含大致分量），不要出现剂量、疗效、药名。\n"
     "3. 严格排除用户过敏源，任何含过敏源的菜都不能出现。\n"
     "4. 清淡、少油少盐、荤素搭配，适合中国家庭日常操作。\n"
-    "5. 不写「建议就医」「遵医嘱」这类话，那不是菜谱内容。"
+    "5. 不写「建议就医」「遵医嘱」这类话，那不是菜谱内容。\n"
+    "6. 如果给出了膳食依据，菜品的搭配方向必须与依据一致（例如限盐、控制精制碳水、增加膳食纤维），"
+    "但不要把依据原文抄进 detail，要说人话。"
 )
 
 
-def _user_prompt(days: int, allergies: list[str], dimensions: list[str]) -> str:
+def _evidence_lines(evidence: list[dict[str, Any]]) -> str:
+    """把检索到的膳食依据压成几行提示词。
+
+    只取能直接落到菜谱的句子：含数量、含具体食材、讲搭配或进餐方式。
+    「不能替代药物」「咨询医生」这类安全性表述对生成菜名没有帮助，
+    整段灌进去只会把「逐日菜谱」这件事从提示词里挤掉。
+
+    每条依据挑一句，且方向不重复：三条都写「每天食盐 5 克」，模型只会照着写三遍限盐，
+    主食和蛋白质怎么配反而没人说。
+    """
+    lines = []
+    used_topics: set[str] = set()
+    for item in evidence[:3]:
+        title = _clean(item.get("title"))
+        content = _clean(item.get("content"))
+        if not content:
+            continue
+        sentences = [part.strip() for part in content.replace("；", "。").split("。") if part.strip()]
+        picked = None
+        for sentence in sentences:
+            if not _is_dietary(sentence):
+                continue
+            topic = _topic_of(sentence)
+            if topic in used_topics:
+                continue
+            used_topics.add(topic)
+            picked = sentence
+            break
+        if picked is None:
+            # 这条依据里没有新方向的句子，跳过，别拿重复的凑数
+            continue
+        lines.append(f"- 《{title}》{picked[:180]}")
+    return "\n".join(lines)
+
+
+def _topic_of(sentence: str) -> str:
+    """把一句依据归到一个方向，用来去重。"""
+    if any(word in sentence for word in ("盐", "钠", "调味品")):
+        return "salt"
+    if any(word in sentence for word in ("油", "脂肪", "胆固醇", "反式")):
+        return "fat"
+    if any(word in sentence for word in ("全谷物", "杂豆", "主食", "米面", "薯")):
+        return "staple"
+    if any(word in sentence for word in ("蔬菜", "水果")):
+        return "produce"
+    if any(word in sentence for word in ("蛋白质", "鱼", "禽", "蛋", "奶", "豆制品", "瘦肉")):
+        return "protein"
+    if any(word in sentence for word in ("膳食纤维",)):
+        return "fiber"
+    if any(word in sentence for word in ("进餐", "定时", "定量", "顺序")):
+        return "habit"
+    return "other"
+
+
+def _is_dietary(sentence: str) -> bool:
+    """判断一句依据能不能用来配菜。
+
+    命中具体数量（克、毫升、份、两）或餐次相关的词就算有用；
+    纯安全性表述（药物、就医、咨询医生）不算——那属于评估链路该说的话。
+    """
+    if any(word in sentence for word in ("不能替代", "咨询医生", "遵医嘱", "用药", "停药")):
+        return False
+    amount = any(unit in sentence for unit in ("克", "毫升", "份", "两", "碗", "%"))
+    meal = any(word in sentence for word in ("主食", "蔬菜", "水果", "蛋白质", "膳食纤维", "食盐", "盐", "油", "鱼", "肉", "豆", "奶", "蛋", "谷", "进餐", "搭配"))
+    return amount and meal
+
+
+async def retrieve_evidence(
+    retriever,
+    dimensions: list[str],
+    allergies: list[str],
+    top_k: int = 3,
+) -> list[dict[str, Any]]:
+    """按健康维度检索膳食依据。
+
+    每个维度查一次，同一份资料只留一条，避免三档取回同一段。
+    检索失败一律返回空列表：没有依据时照常生成菜谱，不能因为检索挂了就不做饭。
+    """
+    if retriever is None:
+        return []
+    queries: list[tuple[str, str | None]] = []
+    for dimension in dimensions or []:
+        queries.append((DIMENSION_QUERY.get(dimension, f"{DIMENSION_LABEL.get(dimension, dimension)} 饮食安排"), dimension))
+    if not queries:
+        queries.append(("成人平衡膳食 一日三餐 搭配", None))
+    if allergies:
+        queries.append((f"{'、'.join(allergies)} 过敏 饮食禁忌", None))
+
+    seen: set[str] = set()
+    evidence: list[dict[str, Any]] = []
+    for query, dimension in queries:
+        try:
+            hits = await retriever.search(query, dimension=dimension, top_k=top_k)
+        except Exception as exc:  # 检索通道挂了不该挡住菜谱生成
+            log.warning("meal evidence retrieve failed query=%s err=%s", query, exc)
+            continue
+        for item in hits:
+            key = getattr(item, "chunk_id", "") or f"{getattr(item, 'source_id', '')}:{_clean(getattr(item, 'content', ''))[:40]}"
+            if key in seen:
+                continue
+            seen.add(key)
+            evidence.append(
+                {
+                    "title": getattr(item, "title", ""),
+                    "content": getattr(item, "content", ""),
+                    "source_id": getattr(item, "source_id", ""),
+                }
+            )
+            if len(evidence) >= 4:
+                return evidence
+    return evidence
+
+
+def _dimension_text(dimensions: list[str]) -> str:
+    """把维度 key 翻成中文再给模型。
+
+    直接传 cardiovascular / metabolic 这类键时，模型偶尔会在 detail 里冒出英文，
+    也会因为看不懂而跑偏。翻译一次成本极低。
+    """
+    labels = [DIMENSION_LABEL.get(item, item) for item in dimensions if item]
+    return "、".join(labels) if labels else "一般健康管理"
+
+
+def _user_prompt(days: int, allergies: list[str], dimensions: list[str], evidence: list[dict[str, Any]] | None = None) -> str:
     allergy_text = "、".join(allergies) if allergies else "无"
-    dim_text = "、".join(dimensions) if dimensions else "一般健康管理"
-    return (
-        f"天数：{days} 天。\n"
-        f"过敏源（必须完全避开，含这些食材的菜一律不要）：{allergy_text}。\n"
-        f"需要兼顾的健康方向：{dim_text}。\n"
-        f"请生成连续 {days} 天的早餐、午餐、晚餐。"
-    )
+    dim_text = _dimension_text(dimensions)
+    parts = [
+        f"天数：{days} 天。",
+        f"过敏源（必须完全避开，含这些食材的菜一律不要）：{allergy_text}。",
+        f"需要兼顾的健康方向：{dim_text}。",
+    ]
+    block = _evidence_lines(evidence or [])
+    if block:
+        parts.append(f"膳食依据（菜品方向要与之一致）：\n{block}")
+    parts.append(f"请生成连续 {days} 天的早餐、午餐、晚餐。")
+    return "\n".join(parts)
 
 
 def _parse_llm_day(raw: str, day: date, allergies: list[str]) -> list[dict[str, Any]] | None:
@@ -238,25 +386,39 @@ async def generate_meals(
     dimensions: list[str] | None = None,
     llm=None,
     agent: str = "plan",
+    retriever=None,
 ) -> list[dict[str, Any]]:
-    """生成逐日三餐任务。优先用模型，失败或不合规时回落到内置轮换。"""
+    """生成逐日三餐任务。优先用模型，失败或不合规时回落到内置轮换。
+
+    retriever 传进来时先查知识库，把膳食依据一起交给模型。早先只传 llm，
+    菜谱全靠模型自己编，和知识库里的限盐、控碳水这些结论完全脱钩——
+    用户看到的「低盐」只是模型的通用说法，不是我们那份指南里的要求。
+    """
     days = max(1, int(days))
     allergy_list = [item for item in (allergies or []) if item]
     dimension_list = [item for item in (dimensions or []) if item]
 
     if llm is not None and getattr(llm, "ready", False):
+        evidence = await retrieve_evidence(retriever, dimension_list, allergy_list)
         raw = await llm.try_complete(
             _SYSTEM_PROMPT,
-            _user_prompt(days, allergy_list, dimension_list),
+            _user_prompt(days, allergy_list, dimension_list, evidence),
             temperature=0.4,
             agent=agent,
         )
         if raw:
             parsed = _parse_llm_days(raw, days, start, allergy_list)
             if parsed:
-                log.info("meal plan generated by llm days=%s", days)
+                log.info("meal plan generated by llm days=%s evidence=%s", days, len(evidence))
                 return parsed
-            log.warning("meal plan llm output unusable, fallback to rotation")
+            # 把原文长度记下来：模型输出被 max_tokens 截断时只是 JSON 不完整，
+            # 只看「unusable」查不出是被截断还是天数不够
+            log.warning(
+                "meal plan llm output unusable days=%s raw_len=%s evidence=%s",
+                days,
+                len(raw),
+                len(evidence),
+            )
 
     return _fallback_meals(days, start, allergy_list)
 
@@ -276,14 +438,18 @@ def _single_day_prompt(
     allergies: list[str],
     dimensions: list[str],
     preference: str = "",
+    evidence: list[dict[str, Any]] | None = None,
 ) -> str:
     allergy_text = "、".join(allergies) if allergies else "无"
-    dim_text = "、".join(dimensions) if dimensions else "一般健康管理"
+    dim_text = _dimension_text(dimensions)
     lines = [
         f"日期：{day.isoformat()}。",
         f"过敏源（必须完全避开，含这些食材的菜一律不要）：{allergy_text}。",
         f"需要兼顾的健康方向：{dim_text}。",
     ]
+    block = _evidence_lines(evidence or [])
+    if block:
+        lines.append(f"膳食依据（菜品方向要与之一致）：\n{block}")
     # 用户当天的口味要求优先于通用清淡原则：他说想吃辣就得有辣，
     # 否则改完三餐和没改一样，等于没听
     if preference.strip():
@@ -299,6 +465,7 @@ async def generate_meals_for_day(
     preference: str = "",
     llm=None,
     agent: str = "plan",
+    retriever=None,
 ) -> list[dict[str, Any]]:
     """重新生成某一天的三餐。优先用模型，失败或不合规时回落到内置轮换。
 
@@ -310,16 +477,17 @@ async def generate_meals_for_day(
     wanted = (preference or "").strip()
 
     if llm is not None and getattr(llm, "ready", False):
+        evidence = await retrieve_evidence(retriever, dimension_list, allergy_list)
         raw = await llm.try_complete(
             _SINGLE_DAY_SYSTEM_PROMPT,
-            _single_day_prompt(day, allergy_list, dimension_list, wanted),
+            _single_day_prompt(day, allergy_list, dimension_list, wanted, evidence),
             temperature=0.4,
             agent=agent,
         )
         if raw:
             parsed = _parse_llm_day(raw, day, allergy_list)
             if parsed:
-                log.info("meal plan generated by llm day=%s", day)
+                log.info("meal plan generated by llm day=%s evidence=%s", day, len(evidence))
                 return parsed
             log.warning("meal plan llm single day unusable, fallback to rotation")
 

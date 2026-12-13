@@ -225,38 +225,13 @@ function goPlan() {
 
 <style scoped>
 /* 白卡 + 12% 描边，跟页面里的 .glass 同一套层级。
-   左侧竖条只承担状态区分，不铺整块底色，卡片在对话流里不抢气泡的位置 */
+   状态只靠右上角标签区分，不画左侧竖条——竖条在这套圆角卡片里显得像条形图 */
 .change-card {
-  position: relative;
   border: 1px solid var(--color-card-border);
   border-radius: var(--radius-sub);
   background: var(--color-card-surface);
   padding: 12px 14px 10px;
   box-shadow: 0 1px 2px var(--color-shadow);
-  max-width: 100%;
-  overflow: hidden;
-}
-
-.change-card::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 0;
-  bottom: 0;
-  width: 3px;
-  background: var(--color-info);
-}
-
-.change-card.is-approved::before {
-  background: var(--color-success);
-}
-
-.change-card.is-rejected::before {
-  background: var(--color-neutral);
-}
-
-.change-card.is-done::before {
-  background: var(--color-info);
 }
 
 .change-card-head {

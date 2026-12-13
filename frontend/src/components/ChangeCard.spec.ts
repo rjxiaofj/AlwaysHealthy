@@ -358,3 +358,22 @@ describe('ChangeCard 三餐不影响结构调整计数', () => {
     expect(text).toContain('三餐：16 餐换了菜')
   })
 })
+
+describe('ChangeCard 不要左侧竖条', () => {
+  it('卡片本身不带 position:relative 的伪元素竖条', () => {
+    const wrapper = mountCard({
+      kind: 'plan_change',
+      action: 'created',
+      plan_id: 'p1',
+      to_version: 1,
+      task_count: 3,
+      counts: { changed: 0, added: 3, removed: 0 },
+      total: 3,
+      items: [],
+    })
+    const card = wrapper.find('.change-card')
+    const style = getComputedStyle(card.element)
+    // 竖条靠 ::before 画的，去掉后不再需要定位上下文
+    expect(style.position).not.toBe('relative')
+  })
+})

@@ -95,3 +95,16 @@
 
 `tests/unit/test_plan_validator.py`、`tests/api/test_features.py::test_nh_04_plan_generate_approve_checkin_adjust`。
 改确认流程还要跑 `tests/regression/test_regression.py::test_rt_02_plan_versions_match_current`，确认计划状态与版本号正确。
+
+## 三餐生成
+
+三餐由 `app/agents/meal_plan.py` 生成，模型优先、内置轮换兜底。两条必须守住的：
+
+1. **必须带知识库依据**。`generate_meals` / `generate_meals_for_day` 收 `retriever`，先从知识库按健康维度检索膳食段落，把其中一句带数量的原句交给模型。早先只传 `llm`，菜谱全靠模型通用知识编，「低盐」只是模型的泛泛说法，跟我们自己那份《成人高血压食养指南》没有关系。实测显示：「燕麦牛奶配水煮蛋」这种兜底话术，和带依据后的「鲈鱼100克清蒸少盐 + 西兰花200克蒜蓉快炒少油」是两回事。
+2. **依据要挑句子，不要整段灌**。`_evidence_lines` 每条依据只取一句「含数量 + 含具体食材」的句子，且方向去重（盐 / 油 / 主食 / 蔬果 / 蛋白质 / 膳食纤维 / 进餐方式）。三条都写「每日食盐 5 克」，模型只会照着写三遍限盐，主食和蛋白质怎么配反而没人说。纯安全性表述（不能替代药物、咨询医生、停药）要过滤掉，那是评估链路该说的话，混进菜谱提示词会把「逐日三餐」这件事挤掉。
+
+查询词按维度写死在 `DIMENSION_QUERY`。直接拿维度名查会召回「危险因素」「运动指导」这类段落，要的是这三餐怎么配，所以带具体食材与量的限定词。
+
+维度 key 要翻成中文再进提示词（`_dimension_text`）。直接传 `cardiovascular` / `metabolic` 时模型偶发在 detail 里冒英文，也会跑偏——实测正是这个原因导致整批菜谱被判不合规、回落成兜底菜谱。
+
+检索失败一律返回空列表，照常生成菜谱。知识库挂了不该让用户吃不上饭。不传 `retriever` 时行为与改造前一致，老调用方不受影响。

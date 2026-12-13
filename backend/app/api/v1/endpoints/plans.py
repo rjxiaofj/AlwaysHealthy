@@ -48,6 +48,8 @@ async def generate_plan(
         allergies=allergies,
         dimensions=[item["dimension"] for item in latest["recommendations"] if item.get("dimension")],
         llm=request.app.state.llm,
+        # 菜谱要跟知识库里的膳食依据对齐，不是让模型凭空编
+        retriever=request.app.state.retriever,
     )
     draft = plan_agent.build(
         latest["recommendations"],
@@ -307,6 +309,7 @@ async def update_day_meals(
         dimensions=[item for item in plan.get("dimensions", [])],
         preference=payload.note or "",
         llm=request.app.state.llm,
+        retriever=request.app.state.retriever,
     )
     await plan_service.replace_day_meals(session, user.id, plan_id, day, meals)
     return ok(request, await plan_service.detail(session, user.id, plan_id), "这天的饮食已更新")

@@ -656,8 +656,8 @@ onBeforeUnmount(() => {
             <AppLogo :size="28" />
           </div>
 
-          <!-- 修改记录卡：独立于气泡，宽度按内容收，别铺满整行显得像系统公告 -->
-          <div v-if="changeCardOf(item)" class="min-w-0 max-w-[76%] flex-1 sm:max-w-[560px]">
+          <!-- 修改记录卡：与下方计划确认卡同宽，右边缘对齐，不在对话流里显得矮一截 -->
+          <div v-if="changeCardOf(item)" class="min-w-0 flex-1">
             <ChangeCard :meta="changeCardOf(item)!" :time="formatTime(item.created_at)" />
           </div>
 
@@ -707,7 +707,12 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <div v-if="confirmation" class="glass-strong card-pad-sm">
+        <!-- 确认卡跟 AI 消息一起缩进，与上方的修改记录卡同宽；直接铺满整行会让两张卡左右都不齐 -->
+        <div v-if="confirmation" class="flex items-start justify-start gap-2">
+          <div class="mt-0.5 shrink-0">
+            <AppLogo :size="28" />
+          </div>
+          <div class="glass-strong card-pad-sm min-w-0 flex-1">
           <p class="text-[13px] font-medium">{{ confirmation.message }}</p>
 
           <!-- 既往史确认卡：一条一行，每条三选。改不改、记不记都由用户点 -->
@@ -899,6 +904,7 @@ onBeforeUnmount(() => {
               {{ confirmation.approval_type === 'profile' ? '需要补充' : confirmation.approval_type === 'plan_draft' ? '换个周期或目标' : '要求修改' }}
             </button>
             <button class="btn btn-danger" :disabled="sending" @click="resume('reject')">放弃</button>
+          </div>
           </div>
         </div>
       </div>
