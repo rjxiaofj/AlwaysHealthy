@@ -209,7 +209,10 @@ def _goal_block(goal_text: str | None, dimensions: list[str] | None) -> str:
 # 特别注意不要拿「增肌 蛋白质 摄入量」去查：会命中慢性肾病指南里的
 # 「限制蛋白质」，与增肌目标正好相反
 GOAL_QUERY = {
-    "muscle": "优质蛋白质来源 鱼禽蛋奶豆 奶制品 深绿色蔬菜",
+    # 增肌要查的是「每天每公斤体重多少克」这个结论本身，不是泛泛的蛋白来源。
+    # 实测「优质蛋白质来源 鱼禽蛋奶豆」只召回钙与盐的段落，真正讲蛋白量的
+    # ISSN 立场反而排不进来
+    "muscle": "增肌 每日蛋白质 总量 每公斤体重",
     "fat_loss": "控制总能量 全谷物 蔬菜 少油 烹调方式",
     "glucose": "主食定量 全谷物 杂豆 低血糖生成指数 进餐顺序",
     "pressure": "每日食盐 烹调油 富钾蔬果 蒸煮炖",
@@ -387,14 +390,30 @@ def _topic_of(sentence: str) -> str:
 def _is_dietary(sentence: str) -> bool:
     """判断一句依据能不能用来配菜。
 
-    命中具体数量（克、毫升、份、两）或餐次相关的词就算有用；
-    纯安全性表述（药物、就医、咨询医生）不算——那属于评估链路该说的话。
+    满足下面任一条就算有用：
+    1. 含具体数量（克、毫升、份、碗）——能直接落到配菜的分量；
+    2. 含明确的烹饪指令（定量、限制、少油、优先选择、增加）——能落到菜谱方向。
+
+    纯安全性表述（药物、就医、咨询医生、停药）不算，那属于评估链路该说的话，
+    混进菜谱提示词只会把「逐日三餐」挤掉。
     """
-    if any(word in sentence for word in ("不能替代", "咨询医生", "遵医嘱", "用药", "停药")):
+    if any(word in sentence for word in ("不能替代", "咨询医生", "遵医嘱", "用药", "停药", "就医", "医师")):
+        return False
+    meal = any(
+        word in sentence
+        for word in (
+            "主食", "蔬菜", "水果", "蛋白质", "膳食纤维", "食盐", "盐", "油",
+            "鱼", "肉", "豆", "奶", "蛋", "谷", "进餐", "搭配", "全谷物", "杂豆", "糖",
+        )
+    )
+    if not meal:
         return False
     amount = any(unit in sentence for unit in ("克", "毫升", "份", "两", "碗", "%"))
-    meal = any(word in sentence for word in ("主食", "蔬菜", "水果", "蛋白质", "膳食纤维", "食盐", "盐", "油", "鱼", "肉", "豆", "奶", "蛋", "谷", "进餐", "搭配"))
-    return amount and meal
+    directive = any(
+        word in sentence
+        for word in ("定量", "限制", "控制", "少油", "少盐", "优先", "增加", "适量", "减少", "避免", "充足")
+    )
+    return amount or directive
 
 
 async def retrieve_evidence(

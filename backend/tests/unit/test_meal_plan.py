@@ -466,5 +466,30 @@ async def test_goal_query_added_for_muscle_but_not_kidney():
     retriever = FakeRetriever()
     await meal_plan.retrieve_evidence(retriever, [], [], goal="增肌")
     queries = [q for q, _ in retriever.queries]
-    assert any("优质蛋白质来源" in q for q in queries)
+    # 查的是「每天每公斤多少克」这个结论本身，泛泛查蛋白来源会召回钙和盐的段落
+    assert any("每公斤体重" in q for q in queries), queries
     assert not any("肾病" in q or "肾脏" in q for q in queries)
+
+
+def test_is_dietary_accepts_directive_without_numbers():
+    """没有具体克数、但有明确烹饪指令的句子也算有用。
+
+    早先只认「含数字」，导致「主食定量、粗细搭配」这类能直接落到菜谱的
+    句子被全部过滤掉，控糖与减脂方向的依据召回为空。
+    """
+    assert meal_plan._is_dietary("主食定量、粗细搭配，优先低升糖的全谷物与杂豆")
+    assert meal_plan._is_dietary("控制总能量，主食减到小半碗并优先全谷物")
+    assert meal_plan._is_dietary("每日蔬菜不少于 500 克")
+
+
+def test_is_dietary_rejects_safety_only():
+    """纯安全性表述不进菜谱提示词。"""
+    assert not meal_plan._is_dietary("食物不能代替药物")
+    assert not meal_plan._is_dietary("正在服药的人应咨询医生")
+    assert not meal_plan._is_dietary("糖尿病患者的用药需遵医嘱")
+
+
+def test_is_dietary_rejects_unrelated():
+    """不含食材词的句子不算（不是所有句子都在讲吃）。"""
+    assert not meal_plan._is_dietary("每周进行中等强度有氧运动，减少久坐")
+    assert not meal_plan._is_dietary("保持适宜体重，定期监测")
