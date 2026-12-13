@@ -17,6 +17,7 @@ import {
   TASTE_VERDICTS,
   tasteClass,
   canTasteFeedback,
+  pickActivePlan,
 } from '@/views/planLogic'
 
 function task(overrides: Partial<Task> = {}): Task {
@@ -358,5 +359,30 @@ describe('口味标签与反馈', () => {
   it('反馈文案用日常说法', () => {
     const labels = TASTE_VERDICTS.map((item) => item.label)
     expect(labels).toEqual(['好吃', '太咸', '太淡', '太油', '不想再吃'])
+  })
+})
+
+describe('首页选计划', () => {
+  it('只挑生效中的计划', () => {
+    const plans = [
+      { id: 'a', status: 'pending_review' },
+      { id: 'b', status: 'active' },
+      { id: 'c', status: 'draft' },
+    ]
+    expect(pickActivePlan(plans)?.id).toBe('b')
+  })
+
+  it('没有生效计划时返回 null，不能拿待确认的凑数', () => {
+    // 截图里的问题：用户没有生效计划，首页却显示旧计划的三餐。
+    // 原因是退而取列表第一条，而列表里还有 pending_review
+    const plans = [
+      { id: 'a', status: 'pending_review' },
+      { id: 'b', status: 'draft' },
+    ]
+    expect(pickActivePlan(plans)).toBeNull()
+  })
+
+  it('空列表返回 null', () => {
+    expect(pickActivePlan([])).toBeNull()
   })
 })

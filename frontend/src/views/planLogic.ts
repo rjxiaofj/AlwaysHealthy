@@ -183,3 +183,11 @@ export const TASTE_VERDICTS: { value: string; label: string }[] = [
 export function canTasteFeedback(task: { category?: string } | null): boolean {
   return task?.category === 'meal'
 }
+
+// 首页「今日任务」只该看真正生效中的计划。
+// 计划列表里还有待确认与草稿，退而取第一条会把「用户还没确认的计划」
+// 当成当前计划，首页就显示出一堆他其实还没开始做的任务。
+// 找不到生效计划时必须返回 null，让空状态露出来
+export function pickActivePlan<T extends { status: string }>(plans: T[]): T | null {
+  return plans.find((item) => item.status === 'active') || null
+}
