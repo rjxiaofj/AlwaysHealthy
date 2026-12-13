@@ -341,12 +341,36 @@ async def shift(
 
 
 def _is_auto_title(title: str) -> bool:
-    """判断标题是不是系统自动生成的「N天健康管理计划」。
-
-    用户可以在计划页自己改名（PATCH /plans/{id}），改名之后不能再被
-    周期同步覆盖掉——他起的名字比自动标题优先。
-    """
+    """判断标题是不是系统自动生成的「N天健康管理计划」。"""
     return bool(re.fullmatch(r"\d+天健康管理计划", (title or "").strip()))
+
+
+# 自定义标题后面的周期后缀：「我的增肌计划（14天）」「备赛期(7天)」。
+# 全角与半角括号、中间有没有空格都要认，否则同一个标题会叠出两个后缀
+_TITLE_SUFFIX = re.compile(r"\s*[（(]\s*\d+\s*天\s*[）)]\s*$")
+
+
+def sync_duration_to_title(title: str, new_duration: int) -> str:
+    """让标题带上与实际周期一致的周期。
+
+    自动标题直接改成「N天健康管理计划」；用户自定义的名称保留原名，
+    在后面补一个「（N天）」后缀——用户起的名字比系统格式重要，
+    但他也需要一眼看出这份计划是几天。
+
+    已经有后缀的要把旧值换掉，不能在后面再叠一个：
+    「我的计划（7天）」改成 14 天时必须变成「我的计划（14天）」，
+    而不是「我的计划（7天）（14天）」。
+    """
+    raw = (title or "").strip()
+    if not raw:
+        return f"{new_duration}天健康管理计划"
+    if _is_auto_title(raw):
+        return f"{new_duration}天健康管理计划"
+    # 先剥掉旧后缀，再统一加新后缀，避免重复叠加
+    base = _TITLE_SUFFIX.sub("", raw).rstrip()
+    if not base:
+        return f"{new_duration}天健康管理计划"
+    return f"{base}（{new_duration}天）"
 
 
 async def revise_draft(
@@ -372,8 +396,8 @@ async def revise_draft(
         if MIN_DURATION <= new_duration <= MAX_DURATION and new_duration != plan.duration_days:
             plan.duration_days = new_duration
             plan.end_date = plan.start_date + timedelta(days=new_duration - 1)
-            if _is_auto_title(plan.title):
-                plan.title = f"{new_duration}天健康管理计划"
+            # 自动标题直接改名；自定义标题保留原名、只换周期后缀
+            plan.title = sync_duration_to_title(plan.title, new_duration)
 
     # 同一计划只能有一个待确认草稿。旧草稿不收敛会一直挂在计划页，
     # 用户点一下就能把刚改回来的新版本顶回去。

@@ -10,13 +10,45 @@ from datetime import date, timedelta
 import pytest
 
 from app.agents import supervisor
-from app.services.plan_service import _is_auto_title
+from app.services.plan_service import _is_auto_title, sync_duration_to_title
 
 
 def test_auto_title_detected():
     assert _is_auto_title("7天健康管理计划")
     assert _is_auto_title("14天健康管理计划")
     assert _is_auto_title("30天健康管理计划")
+
+
+def test_sync_auto_title():
+    """自动标题直接换成新周期。"""
+    assert sync_duration_to_title("7天健康管理计划", 14) == "14天健康管理计划"
+    assert sync_duration_to_title("14天健康管理计划", 7) == "7天健康管理计划"
+
+
+def test_sync_adds_suffix_to_custom_title():
+    """自定义名称保留原名，补一个周期后缀。
+
+    用户起的名字比系统格式重要，但他也要一眼看出这份计划是几天。
+    """
+    assert sync_duration_to_title("我的增肌备战计划", 14) == "我的增肌备战计划（14天）"
+    assert sync_duration_to_title("备赛期", 30) == "备赛期（30天）"
+
+
+def test_sync_replaces_existing_suffix():
+    """已有后缀要替换，不能叠加。
+
+    「我的计划（7天）」改成 14 天，不能变成「我的计划（7天）（14天）」。
+    """
+    assert sync_duration_to_title("我的增肌备战计划（7天）", 14) == "我的增肌备战计划（14天）"
+    # 半角括号也要认
+    assert sync_duration_to_title("我的增肌备战计划(7天)", 14) == "我的增肌备战计划（14天）"
+    # 括号里有空格
+    assert sync_duration_to_title("我的计划 （ 7 天 ）", 21) == "我的计划（21天）"
+
+
+def test_sync_empty_title_falls_back_to_auto():
+    assert sync_duration_to_title("", 7) == "7天健康管理计划"
+    assert sync_duration_to_title("   ", 7) == "7天健康管理计划"
 
 
 def test_user_title_not_treated_as_auto():
