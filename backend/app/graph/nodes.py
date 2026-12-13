@@ -3,6 +3,7 @@ from uuid import UUID
 
 from langgraph.types import interrupt
 
+from app.core.logging import get_logger
 from app.core.timeutil import business_today
 from app.agents import data_collector, health_tracking, intervention, meal_plan, plan, report, risk_assessment, supervisor
 from app.agents.emergency_response import render_emergency
@@ -13,8 +14,10 @@ from app.db.models import HealthPlan
 from app.graph.deps import GraphDeps
 from app.graph.state import HealthState
 from app.repositories import plan as plan_repo
-from app.services import assessment_service, profile_service, tracking_service
+from app.services import assessment_service, profile_service, taste_service, tracking_service
 from app.tools import plan_validator
+
+log = get_logger(__name__)
 
 
 def _last_text(state: HealthState) -> str:
@@ -343,6 +346,9 @@ async def plan_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
     # goal 必须传下去：早先只写进计划卡，餐食生成完全不知道用户要增肌还是减脂
     # 原话目标优先：用户说增肌就是这个计划的主目标，风险维度只是要兼顾的方向
     goal = state.get("plan_goal") or state.get("validation_result", {}).get("goal") or feedback
+    # 长期口味档案同样要读：新建计划也要贴近用户已经表达过的偏好，
+    # 不能每份新计划都从「什么都不知道」开始
+    taste_profile, kept_dishes = await _taste_inputs(deps, state.get("user_id") or "")
     meals = await meal_plan.generate_meals(
         duration,
         business_today(),
@@ -351,6 +357,9 @@ async def plan_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
         llm=getattr(deps, "llm", None),
         retriever=getattr(deps, "retriever", None),
         goal=goal,
+        taste_profile=taste_profile,
+        preference=feedback,
+        kept_dishes=kept_dishes,
     )
     draft = plan.build(
         recommendations,
@@ -457,6 +466,9 @@ async def plan_create_node(state: HealthState, deps: GraphDeps) -> dict[str, Any
         or feedback
         or state.get("validation_result", {}).get("goal")
     )
+    # 新建计划同样要读长期口味档案：用户上次说「红烧太咸」，
+    # 这次新建计划不该又排一堆红烧
+    taste_profile, kept_dishes = await _taste_inputs(deps, state.get("user_id") or "")
     meals = await meal_plan.generate_meals(
         duration,
         business_today(),
@@ -465,6 +477,9 @@ async def plan_create_node(state: HealthState, deps: GraphDeps) -> dict[str, Any
         llm=getattr(deps, "llm", None),
         retriever=getattr(deps, "retriever", None),
         goal=plan_goal,
+        taste_profile=taste_profile,
+        preference=feedback,
+        kept_dishes=kept_dishes,
     )
     draft = plan.build(
         recommendations,
@@ -629,6 +644,25 @@ async def report_query_node(state: HealthState, deps: GraphDeps) -> dict[str, An
     return {"reply": reply, "workflow_status": "completed", "current_stage": "report_query"}
 
 
+async def _taste_inputs(deps: GraphDeps, user_id: str) -> tuple[dict[str, Any], list[str]]:
+    """读长期口味档案，失败时按「没有偏好」继续。
+
+    口味是优化项，不是生成计划的前提。数据库读不到时宁可少一层个性化，
+    也不能让整份计划生不出来。
+    """
+    if not user_id:
+        return {}, []
+    factory = getattr(deps, "session_factory", None)
+    if factory is None:
+        return {}, []
+    try:
+        async with factory() as session:
+            return await taste_service.build_generation_inputs(session, UUID(user_id))
+    except Exception as exc:  # noqa: BLE001
+        log.warning("taste profile unavailable user=%s err=%s", user_id, exc)
+        return {}, []
+
+
 async def _existing_meal_names(session, plan_id) -> list[str]:
     """取目标计划当前版本里已经用过的菜名。
 
@@ -659,6 +693,12 @@ async def adjust_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
         allergies = await profile_service.allergy_names(session, user_id)
         # 旧版用过的菜名，重新生成时要避开
         previous_dishes = await _existing_meal_names(session, state.get("adjust_target_plan_id"))
+        # 长期口味档案与「可以再排的好评菜」。调整本来就是为了更合口味，
+        # 不读档案的话每次调整都从零开始，用户反馈过的偏咸永远改不掉
+        taste_profile, kept_dishes = await taste_service.build_generation_inputs(session, user_id)
+        # 用户这次说「加点辣」要沉淀成档案。只生效一次的话，
+        # 下次新建计划又回到清淡，他就得再说一遍
+        await taste_service.update_spice_preference(session, user_id, _last_text(state))
 
     if not latest or not latest.get("recommendations"):
         return {
@@ -684,6 +724,11 @@ async def adjust_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
         goal=state.get("plan_goal") or state.get("validation_result", {}).get("goal") or feedback,
         # 旧版已经用过的菜名带进去，避免改完还是同一批
         avoid_dishes=previous_dishes,
+        taste_profile=taste_profile,
+        # 这句是用户这次的原话，之前只当成 goal 与修改说明用掉了，
+        # 里面的「加点辣」从没到过餐食生成那一层
+        preference=feedback,
+        kept_dishes=kept_dishes,
     )
     draft = plan.build(
         recommendations,

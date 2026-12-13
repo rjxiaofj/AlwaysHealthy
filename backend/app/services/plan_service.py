@@ -76,6 +76,9 @@ async def persist_draft(
                 duration_minutes=item.get("duration_minutes"),
                 completion_criteria=item["completion_criteria"],
                 checkin_type=item.get("checkin_type", "boolean"),
+                # 口味标签与纯菜名要落库，卡片显示与口味反馈都依赖它们
+                taste=item.get("taste"),
+                dish_name=item.get("dish_name"),
                 reminder_enabled=True,
             )
         )
@@ -232,6 +235,8 @@ async def adjust(session: AsyncSession, user_id: UUID, plan_id: UUID, reason: st
                     duration_minutes=task.duration_minutes,
                     completion_criteria=task.completion_criteria,
                     checkin_type=task.checkin_type,
+                    taste=task.taste,
+                    dish_name=task.dish_name,
                     # 沿用原任务的开关，调整版本不该把用户关掉的提醒又打开
                     reminder_enabled=task.reminder_enabled,
                 )
@@ -309,6 +314,8 @@ async def shift(
                     duration_minutes=task.duration_minutes,
                     completion_criteria=task.completion_criteria,
                     checkin_type=task.checkin_type,
+                    taste=task.taste,
+                    dish_name=task.dish_name,
                     # 沿用原任务的开关，调整版本不该把用户关掉的提醒又打开
                     reminder_enabled=task.reminder_enabled,
                 )
@@ -377,6 +384,9 @@ async def revise_draft(
                 duration_minutes=item.get("duration_minutes"),
                 completion_criteria=item["completion_criteria"],
                 checkin_type=item.get("checkin_type", "boolean"),
+                # 口味标签与纯菜名要落库，卡片显示与口味反馈都依赖它们
+                taste=item.get("taste"),
+                dish_name=item.get("dish_name"),
                 reminder_enabled=True,
             )
         )
@@ -545,6 +555,9 @@ async def replace_day_meals(
                 duration_minutes=item.get("duration_minutes"),
                 completion_criteria=item["completion_criteria"],
                 checkin_type=item.get("checkin_type", "boolean"),
+                # 口味标签与纯菜名要落库，卡片显示与口味反馈都依赖它们
+                taste=item.get("taste"),
+                dish_name=item.get("dish_name"),
                 reminder_enabled=True,
             )
         )
@@ -774,6 +787,8 @@ async def detail(session: AsyncSession, user_id: UUID, plan_id: UUID) -> dict[st
                         "scheduled_date": task.scheduled_date,
                         "scheduled_time": task.scheduled_time,
                         "duration_minutes": task.duration_minutes,
+                        "taste": task.taste,
+                        "dish_name": task.dish_name,
                     }
                     for task in draft_tasks
                 ],
@@ -790,6 +805,9 @@ async def detail(session: AsyncSession, user_id: UUID, plan_id: UUID) -> dict[st
                 "scheduled_date": task.scheduled_date,
                 "scheduled_time": task.scheduled_time,
                 "frequency": task.frequency,
+                # 卡片上要显示口味标签，这里必须带出来
+                "taste": task.taste,
+                "dish_name": task.dish_name,
                 "duration_minutes": task.duration_minutes,
                 "completion_criteria": task.completion_criteria,
                 "checkin_type": task.checkin_type,

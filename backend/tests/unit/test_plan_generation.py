@@ -99,7 +99,7 @@ def test_plan_create_falls_back_to_latest_assessment():
     async def fake_allergies(session, user_id):
         return []
 
-    async def fake_meals(days, start, allergies=None, dimensions=None, llm=None, retriever=None, goal=None, avoid_dishes=None):
+    async def fake_meals(days, start, allergies=None, dimensions=None, llm=None, retriever=None, goal=None, avoid_dishes=None, taste_profile=None, preference='', kept_dishes=None, new_dish_ratio=0.5):
         return []
 
     import app.graph.nodes as nodes_module
@@ -148,7 +148,7 @@ async def test_plan_card_goal_uses_user_words(monkeypatch) -> None:
     """
     captured: dict[str, object] = {}
 
-    async def fake_meals(days, start, allergies=None, dimensions=None, llm=None, retriever=None, goal=None, avoid_dishes=None):
+    async def fake_meals(days, start, allergies=None, dimensions=None, llm=None, retriever=None, goal=None, avoid_dishes=None, taste_profile=None, preference='', kept_dishes=None, new_dish_ratio=0.5):
         captured["goal"] = goal
         return []
 

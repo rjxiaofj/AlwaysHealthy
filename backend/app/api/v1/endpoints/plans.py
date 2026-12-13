@@ -11,6 +11,7 @@ from app.core.exceptions import Conflict, IllegalPlan
 from app.core.response import ok
 from app.db.models import User
 from app.schemas.plan import (
+    TasteFeedbackIn,
     AdjustmentFeedbackIn,
     CheckinIn,
     PlanAdjustIn,
@@ -21,7 +22,14 @@ from app.schemas.plan import (
     TaskPatchIn,
     DayMealsIn,
 )
-from app.services import assessment_service, change_card_service, plan_service, profile_service, tracking_service
+from app.services import (
+    assessment_service,
+    change_card_service,
+    plan_service,
+    profile_service,
+    taste_service,
+    tracking_service,
+)
 from app.tools import plan_validator
 
 router = APIRouter(tags=["plan"])
@@ -271,6 +279,18 @@ async def submit_checkin(
     session: AsyncSession = Depends(db_session),
 ):
     record = await plan_service.checkin(session, user.id, task_id, payload)
+
+    # 口味反馈与打卡一起提交：打完卡顺手点一下，不填也不影响打卡。
+    # 反馈失败不该让打卡失败——用户的核心动作是打卡，口味是附加项
+    taste_result = None
+    if payload.taste_verdict:
+        try:
+            taste_result = await taste_service.record_feedback(
+                session, user.id, task_id, payload.taste_verdict, payload.feedback
+            )
+        except ValueError as exc:
+            taste_result = {"error": str(exc)}
+
     return ok(
         request,
         {
@@ -280,8 +300,29 @@ async def submit_checkin(
             "feedback": record.feedback,
             "checkin_date": record.checkin_date,
             "checkin_at": record.checkin_at,
+            "taste_feedback": taste_result,
         },
     )
+
+
+@router.post("/tasks/{task_id}/taste-feedback")
+async def submit_taste_feedback(
+    task_id: UUID,
+    payload: TasteFeedbackIn,
+    request: Request,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(db_session),
+):
+    """单独提交口味反馈，不改打卡状态。
+
+    吃完才评价，此时这一顿往往已经打过卡了。走打卡接口会把状态再写一遍，
+    还可能因为重复提交撞上校验；这里只动口味记录。
+    """
+    try:
+        result = await taste_service.record_feedback(session, user.id, task_id, payload.verdict, payload.note)
+    except ValueError as exc:
+        raise IllegalPlan(str(exc)) from exc
+    return ok(request, result)
 
 
 @router.patch("/plans/{plan_id}/days/{date}/meals")

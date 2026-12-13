@@ -299,6 +299,12 @@ class PlanTask(Base):
     checkin_type: Mapped[str] = mapped_column(String(16), default="boolean")
     reminder_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     status: Mapped[str] = mapped_column(String(16), default="pending")
+    # 三餐任务的口味标签（清淡/微辣/中辣/重辣/酸甜/咸鲜）。
+    # 用户要在卡片上一眼看出这道菜是清淡还是辣，不能只在描述里说
+    taste: Mapped[str | None] = mapped_column(String(16))
+    # 菜名单独存一份。title 是「早餐 · 燕麦牛奶粥」，反馈与去重都要拿纯菜名，
+    # 每次从 title 里按「·」切一次既啰嗦又容易在改标题格式时出错
+    dish_name: Mapped[str | None] = mapped_column(String(128))
 
 
 class TaskCheckin(Base):
@@ -525,3 +531,62 @@ class SecurityIncident(Base):
     status: Mapped[str] = mapped_column(String(16), default="open")
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class DishFeedback(Base):
+    """用户对某一顿饭的反馈。
+
+    打卡只能回答「做了没做」，回答不了「好不好吃」。口味调优需要的是后者：
+    太咸了要知道是哪道菜、什么做法，下次同类菜降盐；好吃要知道是哪道菜，
+    下次多排几次。所以反馈必须记到菜名与做法类别上，不能只留在自由文本里。
+    """
+
+    __tablename__ = "dish_feedback"
+    __table_args__ = (
+        UniqueConstraint("task_id", "user_id", name="uq_dish_feedback_per_task"),
+        Index("ix_dish_feedback_user_dish", "user_id", "dish_name"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    task_id: Mapped[UUID | None] = mapped_column(ForeignKey("plan_tasks.id", ondelete="CASCADE"))
+    plan_id: Mapped[UUID | None] = mapped_column(ForeignKey("health_plans.id", ondelete="SET NULL"))
+    # 纯菜名，不含「早餐 · 」这类槽位前缀
+    dish_name: Mapped[str] = mapped_column(String(128))
+    # 做法类别（红烧/卤/酱爆/清蒸/凉拌/清炒...）。「太咸」要泛化到同类做法，
+    # 只改一道菜的话，下次吃红烧排骨照样嫌咸
+    cooking_style: Mapped[str | None] = mapped_column(String(32))
+    # good / salty / bland / greasy / never_again
+    verdict: Mapped[str] = mapped_column(String(16))
+    note: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
+class TasteProfile(Base):
+    """从历次反馈归纳出的长期口味档案。
+
+    不直接拿原始反馈去拼提示词：几十条「太咸」逐条塞进去既冗长又互相冲淡。
+    这里存的是归纳结论——「红烧类偏咸（已出现 3 次）」，可以直接转成
+    「红烧类少放盐」这种可执行约束。
+    """
+
+    __tablename__ = "taste_profiles"
+    __table_args__ = (UniqueConstraint("user_id", name="uq_taste_profile_per_user"),)
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    # 辣度偏好：none / mild / medium / hot，由用户明说的原话积累而来
+    spice_level: Mapped[str | None] = mapped_column(String(16))
+    # 忌口与不吃：食材名列表（香菜、内脏…）
+    dislikes: Mapped[list[Any]] = mapped_column(Json, default=list)
+    # 偏咸的做法类别：红烧、卤、酱爆…
+    salty_styles: Mapped[list[Any]] = mapped_column(Json, default=list)
+    # 偏淡的做法类别
+    bland_styles: Mapped[list[Any]] = mapped_column(Json, default=list)
+    # 偏油的做法类别
+    greasy_styles: Mapped[list[Any]] = mapped_column(Json, default=list)
+    # 好评菜名与次数，用于提高出现权重
+    loved_dishes: Mapped[dict[str, Any]] = mapped_column(Json, default=dict)
+    # 明确说「不想再吃」的菜，永久回避
+    banned_dishes: Mapped[list[Any]] = mapped_column(Json, default=list)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)

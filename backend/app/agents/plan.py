@@ -222,6 +222,10 @@ def build(
                     "duration_minutes": item.get("duration_minutes"),
                     "completion_criteria": item["completion_criteria"],
                     "checkin_type": item.get("checkin_type", "boolean"),
+                    # 口味标签与纯菜名必须一路带到落库。这里漏了的话，
+                    # 前面算得再准，卡片上也是空白，反馈也无从对上具体菜
+                    "taste": item.get("taste"),
+                    "dish_name": item.get("dish_name"),
                 }
             )
 

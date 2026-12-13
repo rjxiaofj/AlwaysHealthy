@@ -493,3 +493,151 @@ def test_is_dietary_rejects_unrelated():
     """不含食材词的句子不算（不是所有句子都在讲吃）。"""
     assert not meal_plan._is_dietary("每周进行中等强度有氧运动，减少久坐")
     assert not meal_plan._is_dietary("保持适宜体重，定期监测")
+
+
+@pytest.mark.asyncio
+async def test_fallback_never_serves_allergen_even_when_nothing_left():
+    """所有候选都过敏时，宁可少一顿，也不能推过敏菜。
+
+    精简菜库后暴露出这个坑：原逻辑在「找不到不过敏的」时会无条件取第一个，
+    等于把过敏源端给用户。少一顿饭用户能看出来并自己处理，推过敏菜是真会出事。
+    """
+    # 把所有目标库里的常见食材全列进过敏源
+    allergies = ["牛奶", "鸡蛋", "豆浆", "燕麦", "面包", "红薯", "米饭", "杂粮", "荞麦", "藜麦",
+                 "鱼", "虾", "鸡", "牛", "豆腐", "菠菜", "西兰花", "青菜", "南瓜", "小米", "核桃", "坚果"]
+    tasks = await meal_plan.generate_meals(2, date(2026, 12, 1), allergies=allergies, llm=None)
+
+    joined = " ".join(f"{t['title']} {t['description']}" for t in tasks)
+    for allergen in allergies:
+        assert allergen not in joined, f"{allergen} 不该出现在应急菜单里"
+
+
+@pytest.mark.asyncio
+async def test_fallback_marks_generated_by():
+    """应急菜单要带来源标记，前端据此提示「这是应急菜单」。
+
+    不标记的话，应急菜单和模型菜单长得一样，用户无从分辨为什么菜单一直不变。
+    """
+    tasks = await meal_plan.generate_meals(1, date(2026, 12, 1), allergies=[], llm=None)
+    assert tasks
+    assert all(task["generated_by"] == "fallback" for task in tasks)
+
+
+@pytest.mark.asyncio
+async def test_fallback_meals_have_taste_tags():
+    """兜底菜也要有口味标签，卡片上不能有一片空白。"""
+    tasks = await meal_plan.generate_meals(1, date(2026, 12, 1), allergies=[], llm=None)
+    assert all(task.get("taste") in meal_plan.taste_memory.TASTE_TAGS for task in tasks)
+
+
+class SequenceLLM(FakeLLM):
+    """按顺序返回不同响应的桩，用于测重试。"""
+
+    def __init__(self, payloads, ready=True):
+        super().__init__(payloads[0] if payloads else None, ready)
+        self.payloads = payloads
+        self.prompts: list[str] = []
+
+    async def try_complete(self, system, user, temperature=0.3, agent=None):
+        self.calls += 1
+        self.prompts.append(user)
+        index = min(self.calls - 1, len(self.payloads) - 1)
+        return self.payloads[index]
+
+
+ALL_BLAND_PAYLOAD = (
+    '{"days":[{"breakfast":{"name":"小米粥","detail":"一碗","taste":"清淡"},'
+    '"lunch":{"name":"清蒸鱼","detail":"清蒸","taste":"清淡"},'
+    '"dinner":{"name":"蔬菜汤","detail":"清淡","taste":"清淡"}}]}'
+)
+
+HAS_SPICY_PAYLOAD = (
+    '{"days":[{"breakfast":{"name":"小米粥","detail":"一碗","taste":"清淡"},'
+    '"lunch":{"name":"剁椒鱼头","detail":"微辣","taste":"微辣"},'
+    '"dinner":{"name":"蔬菜汤","detail":"清淡","taste":"清淡"}}]}'
+)
+
+
+@pytest.mark.asyncio
+async def test_spicy_request_is_enforced_by_retry():
+    """用户说「加点辣」，模型第一版全是清淡时必须重试。
+
+    只靠提示词里写「必须照做」压不住模型：它经常整版都写清淡。
+    不校验的话，用户说加辣和没说一样，就是这次的 bug。
+    """
+    llm = SequenceLLM([ALL_BLAND_PAYLOAD, HAS_SPICY_PAYLOAD])
+    tasks = await meal_plan.generate_meals(
+        1, date(2026, 12, 1), allergies=[], llm=llm, preference="我想加点辣"
+    )
+    # 重试了一次
+    assert llm.calls == 2
+    # 第二版的提示词要明确指出上一版没有辣菜
+    assert "完全没有带" in llm.prompts[1]
+    # 最终结果里应该有辣菜
+    assert any(task["taste"] in ("微辣", "中辣", "重辣") for task in tasks)
+
+
+@pytest.mark.asyncio
+async def test_spicy_request_passes_first_attempt_when_satisfied():
+    """第一版就满足要求时不该多调一次，白白增加延迟与成本。"""
+    llm = SequenceLLM([HAS_SPICY_PAYLOAD])
+    tasks = await meal_plan.generate_meals(
+        1, date(2026, 12, 1), allergies=[], llm=llm, preference="加点辣"
+    )
+    assert llm.calls == 1
+    assert any(task["taste"] == "微辣" for task in tasks)
+
+
+@pytest.mark.asyncio
+async def test_no_spice_request_does_not_retry():
+    """用户没提辣度时不该进入校验分支。"""
+    llm = SequenceLLM([ALL_BLAND_PAYLOAD])
+    await meal_plan.generate_meals(1, date(2026, 12, 1), allergies=[], llm=llm)
+    assert llm.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_preference_reaches_prompt():
+    """用户的原话必须出现在提示词里。
+
+    早先 generate_meals 连 preference 参数都没有，这句话从没到过模型面前。
+    """
+    llm = CapturingLLM(HAS_SPICY_PAYLOAD)
+    await meal_plan.generate_meals(
+        1, date(2026, 12, 1), allergies=[], llm=llm, preference="我想吃点辣的，别太油"
+    )
+    prompt = llm.prompts[0]
+    assert "我想吃点辣的，别太油" in prompt
+    assert "必须照做" in prompt
+
+
+@pytest.mark.asyncio
+async def test_taste_profile_reaches_prompt():
+    """长期口味档案要进提示词，并且是归纳后的可执行指令。"""
+    llm = CapturingLLM(HAS_SPICY_PAYLOAD)
+    await meal_plan.generate_meals(
+        1,
+        date(2026, 12, 1),
+        allergies=[],
+        llm=llm,
+        taste_profile={
+            "salty_styles": ["红烧"],
+            "loved_dishes": {"红烧肉": 2},
+            "banned_dishes": ["香菜拌牛肉"],
+        },
+    )
+    prompt = llm.prompts[0]
+    assert "红烧" in prompt and "少放盐" in prompt
+    assert "红烧肉" in prompt
+    assert "香菜拌牛肉" in prompt
+
+
+@pytest.mark.asyncio
+async def test_new_dish_quota_in_prompt():
+    """新菜配额要写进提示词，否则模型只会排用户吃惯的那几道。"""
+    llm = CapturingLLM(VALID_PAYLOAD)
+    await meal_plan.generate_meals(7, date(2026, 12, 1), allergies=[], llm=llm, new_dish_ratio=0.5)
+    prompt = llm.prompts[0]
+    # 7 天 × 3 顿 = 21 顿，一半约 10 顿
+    assert "约 10 顿" in prompt
+    assert "新花样" in prompt

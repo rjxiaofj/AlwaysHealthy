@@ -369,7 +369,15 @@ export interface Task {
   reminder_enabled: boolean
   status: string
   checkin_status: string | null
+  /** 口味标签：清淡、微辣、中辣、重辣、酸甜、咸鲜。只有三餐任务有 */
+  taste?: string | null
+  /** 纯菜名，不含「早餐 · 」前缀 */
+  dish_name?: string | null
 }
+
+/** 快捷口味反馈的取值，与后端 dish_feedback.verdict 对应 */
+export type TasteVerdict = 'good' | 'salty' | 'bland' | 'greasy' | 'never_again'
+
 
 export interface PlanVersion {
   id: string

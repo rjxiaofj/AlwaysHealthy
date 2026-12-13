@@ -14,6 +14,9 @@ import {
   isAdjustmentPending,
   isBackfillTask,
   isFutureTask,
+  TASTE_VERDICTS,
+  tasteClass,
+  canTasteFeedback,
 } from '@/views/planLogic'
 
 function task(overrides: Partial<Task> = {}): Task {
@@ -329,5 +332,31 @@ describe('计划概览汇总', () => {
     expect(categoryLabel('sleep')).toBe('睡眠')
     expect(categoryLabel('unknown-x')).toBe('unknown-x')
     expect(categoryLabel(null)).toBe('任务')
+  })
+})
+
+describe('口味标签与反馈', () => {
+  it('辣度用递进的颜色，非辣味用中性色', () => {
+    // 颜色不是唯一区分手段，标签本身有文字；这里只验证类名映射
+    expect(tasteClass('清淡')).toContain('taste-plain')
+    expect(tasteClass('微辣')).toContain('taste-mild')
+    expect(tasteClass('中辣')).toContain('taste-medium')
+    expect(tasteClass('重辣')).toContain('taste-hot')
+    // 酸甜与咸鲜不该被染成辣色，否则用户扫一眼会误判
+    expect(tasteClass('酸甜')).toContain('taste-other')
+    expect(tasteClass('咸鲜')).toContain('taste-other')
+    expect(tasteClass(null)).toBe('')
+    expect(tasteClass(undefined)).toBe('')
+  })
+
+  it('反馈只对三餐任务开放', () => {
+    expect(canTasteFeedback({ category: 'meal' })).toBe(true)
+    expect(canTasteFeedback({ category: 'exercise' })).toBe(false)
+    expect(canTasteFeedback(null)).toBe(false)
+  })
+
+  it('反馈文案用日常说法', () => {
+    const labels = TASTE_VERDICTS.map((item) => item.label)
+    expect(labels).toEqual(['好吃', '太咸', '太淡', '太油', '不想再吃'])
   })
 })

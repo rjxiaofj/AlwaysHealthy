@@ -146,3 +146,40 @@ export function buildTaskPatch(task: Task, draft: TaskDraft): TaskPatch {
   if (draft.reminder_enabled !== task.reminder_enabled) body.reminder_enabled = draft.reminder_enabled
   return { body, changed: Object.keys(body).length > 0 }
 }
+
+// 口味标签的展示类名。辣度用暖色递进，非辣味统一中性色，
+// 避免整张任务卡被染成五颜六色，也不让颜色成为唯一区分手段（标签本身有文字）
+export function tasteClass(taste?: string | null): string {
+  switch (taste) {
+    case '微辣':
+      return 'taste-tag taste-mild'
+    case '中辣':
+    case '麻香':
+      return 'taste-tag taste-medium'
+    case '重辣':
+      return 'taste-tag taste-hot'
+    case '清淡':
+      return 'taste-tag taste-plain'
+    case '酸甜':
+    case '咸鲜':
+      return 'taste-tag taste-other'
+    default:
+      return ''
+  }
+}
+
+// 快捷反馈的文案。用日常说法而不是「偏咸」「油腻」这类评价词，
+// 用户判断的是「我吃起来觉得怎样」，不是给别人打分
+export const TASTE_VERDICTS: { value: string; label: string }[] = [
+  { value: 'good', label: '好吃' },
+  { value: 'salty', label: '太咸' },
+  { value: 'bland', label: '太淡' },
+  { value: 'greasy', label: '太油' },
+  { value: 'never_again', label: '不想再吃' },
+]
+
+// 只有三餐任务可以评价口味。别的任务传了也会被后端忽略，
+// 前端干脆不显示入口，避免用户点了没反应
+export function canTasteFeedback(task: { category?: string } | null): boolean {
+  return task?.category === 'meal'
+}
