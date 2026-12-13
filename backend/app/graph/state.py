@@ -24,6 +24,11 @@ class HealthState(TypedDict, total=False):
     risk_result: dict[str, Any]
     recommendations: list[dict[str, Any]]
     plan_draft: dict[str, Any]
+    # 这次调整实际改了什么、删了什么。前端据此说明改动范围，
+    # 只给一句「计划已修改」用户看不出改到哪，还得自己逐条比对
+    adjust_changes: list[dict[str, Any]]
+    adjust_removed: list[dict[str, Any]]
+    adjust_action: str
     plan_validation: dict[str, Any]
     plan_duration_days: int
     # 用户原话里说出的计划目标（增肌/减脂/控糖/控压）。

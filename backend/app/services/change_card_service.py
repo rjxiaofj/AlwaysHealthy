@@ -96,6 +96,9 @@ def _task_key(task: PlanTask) -> tuple[str, str, str]:
 
     版本重建时任务 id 全换，只能按位置配对。三餐同一时间的早中晚各一条，
     分类相同但时间不同，所以时间必须进 key，否则三条会互相覆盖。
+
+    注意这个 key 的局限：只改时间时 key 会变，diff 会把它算成「删一条加一条」。
+    这个副作用由 diff_tasks 里的 time_changed 分支抵消（按标题配回同一任务）。
     """
     return (task.scheduled_date.isoformat(), task.scheduled_time or "", task.category)
 
@@ -127,9 +130,44 @@ def _merge_similar(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return merged
 
 
+def _title_key(task: PlanTask) -> tuple[str, str, str]:
+    """按「日期 + 分类 + 标题」配对，用于识别同一条任务的时间改动。"""
+    return (task.scheduled_date.isoformat(), task.category, task.title)
+
+
 def diff_tasks(old_tasks: list[PlanTask], new_tasks: list[PlanTask]) -> dict[str, Any]:
     old_map = {_task_key(task): task for task in old_tasks}
     new_map = {_task_key(task): task for task in new_tasks}
+
+    # 时间改动单独识别：标题没变、时间变了，说明是同一任务改了时间。
+    # 不单独处理的话，这类改动会落进 added + removed 两个桶，
+    # 用户看到的是「删了一条又加了一条」，误以为任务被删了
+    old_by_title = {_title_key(task): task for task in old_tasks}
+    old_by_id = {task.id: task for task in old_tasks}
+    time_changed: list[dict[str, Any]] = []
+    # 先收集要摘掉的 key，遍历结束后再删。边遍历边改字典会抛
+    # RuntimeError: dictionary changed size during iteration
+    matched: list[tuple[tuple[str, str, str], str]] = []
+    for key, task in new_map.items():
+        if old_map.get(key) is not None:
+            continue
+        twin = old_by_title.get(_title_key(task))
+        if twin is None or twin.scheduled_time == task.scheduled_time:
+            continue
+        time_changed.append(
+            {
+                "date": task.scheduled_date.isoformat(),
+                "slot": _slot_label(task),
+                "title": task.title,
+                "before": twin.scheduled_time or "",
+                "after": task.scheduled_time or "",
+            }
+        )
+        matched.append((key, _task_key(twin)))
+    # 已归入时间改动的这一对，从新增/删除里摘掉，避免重复计数
+    for new_key, old_key in matched:
+        new_map.pop(new_key, None)
+        old_map.pop(old_key, None)
 
     changed: list[dict[str, Any]] = []
     added: list[dict[str, Any]] = []
@@ -182,10 +220,12 @@ def diff_tasks(old_tasks: list[PlanTask], new_tasks: list[PlanTask]) -> dict[str
     changed.sort(key=lambda item: (item["date"], item["slot"]))
     added.sort(key=lambda item: (item["date"], item["slot"]))
     removed.sort(key=lambda item: (item["date"], item["slot"]))
-    items = _merge_similar(changed + added + removed)
+    items = _merge_similar(changed + added + removed + time_changed)
     # 计数只算非三餐。三餐单独汇总一行，混进来会让用户以为有十几处监测任务被改了，
     # 实际只是每天换了个菜
-    structural = len(changed) + len(added) + len(removed)
+    # 计数按「合并后的行数」算，不按原始条数：同一条任务改 4 天，
+    # 用户看到的是 1 处改动，文案却写「4 处结构调整」，点开只有一条，对不上
+    structural = len(_merge_similar(changed + added + removed + time_changed))
     meal_total = meal_changed + meal_added + meal_removed
     return {
         "counts": {

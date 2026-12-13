@@ -23,7 +23,7 @@ import { useToastStore } from '@/stores/toast'
 import { isAbortError } from '@/utils/abort'
 import { weekdayLabel } from '@/utils/datetime'
 import { shouldSubmitOnEnter } from '@/utils/keyboard'
-import { categoryLabel } from '@/views/planLogic'
+import { categoryLabel, tasteClass } from '@/views/planLogic'
 
 const toast = useToastStore()
 const router = useRouter()
@@ -46,6 +46,36 @@ const visibleMessages = computed(() => messages.value.filter((item) => item.mess
 const input = ref('')
 const sending = ref(false)
 const progress = ref('')
+// 调整计划时模型要跑几秒，只有一行静态文字会显得卡住了。
+// 这里按阶段轮播提示，让用户知道系统在做什么，而不是干等
+const adjustingHints = [
+  '正在理解你的要求',
+  '正在定位要修改的任务',
+  '正在调整时间与频率',
+  '正在核对其他任务有没有被影响',
+]
+const hintIndex = ref(0)
+let hintTimer: ReturnType<typeof setInterval> | null = null
+
+const showAdjustLoader = computed(
+  () => sending.value && (progress.value.includes('调整') || progress.value.includes('计划')),
+)
+
+function startHintRotation() {
+  stopHintRotation()
+  hintIndex.value = 0
+  hintTimer = setInterval(() => {
+    hintIndex.value = (hintIndex.value + 1) % adjustingHints.length
+  }, 1800)
+}
+
+function stopHintRotation() {
+  if (hintTimer) {
+    clearInterval(hintTimer)
+    hintTimer = null
+  }
+  hintIndex.value = 0
+}
 const streamingText = ref('')
 const confirmation = ref<ConfirmationPayload | null>(null)
 // 既往史确认卡的逐条选择。key 是候选 id，value 是三选之一；
@@ -232,7 +262,11 @@ async function clearAllConversations() {
 
 function handleEvent(event: string, data: Record<string, unknown>) {
   if (event === 'node_progress') {
-    progress.value = String(data.message || '正在处理')
+    const message = String(data.message || '正在处理')
+    progress.value = message
+    // 进入调整阶段才开始轮播，其他阶段用原来的三点动画
+    if (message.includes('调整')) startHintRotation()
+    else stopHintRotation()
   } else if (event === 'token') {
     streamingText.value += String(data.content || '')
     scrollToBottom()
@@ -586,6 +620,8 @@ onBeforeUnmount(() => {
   // 离开页面时把还开着的流掐掉，不然它会在后台读完再往已卸载的组件里塞数据
   destroyed = true
   controller?.abort()
+  // 轮播定时器也要清：不停的话会一直对着已卸载的组件改状态
+  stopHintRotation()
 })
 </script>
 
@@ -724,6 +760,17 @@ onBeforeUnmount(() => {
             :style="{ background: 'var(--color-bg-secondary)', borderColor: 'var(--color-border)' }"
           >
             <span v-if="streamingText">{{ streamingText }}</span>
+            <!-- 调整计划要跑几秒，用带阶段的 loader 让等待有进展感 -->
+            <div v-else-if="showAdjustLoader" class="adjust-loader" role="status" aria-live="polite">
+              <div class="adjust-loader-head">
+                <span class="adjust-spinner" aria-hidden="true"></span>
+                <span class="adjust-loader-title">正在调整计划</span>
+              </div>
+              <p class="adjust-loader-hint">{{ adjustingHints[hintIndex] }}</p>
+              <div class="adjust-loader-track" aria-hidden="true">
+                <span class="adjust-loader-bar" />
+              </div>
+            </div>
             <span v-else class="typing-dots" role="status" aria-label="智能助手正在思考">
               <span /><span /><span />
             </span>
@@ -851,14 +898,19 @@ onBeforeUnmount(() => {
                           删除
                         </button>
                       </div>
-                      <button
-                        class="mt-1 w-full text-left text-[12px]"
-                        type="button"
-                        :aria-expanded="!!openedTask[task.id]"
-                        @click="toggleTask(task.id)"
-                      >
-                        {{ task.title }}
-                      </button>
+                      <div class="mt-1 flex flex-wrap items-center gap-2">
+                        <button
+                          class="text-left text-[12px]"
+                          type="button"
+                          :aria-expanded="!!openedTask[task.id]"
+                          @click="toggleTask(task.id)"
+                        >
+                          {{ task.title }}
+                        </button>
+                        <!-- 聊天卡上也要显示口味标签：用户在聊天里就该看出这道菜辣不辣，
+                             不用专门跳到计划页去查 -->
+                        <span v-if="task.taste" :class="tasteClass(task.taste)">{{ task.taste }}</span>
+                      </div>
                       <div v-if="openedTask[task.id]" class="plan-detail-note">
                         <p><span :style="{ color: 'var(--color-text-primary)' }">完成标准：</span>{{ task.completion_criteria }}</p>
                         <p v-if="task.description" class="mt-1">
@@ -1063,6 +1115,79 @@ onBeforeUnmount(() => {
 .conversation-list {
   margin-right: -6px;
   padding-right: 6px;
+}
+
+/* 调整计划的 loader：转圈 + 阶段文案 + 进度条，替代单调的三点 */
+.adjust-loader {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 200px;
+}
+
+.adjust-loader-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.adjust-spinner {
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--color-border);
+  border-top-color: var(--color-primary);
+  border-radius: 50%;
+  animation: adjust-spin 0.8s linear infinite;
+}
+
+@keyframes adjust-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.adjust-loader-title {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.adjust-loader-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  min-height: 18px;
+}
+
+.adjust-loader-track {
+  height: 2px;
+  border-radius: 999px;
+  background: var(--color-bg-secondary);
+  overflow: hidden;
+}
+
+.adjust-loader-bar {
+  display: block;
+  height: 100%;
+  width: 40%;
+  border-radius: 999px;
+  background: var(--color-primary);
+  animation: adjust-slide 1.4s ease-in-out infinite;
+}
+
+@keyframes adjust-slide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(350%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .adjust-spinner,
+  .adjust-loader-bar {
+    animation: none;
+  }
 }
 
 .typing-dots {

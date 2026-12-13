@@ -60,6 +60,9 @@ class PendingTaskOut(BaseModel):
     scheduled_date: date
     scheduled_time: str | None
     duration_minutes: int | None
+    # 口味标签与纯菜名。聊天卡上也要显示辣度，缺了这两项前端拿到 undefined
+    taste: str | None = None
+    dish_name: str | None = None
 
 
 class PendingVersionOut(BaseModel):

@@ -405,6 +405,9 @@ export interface PlanPendingTask {
   scheduled_date: string
   scheduled_time: string | null
   duration_minutes: number | null
+  /** 口味标签，只有三餐任务有。聊天卡上也要显示，让用户不点开就知道辣不辣 */
+  taste?: string | null
+  dish_name?: string | null
 }
 
 export interface PlanPendingVersion {

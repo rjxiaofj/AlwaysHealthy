@@ -676,6 +676,11 @@ class GraphService:
             "assessment_id": str(ctx.assessment_id) if ctx.assessment_id else None,
             "plan_id": str(ctx.plan_id) if ctx.plan_id else None,
             "plan_version_id": str(ctx.plan_version_id) if ctx.plan_version_id else None,
+            # 这次调整改了什么。没有这几项，聊天里只能写「计划已修改」，
+            # 用户看不出改了哪条，还得自己逐条比对
+            "adjust_changes": values.get("adjust_changes") or [],
+            "adjust_removed": values.get("adjust_removed") or [],
+            "adjust_action": values.get("adjust_action") or "",
         }
         return enriched
 
