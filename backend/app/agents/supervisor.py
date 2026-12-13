@@ -256,6 +256,25 @@ def _parse_duration_token(token: str) -> int | None:
     return value if 7 <= value <= 30 else None
 
 
+def has_explicit_duration(text: str) -> bool:
+    """用户这句话里有没有明确说出周期。
+
+    调整计划时用它判断要不要改周期：用户说「每天晚上7点去健身」，
+    这句话里没有天数，周期必须沿用原计划；直接取 plan_duration_from 的
+    默认值会把 7 天的计划悄悄改成 14 天。
+    """
+    raw = text or ""
+    if re.search(r"\d{1,2}\s*天", raw):
+        return True
+    if re.search(r"[一二两三四五六七八九十]{1,3}\s*天", raw):
+        return True
+    if re.search(r"\d{1,2}\s*(周|星期)", raw):
+        return True
+    if re.search(r"[一二两三四五六七八九十]{1,3}\s*(周|星期)", raw):
+        return True
+    return "两周" in raw or "一个月" in raw
+
+
 def plan_duration_from(text: str, default: int = 14) -> int:
     """从用户原话里读计划周期。
 

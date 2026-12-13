@@ -1,3 +1,4 @@
+import re
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import UUID
@@ -339,6 +340,15 @@ async def shift(
     return version
 
 
+def _is_auto_title(title: str) -> bool:
+    """判断标题是不是系统自动生成的「N天健康管理计划」。
+
+    用户可以在计划页自己改名（PATCH /plans/{id}），改名之后不能再被
+    周期同步覆盖掉——他起的名字比自动标题优先。
+    """
+    return bool(re.fullmatch(r"\d+天健康管理计划", (title or "").strip()))
+
+
 async def revise_draft(
     session: AsyncSession,
     user_id: UUID,
@@ -351,8 +361,22 @@ async def revise_draft(
     if plan is None:
         raise NotFound("计划不存在")
 
+    # 周期变了要同步改标题、天数与结束日期。
+    # 原先 revise_draft 只写版本内容，plan.title 一直是首次生成时那个
+    # 「7天健康管理计划」，用户把周期改成 14 天后标题还写着 7 天。
+    # 只按「N天健康管理计划」这种自动生成的标题改写，
+    # 用户自己改过名的标题不能被覆盖掉
+    draft_duration = draft.get("duration_days")
+    if draft_duration:
+        new_duration = int(draft_duration)
+        if MIN_DURATION <= new_duration <= MAX_DURATION and new_duration != plan.duration_days:
+            plan.duration_days = new_duration
+            plan.end_date = plan.start_date + timedelta(days=new_duration - 1)
+            if _is_auto_title(plan.title):
+                plan.title = f"{new_duration}天健康管理计划"
+
     # 同一计划只能有一个待确认草稿。旧草稿不收敛会一直挂在计划页，
-    # 用户点一下就能把刚改出来的新版本顶回去。
+    # 用户点一下就能把刚改回来的新版本顶回去。
     await _cancel_old_drafts(session, plan.id)
 
     version_no = await repo.next_version_no(session, plan.id)

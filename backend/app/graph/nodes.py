@@ -67,7 +67,11 @@ async def supervisor_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]
         "current_stage": "supervisor",
     }
     if intent in ("assessment", "plan_create", "plan_adjust"):
-        update["plan_duration_days"] = supervisor.plan_duration_from(text)
+        # 调整时只有用户明确说了新周期才改。用户说「每天晚上7点去健身」，
+        # 这句话里没有天数，直接取默认值会把 7 天的计划悄悄改成 14 天，
+        # 标题也跟着变成「14天健康管理计划」——用户根本没要求改周期
+        if intent != "plan_adjust" or supervisor.has_explicit_duration(text):
+            update["plan_duration_days"] = supervisor.plan_duration_from(text)
         # 用户原话里的目标（增肌/减脂）要一路带到餐食生成，不能只写在计划卡上
         goal = supervisor.plan_goal_from(text)
         if goal:
@@ -739,7 +743,10 @@ async def adjust_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
         {**item, "evidence_sources": [], "cautions": item.get("cautions", [])}
         for item in latest["recommendations"]
     ]
-    duration = int(state.get("plan_duration_days", 14))
+    # 周期优先取原计划的真实周期。用户只说改时间时，state 里没有周期，
+    # 取默认 14 天会把 7 天的计划改成 14 天，标题也跟着变
+    original_duration = (existing or {}).get("duration_days")
+    duration = int(state.get("plan_duration_days") or original_duration or 14)
 
     # 拿当前版本的任务（优先待确认版本：连续调整时应该基于上一次的编辑结果累加，
     # 而不是每次都从已生效的旧版重来，否则前一次改动会被抹掉）

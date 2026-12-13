@@ -203,3 +203,17 @@
 ## 聊天卡也要显示口味标签
 
 `PendingTaskOut` 与前端 `PlanPendingTask` 都要有 `taste` / `dish_name`。少一边时前端拿到 undefined，tsc 与 pytest 都不报错，只有契约测试能抓到。
+
+## 标题与周期要跟实际周期一致
+
+`plan.title` 只在首次生成时按当时的周期写死（`plan.build` 的 `f"{duration_days}天健康管理计划"`），`revise_draft` 完全不碰它。用户把 7 天计划调成 14 天，标题还写着「7天健康管理计划」。
+
+修的时候发现更严重的一层：`supervisor_node` 对 `plan_adjust` 也会调 `plan_duration_from(text)`，而这个函数在句子里没有天数时返回**默认 14 天**。用户说「每天晚上7点要去健身」，周期就被悄悄改成 14 天——这才是截图里标题变 14 天的真正原因，不是标题没同步，是周期被改了。
+
+两处都要修：
+
+1. `supervisor_node`：`plan_adjust` 时只有 `has_explicit_duration(text)` 为真才覆盖周期。用户没说天数就必须沿用原计划。
+2. `adjust_node`：周期取 `state.plan_duration_days or existing["duration_days"]`，不能直接取默认值。
+3. `revise_draft`：周期真的变了时同步 `title` / `duration_days` / `end_date`。
+
+**改写标题要有边界**：只改 `_is_auto_title()` 判定为真的（正则 `^\d+天健康管理计划$`）。用户通过 `PATCH /plans/{id}/title` 自己改过名的，「我的增肌备战计划」不能被周期同步覆盖——他起的名字优先。
