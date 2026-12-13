@@ -81,24 +81,34 @@ def test_dish_weight_baseline():
     assert taste.dish_weight("清蒸鲈鱼") == 1.0
 
 
-def test_dish_weight_loved_boosts():
-    """好评菜权重更高，但要封顶，避免一道菜永远霸榜。"""
-    assert taste.dish_weight("红烧肉", {"红烧肉": 1}) == 1.4
-    assert taste.dish_weight("红烧肉", {"红烧肉": 2}) == 1.8
-    # 好评很多次也不会无限涨
-    assert taste.dish_weight("红烧肉", {"红烧肉": 10}) == 2.2
+def test_dish_weight_loved_boosts_gently():
+    """好评只加一点权重，用户要的是「偶尔出现」而不是「多排几次」。
+
+    加分做大的话，一道被夸过的菜会挤掉同类其他菜，几天内反复上桌反而腻。
+    """
+    assert taste.dish_weight("红烧肉", {"红烧肉": 1}) == 1.15
+    assert taste.dish_weight("红烧肉", {"红烧肉": 2}) == 1.3
+    # 好评很多次也有封顶
+    assert taste.dish_weight("红烧肉", {"红烧肉": 10}) == 1.45
 
 
-def test_dish_weight_recency_penalty_is_lighter_for_loved():
-    """刚吃过都要扣分，但好评菜扣得更轻。
+def test_dish_weight_recency_keeps_loved_dish_out():
+    """刚吃过的好评菜要排不过没吃过的新菜。
 
-    用户说过好吃的东西连吃两天不至于反感，普通菜连吃两天就会烦。
+    这是「偶尔出现」的关键：夸过不等于可以连着吃。刚吃过之后权重掉到
+    普通新菜以下，系统自然会先安排别的菜，隔几天才轮到它。
     """
     plain = taste.dish_weight("清蒸鲈鱼", recently_eaten=["清蒸鲈鱼"])
     loved = taste.dish_weight("红烧肉", {"红烧肉": 2}, recently_eaten=["红烧肉"])
-    assert plain == 0.4
-    assert loved == 1.5
-    assert loved > plain + 0.5
+    fresh = taste.dish_weight("清蒸鲈鱼")
+
+    assert plain == 0.5
+    # 浮点相加有误差（1.0 + 0.3 - 0.35），用近似比较
+    assert round(loved, 2) == 0.95
+    # 刚吃过的好评菜不如一道没吃过的新菜
+    assert loved < fresh
+    # 但仍高于刚吃过的普通菜（说明它没被彻底压死）
+    assert loved > plain
 
 
 def test_dish_weight_banned_is_zero():
@@ -149,6 +159,18 @@ def test_normalize_taste_converges_to_enum():
     assert taste.normalize_taste("") is None
 
 
+def test_loved_dish_prompt_says_occasionally():
+    """提示词要明确说「偶尔一次」，不能说「提高出现频率」。
+
+    模型对具体指令的执行率高于模糊倾向，「提高频率」会被理解成尽量多排。
+    """
+    lines = taste.profile_to_prompt_lines({"loved_dishes": {"红烧肉": 3}})
+    joined = "\n".join(lines)
+    assert "偶尔" in joined
+    assert "最多出现一次" in joined
+    assert "提高出现频率" not in joined
+
+
 def test_profile_to_prompt_lines_are_actionable():
     """档案转提示词要给可执行指令，不是原始评价的堆砌。"""
     profile = {
@@ -171,3 +193,19 @@ def test_profile_to_prompt_lines_are_actionable():
 def test_profile_to_prompt_lines_empty():
     assert taste.profile_to_prompt_lines(None) == []
     assert taste.profile_to_prompt_lines({}) == []
+
+def test_kept_dish_threshold_excludes_recently_eaten():
+    """刚吃过的好评菜不该进「可以再排」的候选。
+
+    阈值压到 1.0 的话，夸过一次的菜会长期占一个名额，把新菜的花样挤掉。
+    这里复现 taste_service 的筛选条件：权重必须明显高于普通菜。
+    """
+    loved = {"红烧肉": 2}
+
+    fresh_weight = taste.dish_weight("红烧肉", loved)
+    recent_weight = taste.dish_weight("红烧肉", loved, recently_eaten=["红烧肉"])
+
+    # 没吃过：进候选
+    assert fresh_weight > 1.05
+    # 刚吃过：不进候选，等隔几天再说
+    assert recent_weight < 1.05

@@ -216,9 +216,14 @@ def dish_weight(
 ) -> float:
     """算一道菜的排序权重。
 
-    基准 1.0。好评每出现一次加 0.4（封顶 +1.2，避免一道菜永远霸榜）；
-    最近吃过的扣分，但好评菜的扣分更轻——用户说过好吃的东西，
-    连吃两天不至于反感，普通菜连吃两天就会烦。
+    基准 1.0。好评的加分刻意做小：每出现一次只加 0.15，封顶 +0.45。
+    用户要的是「偶尔出现就好」，不是「多排几次」——加分太大时，
+    一道被夸过的菜会挤掉同类的其他菜，几天内反复上桌，反而腻。
+
+    最近的重复惩罚比加分更重（0.5），所以好评菜刚吃过之后仍然排不进来，
+    要等一两天才重新有机会。好评与普通菜的惩罚只差 0.15：
+    好吃不等于可以连着吃。
+
     「不想再吃」直接归零，不参与排序。
     """
     weight = 1.0
@@ -228,11 +233,12 @@ def dish_weight(
 
     likes = int((loved_dishes or {}).get(dish_name, 0))
     if likes:
-        weight += min(likes * 0.4, 1.2)
+        weight += min(likes * 0.15, 0.45)
 
     if recently_eaten and dish_name in set(recently_eaten):
-        # 好评菜的冷却惩罚减半
-        penalty = 0.3 if likes else 0.6
+        # 刚吃过就扣分。好评菜的惩罚只轻一点（0.35 vs 0.5），
+        # 不足以让它连着两天出现
+        penalty = 0.35 if likes else 0.5
         weight -= penalty
 
     # 天数越久越该重新出现：超过 10 天给一点补偿，避免长期被埋没
@@ -261,7 +267,10 @@ def profile_to_prompt_lines(profile: dict[str, Any] | None) -> list[str]:
     if loves:
         top = sorted(loves.items(), key=lambda item: -int(item[1]))[:5]
         names = "、".join(name for name, _ in top)
-        lines.append(f"用户明确说过好吃的菜：{names}。同类的菜可以提高出现频率，但一道菜一周内不要超过两次。")
+        lines.append(
+            f"用户明确说过好吃的菜：{names}。这些菜偶尔安排一次即可，"
+            "不要因为用户夸过就反复排——一份计划里最多出现一次，隔几天再轮到。"
+        )
 
     banned = profile.get("banned_dishes") or []
     if banned:

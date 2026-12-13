@@ -188,10 +188,13 @@ async def build_generation_inputs(
             banned_dishes=banned,
             recently_eaten=recently,
         )
-        # 权重高的才建议再排。刚吃过的低权重菜不再主动推，避免又端回来
-        if weight >= 1.0:
+        # 只有明显高于普通菜（1.0）的才主动推荐。用户要的是「偶尔出现」，
+        # 阈值压到 1.0 的话，一道菜被夸过一次就会长期占一个名额，
+        # 把新菜的花样挤掉
+        if weight > 1.05:
             kept.append(dish)
-    return profile, kept[:8]
+    # 只给模型两三个候选：给太多等于又让它反复排这几道
+    return profile, kept[:3]
 
 
 async def update_spice_preference(

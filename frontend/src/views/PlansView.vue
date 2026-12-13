@@ -737,7 +737,7 @@ function toggleTaste(task: Task) {
 
 // 反馈后的提示要说明具体影响，不能统一说「已记下」
 function tasteFeedbackMessage(verdict: string, affectedStyle: string | null): string {
-  if (verdict === 'good') return '已记下，这道菜以后会多安排'
+  if (verdict === 'good') return '已记下，以后会偶尔安排这道菜'
   if (verdict === 'never_again') return '已记下，这道菜不会再出现'
   if (verdict === 'salty') {
     return affectedStyle
