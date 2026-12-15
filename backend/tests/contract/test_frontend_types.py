@@ -39,13 +39,7 @@ from app.schemas.health import (
     UserOut,
 )
 from app.schemas.plan import AdjustmentOut, PendingTaskOut, PendingVersionOut, PlanOut, TaskOut, VersionOut
-from app.schemas.report import (
-    ReportRecordAnalysisMetricOut,
-    ReportRecordAnalysisOut,
-    ReportRecordAnalysisProfileOut,
-    ReportRecordDetailOut,
-    ReportRecordOut,
-)
+from app.schemas.report import ReportRecordDetailOut, ReportRecordOut
 from app.schemas.tracking import SummaryOut, TrendOut, TrendPoint
 from app.schemas.wearable import PendingMetricOut, WearableDeviceOut, WearableStatusOut, WearableSyncOut
 from tests.helpers import activate_plan
@@ -132,9 +126,6 @@ MAPPED: dict[str, type[BaseModel]] = {
     "ReportDetail": ReportOut,
     "ReportRecord": ReportRecordOut,
     "ReportRecordDetail": ReportRecordDetailOut,
-    "ReportRecordAnalysis": ReportRecordAnalysisOut,
-    "ReportRecordAnalysisMetric": ReportRecordAnalysisMetricOut,
-    "ReportRecordAnalysisProfile": ReportRecordAnalysisProfileOut,
     "Reminder": ReminderOut,
     "FileItem": FileOut,
     "Trend": TrendOut,
@@ -163,6 +154,8 @@ NO_MODEL: dict[str, str] = {
     "ExtractedDocument": "file_service 拼 dict，需要上传 PDF，见 tests/api/test_document_extract.py",
     "ExtractedField": "同上",
     "ExtractedProfileField": "file_service.get_extracted 拼 dict，同 ExtractedDocument",
+    "RecordAnalysis": "report_analysis_service._parse_analysis 解析模型输出后拼 dict，结构随模型返回浮动",
+    "RecordAnalysisSection": "同上，sections 的一条",
     "ConfirmationPayload": "SSE 事件里的确认卡片，不经过模型序列化",
     "HistoryCandidate": "确认卡 summary.items 的一条，由 graph 节点拼 dict，随 SSE 下发不进模型",
     "ServiceStatus": "GET /health/services 在端点里直接拼 dict，运行时见 test_admin_service_status_keys",

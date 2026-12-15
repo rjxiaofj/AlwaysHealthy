@@ -15,7 +15,7 @@ from app.graph.deps import GraphDeps
 from app.graph.main_graph import build_main_graph
 from app.repositories import chat as chat_repo
 from app.repositories import plan as plan_repo
-from app.services import assessment_service, conversation_service, plan_service, profile_service, report_service
+from app.services import assessment_service, change_card_service, conversation_service, plan_service, profile_service, report_service
 from app.agents import supervisor
 from app.integrations.vision_client import get_vision
 
@@ -242,9 +242,17 @@ class GraphService:
                 conversation = await conversation_service.get_conversation(session, user_id, run.conversation_id)
                 if payload.approval_type == "plan" and payload.decision == "approve":
                     await plan_service.approve(session, user_id, payload.business_id, payload.version_id)
+                    # 确认后把对应的改动卡标成已生效，用户回看时才知道那一版最后怎么了。
+                    # 卡片是消息不是 run，这一步漏了会永远停在「等待确认」
+                    await change_card_service.update_plan_change_status(
+                        session, conversation.id, payload.version_id, "approved"
+                    )
                 elif payload.approval_type == "plan" and payload.decision == "reject":
                     if payload.business_id and payload.version_id:
                         await plan_service.reject_version(session, user_id, payload.business_id, payload.version_id)
+                        await change_card_service.update_plan_change_status(
+                            session, conversation.id, payload.version_id, "rejected"
+                        )
             except Exception as exc:
                 # 抢占已落库，前置校验失败要把 run 收口，不能留一条没人跑的 running
                 log.warning("resume precheck failed run_id=%s err=%s", run_id, exc)
@@ -400,13 +408,22 @@ class GraphService:
             session.add(profile)
             await session.flush()
 
+        # 补丁里带了纠正字段时，才按「前后值」逐个记账；日常采集不逐字段比对，
+        # 否则画像本来就一直在补，每轮都会冒一张「已更正」卡
+        corrections_requested = bool(update.get("profile_corrections"))
+
         changed = False
+        applied: dict[str, tuple[Any, Any]] = {}
         for field in ("sex", "height_cm", "weight_kg", "waist_cm"):
             value = snapshot.get(field)
             if value is not None and getattr(profile, field) != value:
+                if corrections_requested:
+                    applied[field] = (getattr(profile, field), value)
                 setattr(profile, field, value)
                 changed = True
         if snapshot.get("age") and not profile.birth_date and profile.age_years != int(snapshot["age"]):
+            if corrections_requested:
+                applied["age"] = (profile.age_years, int(snapshot["age"]))
             profile.age_years = int(snapshot["age"])
             changed = True
 
@@ -429,11 +446,24 @@ class GraphService:
             "vegetable_servings",
         ):
             if snapshot.get(key) is not None and lifestyle.get(key) != snapshot[key]:
+                if corrections_requested:
+                    applied[key] = (lifestyle.get(key), snapshot[key])
                 lifestyle[key] = snapshot[key]
                 changed = True
         profile.lifestyle = lifestyle
         if changed:
             profile.profile_version = (profile.profile_version or 1) + 1
+
+        # 用户在画像确认卡上点「需要补充」并写了纠正值：对话里补一张「答案已更正」卡。
+        # 字段以这里实际落库的为准——nodes 侧抽出来的字段可能只进评估快照、不进档案表
+        if corrections_requested:
+            corrections = [
+                {"field": field, "before": before, "after": after}
+                for field, (before, after) in applied.items()
+                if before is not None and before != after
+            ]
+            if corrections:
+                await change_card_service.record_answer_revision(session, ctx.conversation, corrections)
 
         # 过敏源：collect_node 抽出的增删在这里落成既往史 allergy 记录。
         # 先删后加，保证「对花生过敏，现在不过敏了」这种同句翻转最终只留移除。
@@ -472,6 +502,7 @@ class GraphService:
                 target = await self._active_plan_of(ctx.conversation.user_id)
             if target is not None:
                 ctx.plan_id = target
+                old_version_id = await self._current_version_of(session, target)
                 version = await plan_service.revise_draft(
                     session,
                     ctx.conversation.user_id,
@@ -480,12 +511,29 @@ class GraphService:
                     draft.get("change_reason") or "用户要求调整",
                 )
                 ctx.plan_version_id = version.id
+                await change_card_service.record_plan_change(
+                    session,
+                    ctx.conversation,
+                    target,
+                    old_version_id,
+                    version.id,
+                    draft.get("change_reason") or "用户要求调整",
+                )
                 return
             plan = await plan_service.persist_draft(session, ctx.conversation.user_id, draft, ctx.assessment_id)
             ctx.plan_id = plan.id
             ctx.plan_version_id = plan.current_version_id
+            await change_card_service.record_plan_change(
+                session,
+                ctx.conversation,
+                plan.id,
+                None,
+                plan.current_version_id,
+                "首次生成",
+            )
             return
         # 已存在计划时是用户要求修改，生成新版本而不是再建一份计划
+        old_version_id = await self._current_version_of(session, ctx.plan_id)
         version = await plan_service.revise_draft(
             session,
             ctx.conversation.user_id,
@@ -494,6 +542,14 @@ class GraphService:
             draft.get("change_reason") or "用户要求调整",
         )
         ctx.plan_version_id = version.id
+        await change_card_service.record_plan_change(
+            session,
+            ctx.conversation,
+            ctx.plan_id,
+            old_version_id,
+            version.id,
+            draft.get("change_reason") or "用户要求调整",
+        )
 
     async def _active_plan_of(self, user_id: UUID) -> UUID | None:
         """这个账号当前有没有执行中的计划。
@@ -579,6 +635,7 @@ class GraphService:
                 target = UUID(target_raw) if target_raw else await self._active_plan_of(ctx.conversation.user_id)
                 if target is not None:
                     ctx.plan_id = target
+                    old_version_id = await self._current_version_of(session, target)
                     version = await plan_service.revise_draft(
                         session,
                         ctx.conversation.user_id,
@@ -587,8 +644,24 @@ class GraphService:
                         values["plan_draft"].get("change_reason") or "用户要求调整",
                     )
                     ctx.plan_version_id = version.id
+                    await change_card_service.record_plan_change(
+                        session,
+                        ctx.conversation,
+                        target,
+                        old_version_id,
+                        version.id,
+                        values["plan_draft"].get("change_reason") or "用户要求调整",
+                    )
                 else:
                     ctx.plan_id, ctx.plan_version_id = await self._persist_plan_for_interrupt(session, ctx, values)
+                    await change_card_service.record_plan_change(
+                        session,
+                        ctx.conversation,
+                        ctx.plan_id,
+                        None,
+                        ctx.plan_version_id,
+                        "首次生成",
+                    )
             elif ctx.plan_id and ctx.assessment_id:
                 plan = await plan_repo.plan_of(session, ctx.conversation.user_id, ctx.plan_id)
                 if plan and plan.assessment_id is None:
@@ -603,8 +676,20 @@ class GraphService:
             "assessment_id": str(ctx.assessment_id) if ctx.assessment_id else None,
             "plan_id": str(ctx.plan_id) if ctx.plan_id else None,
             "plan_version_id": str(ctx.plan_version_id) if ctx.plan_version_id else None,
+            # 这次调整改了什么。没有这几项，聊天里只能写「计划已修改」，
+            # 用户看不出改了哪条，还得自己逐条比对
+            "adjust_changes": values.get("adjust_changes") or [],
+            "adjust_removed": values.get("adjust_removed") or [],
+            "adjust_action": values.get("adjust_action") or "",
         }
         return enriched
+
+    async def _current_version_of(self, session, plan_id: UUID) -> UUID | None:
+        """计划当前指向的版本。新草稿生成前先记下来，用来算改动前后差异。"""
+        from app.db.models import HealthPlan
+
+        row = await session.get(HealthPlan, plan_id)
+        return row.current_version_id if row else None
 
     async def _persist_plan_for_interrupt(self, session, ctx: RunContext, values: dict[str, Any]):
         plan = await plan_service.persist_draft(

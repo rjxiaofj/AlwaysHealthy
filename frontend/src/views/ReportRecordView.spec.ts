@@ -13,13 +13,16 @@ const mocks = vi.hoisted(() => ({
   updateRecord: vi.fn(),
   deleteRecord: vi.fn(),
   uploadRecordFile: vi.fn(),
-  analyzeRecord: vi.fn(),
   attachRecordFile: vi.fn(),
   detachRecordFile: vi.fn(),
   filePreviewUrl: vi.fn(),
   files: vi.fn(),
   reparseFile: vi.fn(),
   deleteFile: vi.fn(),
+  parseRecordFile: vi.fn(),
+  analyzeRecord: vi.fn(),
+  clearRecordAnalysis: vi.fn(),
+  extracted: vi.fn(),
 }))
 
 const routeState = vi.hoisted(() => ({ params: { id: 'rec1' } as Record<string, unknown> }))
@@ -40,15 +43,18 @@ vi.mock('@/api', () => ({
     updateRecord: mocks.updateRecord,
     deleteRecord: mocks.deleteRecord,
     uploadRecordFile: mocks.uploadRecordFile,
-    analyzeRecord: mocks.analyzeRecord,
     attachRecordFile: mocks.attachRecordFile,
     detachRecordFile: mocks.detachRecordFile,
     filePreviewUrl: mocks.filePreviewUrl,
+    parseRecordFile: mocks.parseRecordFile,
+    analyzeRecord: mocks.analyzeRecord,
+    clearRecordAnalysis: mocks.clearRecordAnalysis,
   },
   profileApi: {
     files: mocks.files,
     reparseFile: mocks.reparseFile,
     deleteFile: mocks.deleteFile,
+    extracted: mocks.extracted,
   },
 }))
 
@@ -88,11 +94,12 @@ function detail(overrides: Record<string, unknown> = {}) {
     record_date: '2026-11-20',
     note: '社区医院年度体检',
     file_count: 2,
-    parse_summary: '2 份文件均已识别',
+    parse_summary: '全部已识别',
     created_at: '2026-11-20T08:00:00Z',
     updated_at: '2026-11-20T08:00:00Z',
     files: [pdfFile, imageFile],
-    analysis: null,
+    ai_analysis: null,
+    ai_analyzed_at: null,
     ...overrides,
   }
 }
@@ -103,13 +110,16 @@ beforeEach(() => {
   mocks.updateRecord.mockReset()
   mocks.deleteRecord.mockReset()
   mocks.uploadRecordFile.mockReset()
-  mocks.analyzeRecord.mockReset()
   mocks.attachRecordFile.mockReset()
   mocks.detachRecordFile.mockReset()
   mocks.filePreviewUrl.mockReset().mockReturnValue('/api/v1/files/f2/preview')
   mocks.files.mockReset().mockResolvedValue([])
   mocks.reparseFile.mockReset()
   mocks.deleteFile.mockReset()
+  mocks.parseRecordFile.mockReset()
+  mocks.analyzeRecord.mockReset()
+  mocks.clearRecordAnalysis.mockReset()
+  mocks.extracted.mockReset()
   vi.stubGlobal('confirm', vi.fn().mockReturnValue(true))
 })
 
@@ -121,7 +131,7 @@ describe('报告记录详情', () => {
     expect(wrapper.text()).toContain('2026 年 11 月体检')
     expect(wrapper.text()).toContain('检查日期 2026-11-20')
     expect(wrapper.text()).toContain('2 份文件')
-    expect(wrapper.text()).toContain('2 份文件均已识别')
+    expect(wrapper.text()).toContain('全部已识别')
     expect(wrapper.text()).toContain('社区医院年度体检')
   })
 
@@ -204,45 +214,6 @@ describe('报告记录详情', () => {
     expect(mocks.attachRecordFile).toHaveBeenCalledWith('rec1', 'f9')
   })
 
-  it('没有逐张重新识别按钮，支持点击 AI 分析按钮一键全部分析', async () => {
-    const analyzed = detail({
-      analysis: {
-        status: 'completed',
-        analyzed_at: '2026-12-15T05:00:00Z',
-        summary: '已完成全部 2 份文件的汇总分析',
-        highlights: ['主要提取指标：收缩压 128mmHg'],
-        suggestions: ['定期复测关键指标'],
-        metrics: [
-          {
-            metric_code: 'systolic_bp',
-            label: '收缩压',
-            unit: 'mmHg',
-            value: 128,
-            raw: '收缩压 128',
-            source_filename: '体检报告.pdf',
-          },
-        ],
-        profile_fields: [],
-        file_count: 2,
-        parsed_count: 2,
-        failed_count: 0,
-      },
-    })
-    mocks.analyzeRecord.mockResolvedValue(analyzed)
-    const wrapper = mountRecord()
-    await flushPromises()
-
-    expect(wrapper.text()).not.toContain('重新识别')
-    const btn = wrapper.find('[data-testid="ai-analyze-button"]')
-    expect(btn.exists()).toBe(true)
-    await btn.trigger('click')
-    await flushPromises()
-
-    expect(mocks.analyzeRecord).toHaveBeenCalledWith('rec1', false)
-    expect(wrapper.text()).toContain('已完成全部 2 份文件的汇总分析')
-    expect(wrapper.text()).toContain('收缩压')
-  })
-
   it('移出文件要确认，取消就不发请求', async () => {
     const wrapper = mountRecord()
     await flushPromises()
@@ -262,5 +233,142 @@ describe('报告记录详情', () => {
     await flushPromises()
     expect(mocks.deleteRecord).toHaveBeenCalledWith('rec1')
     expect(push).toHaveBeenCalledWith('/reports')
+  })
+})
+
+/**
+ * 上传与识别彻底分开：
+ * 1) 上传立即返回 pending，不再等模型；
+ * 2) 识别是单独按钮触发的动作；
+ * 3) 分析结果从记录上读，不会因为刷新或重新识别被冲掉。
+ */
+describe('先上传、后识别、再分析', () => {
+  const pendingFile = {
+    id: 'f3',
+    original_filename: '新体检单.pdf',
+    mime_type: 'application/pdf',
+    file_size: 1024 * 1024,
+    parse_status: 'pending',
+    created_at: '2026-12-13T08:00:00Z',
+    report_record_id: 'rec1',
+  }
+
+  it('待识别文件不展示逐张「AI 识别」按钮，提供一键「AI 分析」按钮', async () => {
+    mocks.recordDetail.mockResolvedValue(
+      detail({ files: [pendingFile], file_count: 1, parse_summary: '全部待识别' }),
+    )
+    const wrapper = mountRecord()
+    await flushPromises()
+
+    const text = wrapper.text()
+    expect(text).toContain('待识别')
+    expect(wrapper.findAll('button').some((b) => b.text() === 'AI 识别')).toBe(false)
+    expect(wrapper.find('[data-testid="ai-analyze-button"]').text()).toBe('AI 分析')
+  })
+
+  it('点「AI 分析」自动先识别全部待识别文件，再调综合分析接口', async () => {
+    mocks.recordDetail
+      .mockResolvedValueOnce(detail({ files: [pendingFile], file_count: 1, parse_summary: '全部待识别' }))
+      .mockResolvedValue(detail({ files: [{ ...pendingFile, parse_status: 'parsed' }], file_count: 1, parse_summary: '全部已识别' }))
+    mocks.parseRecordFile.mockResolvedValue({ id: 'f3', parse_status: 'parsed', parse_message: '识别出 2 项指标' })
+    mocks.analyzeRecord.mockResolvedValue({ summary: 'ok', sections: [] })
+    const wrapper = mountRecord()
+    await flushPromises()
+
+    await wrapper.find('[data-testid="ai-analyze-button"]').trigger('click')
+    await flushPromises()
+
+    expect(mocks.parseRecordFile).toHaveBeenCalledWith('rec1', 'f3')
+    expect(mocks.analyzeRecord).toHaveBeenCalledWith('rec1')
+    expect(mocks.uploadRecordFile).not.toHaveBeenCalled()
+  })
+
+  it('待识别文件也可直接点击「AI 分析」一键全部分析（不再禁用）', async () => {
+    mocks.recordDetail.mockResolvedValue(
+      detail({ files: [pendingFile], file_count: 1, parse_summary: '全部待识别' }),
+    )
+    const wrapper = mountRecord()
+    await flushPromises()
+
+    const analyze = wrapper.find('[data-testid="ai-analyze-button"]')
+    expect(analyze.exists()).toBe(true)
+    expect(analyze.attributes('disabled')).toBeUndefined()
+  })
+
+  it('已有分析时渲染摘要与小节，不是每次打开重算', async () => {
+    mocks.recordDetail.mockResolvedValue(
+      detail({
+        ai_analysis: {
+          summary: '本次资料共 2 项指标，收缩压偏高。',
+          sections: [
+            { heading: '需要关注的指标', paragraphs: ['收缩压 150 mmHg 高于常见参考范围。'], items: ['复查血压'] },
+          ],
+          metric_count: 2,
+          profile_field_count: 1,
+          generated_at: '2026-12-13T08:30:00Z',
+        },
+        ai_analyzed_at: '2026-12-13T08:30:00Z',
+      }),
+    )
+    const wrapper = mountRecord()
+    await flushPromises()
+
+    const text = wrapper.text()
+    expect(text).toContain('本次资料共 2 项指标，收缩压偏高。')
+    expect(text).toContain('需要关注的指标')
+    expect(text).toContain('收缩压 150 mmHg')
+    expect(text).toContain('复查血压')
+    expect(text).toContain('2 项指标')
+    expect(text).toContain('重新 AI 分析')
+    // 只读快照，不该在挂载时自动调分析接口
+    expect(mocks.analyzeRecord).not.toHaveBeenCalled()
+  })
+
+  it('点「AI 分析」调接口并刷新记录', async () => {
+    mocks.recordDetail.mockResolvedValue(
+      detail({
+        ai_analysis: null,
+      }),
+    )
+    mocks.analyzeRecord.mockResolvedValue({ summary: 'ok', sections: [] })
+    const wrapper = mountRecord()
+    await flushPromises()
+
+    await wrapper.find('[data-testid="ai-analyze-button"]').trigger('click')
+    await flushPromises()
+
+    expect(mocks.analyzeRecord).toHaveBeenCalledWith('rec1')
+  })
+
+  it('清除分析只清结果，不动文件', async () => {
+    mocks.recordDetail.mockResolvedValue(
+      detail({
+        ai_analysis: { summary: '旧分析', sections: [], metric_count: 1 },
+        ai_analyzed_at: '2026-12-13T08:30:00Z',
+      }),
+    )
+    mocks.clearRecordAnalysis.mockResolvedValue(null)
+    const wrapper = mountRecord()
+    await flushPromises()
+
+    await wrapper.findAll('button').find((b) => b.text() === '清除')!.trigger('click')
+    await flushPromises()
+
+    expect(mocks.clearRecordAnalysis).toHaveBeenCalledWith('rec1')
+    expect(mocks.deleteFile).not.toHaveBeenCalled()
+  })
+
+  it('上传后提示去点识别，而不是假装已经识别完', async () => {
+    const wrapper = mountRecord()
+    await flushPromises()
+    mocks.uploadRecordFile.mockResolvedValue({ id: 'f9', original_filename: 'a.pdf', parse_status: 'pending', parse_message: null })
+
+    const input = wrapper.find('input[type="file"]')
+    Object.defineProperty(input.element, 'files', { value: [new File(['%PDF'], 'a.pdf', { type: 'application/pdf' })] })
+    await input.trigger('change')
+    await flushPromises()
+
+    expect(mocks.uploadRecordFile).toHaveBeenCalled()
+    expect(mocks.parseRecordFile).not.toHaveBeenCalled()
   })
 })

@@ -36,6 +36,25 @@ safety -> supervisor -> collect -> validate -> review_profile -> assess
 - 修改请求要真正作用到草稿：反馈里有明确的每日任务上限时，`plan.build` 按上限重算任务结构；做不到的口径（例如「换个时间段」）写进 `change_reason` 并在回复里说明只调整了哪些部分，不假装改过。
 - 修改轮次用尽后停在待确认，不冒充已生效。回复要说清楚「已按最近一版生成，还需要你确认」，不能写「计划已确认」。
 
+## 修改记录卡
+
+每次计划改版、档案更正，都要在对话里落一条 `message_type='change_card'` 的消息，meta 存当时的 diff 快照。前端 `ChangeCard.vue` 按 meta 画卡。
+
+为什么存快照不存版本 id：旧草稿会被 `_cancel_old_drafts` 标成 cancelled，任务也可能被删。事后对比算不回当时那一版。
+
+写入点四处，缺一处就会有改动在历史里查不到：
+
+| 位置 | 触发 |
+|---|---|
+| `_enrich_interrupt` | 弹确认卡前落计划草稿（真正的落库入口） |
+| `_save_plan` | 节点直写路径 |
+| `resume_run` | 对话里确认 / 放弃计划后改卡片状态 |
+| `plans.py` 的 approve / reject | 计划页 REST 确认 / 放弃，按 version_id 反查卡片 |
+
+`record_plan_change` 内部按 `to_version_id` 去重，`_save_plan` 与 `_enrich_interrupt` 同时触达也只写一条。
+
+档案更正卡只在 `collect_node` 带 `profile_corrections` 时出，且字段以 `_save_profile` 实际写进档案表的为准——评估快照里有的血压、血糖不落档案表，不能算「已更正」。
+
 ## SSE
 
 - 事件白名单在 `app/core/sse.py`。新增事件必须同时改前端 `src/api/stream.ts` 的解析。

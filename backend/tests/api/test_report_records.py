@@ -80,7 +80,20 @@ async def test_upload_pptx_into_record(client, auth, session) -> None:
     data = detail.json()["data"]
     assert data["file_count"] == 1
     assert data["files"][0]["original_filename"] == "report.pptx"
-    assert data["parse_summary"] == "1 份文件均已识别"
+    # 上传只落盘不解析，识别要用户显式触发
+    assert data["files"][0]["parse_status"] == "pending"
+    assert data["parse_summary"] == "全部待识别"
+
+    parsed = await client.post(
+        f"/api/v1/reports/records/{record_id}/files/{data['files'][0]['id']}/parse",
+        headers=auth,
+        json={},
+    )
+    assert parsed.status_code == 200, parsed.text
+    detail = await client.get(f"/api/v1/reports/records/{record_id}", headers=auth)
+    data = detail.json()["data"]
+    assert data["files"][0]["parse_status"] == "parsed"
+    assert data["parse_summary"] == "全部已识别"
 
 
 async def test_upload_rejects_unknown_record(client, auth) -> None:
@@ -161,65 +174,3 @@ def test_mime_column_fits_office_types() -> None:
 
     # 文件头签名表里不能有两个扩展名撞同一个 MIME 之外的笔误，顺手核一遍长度上限
     assert longest == len("application/vnd.openxmlformats-officedocument.presentationml.presentation")
-
-
-async def test_batch_upload_deferred_then_analyze_all(client, auth) -> None:
-    """报告中心多文件先以 auto_parse=false 传完，再一键 AI 分析整条记录。"""
-    created = await _record(client, auth, title="11.26 体检")
-    record_id = created.json()["data"]["id"]
-
-    from pptx import Presentation
-    import io
-
-    def make_pptx(text: str) -> bytes:
-        prs = Presentation()
-        slide = prs.slides.add_slide(prs.slide_layouts[5])
-        slide.shapes.title.text = text
-        buf = io.BytesIO()
-        prs.save(buf)
-        return buf.getvalue()
-
-    for idx, text in enumerate(("收缩压 128 舒张压 82", "空腹血糖 5.4 mmol/L"), start=1):
-        resp = await client.post(
-            f"/api/v1/reports/records/{record_id}/files?auto_parse=false",
-            headers=auth,
-            files={
-                "file": (
-                    f"page{idx}.pptx",
-                    make_pptx(text),
-                    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-                )
-            },
-        )
-        assert resp.status_code == 200, resp.text
-        assert resp.json()["data"]["parse_status"] == "pending"
-
-    before = await client.get(f"/api/v1/reports/records/{record_id}", headers=auth)
-    assert before.status_code == 200
-    assert before.json()["data"]["parse_summary"] == "2 份文件待分析"
-    assert before.json()["data"]["analysis"] is None
-
-    analyzed = await client.post(f"/api/v1/reports/records/{record_id}/analyze", headers=auth)
-    assert analyzed.status_code == 200, analyzed.text
-    data = analyzed.json()["data"]
-    assert data["parse_summary"] == "2 份文件均已识别"
-    assert data["analysis"] is not None
-    assert data["analysis"]["file_count"] == 2
-    assert data["analysis"]["parsed_count"] == 2
-    codes = {item["metric_code"] for item in data["analysis"]["metrics"]}
-    assert {"systolic_bp", "diastolic_bp", "fasting_glucose"}.issubset(codes)
-
-    # 详情接口可持久化读回分析结果
-    after = await client.get(f"/api/v1/reports/records/{record_id}", headers=auth)
-    assert after.status_code == 200
-    assert after.json()["data"]["analysis"]["summary"] == data["analysis"]["summary"]
-
-
-async def test_analyze_record_isolated_between_users(client, auth) -> None:
-    created = await _record(client, auth)
-    record_id = created.json()["data"]["id"]
-
-    other_response = await register_user(client, f"u{uuid.uuid4().hex[:10]}", PASSWORD)
-    other = {"Authorization": f"Bearer {other_response.json()['data']['access_token']}"}
-    resp = await client.post(f"/api/v1/reports/records/{record_id}/analyze", headers=other)
-    assert resp.status_code == 404

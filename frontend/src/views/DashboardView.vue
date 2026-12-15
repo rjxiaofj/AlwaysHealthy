@@ -10,6 +10,7 @@ import RiskBadge from '@/components/RiskBadge.vue'
 import { useReminderStore } from '@/stores/reminders'
 import { useToastStore } from '@/stores/toast'
 import { useToday } from '@/utils/today'
+import { pickActivePlan } from '@/views/planLogic'
 
 /**
  * 健康首页：只回答三个问题——我现在风险怎么样、今天要做什么、有没有消息。
@@ -128,7 +129,8 @@ async function load() {
       reminderStore.load().catch(() => undefined),
     ])
     assessment.value = latest
-    const active = plans.find((item) => item.status === 'active') || plans[0]
+    // 只认真正生效中的计划，没有就清空，把空状态露出来
+    const active = pickActivePlan(plans)
     plan.value = active ? await planApi.detail(active.id) : null
   } catch (error) {
     // 不接住的话首屏只剩几个空状态，看着像「我什么都没有」，其实是没读出来

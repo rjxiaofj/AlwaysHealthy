@@ -3,8 +3,19 @@ from uuid import UUID
 
 from langgraph.types import interrupt
 
+from app.core.logging import get_logger
 from app.core.timeutil import business_today
-from app.agents import data_collector, health_tracking, intervention, meal_plan, plan, report, risk_assessment, supervisor
+from app.agents import (
+    data_collector,
+    health_tracking,
+    intervention,
+    meal_plan,
+    plan,
+    plan_adjust,
+    report,
+    risk_assessment,
+    supervisor,
+)
 from app.agents.emergency_response import render_emergency
 from app.agents.emergency_router import get_router
 from app.agents.profile_validator import validate as validate_profile
@@ -13,8 +24,16 @@ from app.db.models import HealthPlan
 from app.graph.deps import GraphDeps
 from app.graph.state import HealthState
 from app.repositories import plan as plan_repo
-from app.services import assessment_service, profile_service, tracking_service
+from app.services import (
+    assessment_service,
+    plan_service,
+    profile_service,
+    taste_service,
+    tracking_service,
+)
 from app.tools import plan_validator
+
+log = get_logger(__name__)
 
 
 def _last_text(state: HealthState) -> str:
@@ -48,12 +67,42 @@ async def supervisor_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]
         "current_stage": "supervisor",
     }
     if intent in ("assessment", "plan_create", "plan_adjust"):
-        update["plan_duration_days"] = supervisor.plan_duration_from(text)
+        # 调整时只有用户明确说了新周期才改。用户说「每天晚上7点去健身」，
+        # 这句话里没有天数，直接取默认值会把 7 天的计划悄悄改成 14 天，
+        # 标题也跟着变成「14天健康管理计划」——用户根本没要求改周期
+        if intent != "plan_adjust" or supervisor.has_explicit_duration(text):
+            update["plan_duration_days"] = supervisor.plan_duration_from(text)
+        # 用户原话里的目标（增肌/减脂）要一路带到餐食生成，不能只写在计划卡上
+        goal = supervisor.plan_goal_from(text)
+        if goal:
+            update["plan_goal"] = goal
+
+    # 要生成计划但一次评估都没做过：先走评估链路，别凭空造计划。
+    # plan_create 是旁路，不经过 assess 和 intervene，拿不到任何风险维度，
+    # 生成出来只有三餐。这里改判成评估，走完 collect → assess → plan 的完整链路，
+    # 用户下一轮的计划才会真的按他的风险项排
+    if intent == "plan_create":
+        try:
+            user_id = UUID(state["user_id"])
+            async with deps.session_factory() as session:
+                has_assessment = await assessment_service.latest_full(session, user_id) is not None
+        except Exception:  # 查不到就按原意图走，不因为一次查询失败挡住流程
+            has_assessment = True
+        if not has_assessment:
+            # 必须写路由表的键（health_assessment），不能写 detect() 的原始意图名。
+            # 写错会落到 route_intent 的默认分支，直接变成咨询
+            update["user_intent"] = supervisor.describe("assessment")
+            update["current_stage"] = "supervisor"
+            return update
 
     # 已经有执行中的计划时，"再做一份计划"要落成对这份计划的调整，而不是新建。
     # 新建会把旧计划顶成 superseded 藏进历史区，用户看到的就是「多了一份空计划、
     # 原来那份不见了」，打卡记录也跟着断开
-    if intent == "plan_create":
+    # 明确要走调整时，同样要找到「调整哪一份」。
+    # 原先只有 plan_create 才查当前计划，plan_adjust 这条路上
+    # adjust_target_plan_id 一直是空的，adjust_node 拿不到原任务，
+    # 于是只能当成「从零生成」，用户说改时间却被新增了一条重复任务
+    if intent in ("plan_create", "plan_adjust"):
         try:
             user_id = UUID(state["user_id"])
             async with deps.session_factory() as session:
@@ -61,7 +110,8 @@ async def supervisor_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]
         except Exception:  # 查不到就按新建走，不能因为一次查询失败挡住主流程
             existing = []
         if existing:
-            update["user_intent"] = "plan_adjust"
+            if intent == "plan_create":
+                update["user_intent"] = "plan_adjust"
             update["adjust_target_plan_id"] = str(existing[0].id)
             update["current_stage"] = "supervisor"
     return update
@@ -79,9 +129,18 @@ async def collect_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
     extracted = data_collector.extract(_last_text(state))
     supplement = state.get("human_feedback") or ""
     corrected: dict[str, Any] = {}
+    corrections: list[dict[str, Any]] = []
     if supplement:
         corrected = data_collector.extract(supplement)
         extracted = {**extracted, **corrected}
+        # 记下补充里真正改掉的字段：对话里要有一张「答案已更正」的卡片，
+        # 让用户看见这次纠正改了哪几项、从多少变成多少。
+        # 只算补充文字抽出来的值，原文重抽出来的不算改动
+        for field, after in corrected.items():
+            before = snapshot.get(field)
+            if before is None or before == after:
+                continue
+            corrections.append({"field": field, "before": before, "after": after})
         reply = data_collector.describe_captured(corrected) if corrected else "这段补充没有识别出可结构化的数值，已按原描述继续。"
     else:
         reply = data_collector.describe_captured(extracted)
@@ -138,6 +197,8 @@ async def collect_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
         "human_feedback": "",
         # 抽不出字段的补充仍要在评估局限里留一句，不能因为结构化为空就整段丢掉
         "profile_note": supplement if supplement and not corrected else "",
+        # 本次纠正真正改掉的字段，由 graph_service 落成「答案已更正」卡
+        "profile_corrections": corrections,
         "allergy_updates": allergy_updates,
         "history_updates": history_updates,
         "reply": reply,
@@ -300,64 +361,91 @@ async def intervene_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
     return {"recommendations": recommendations, "current_stage": "intervention"}
 
 
-def _resolved_plan_goal(state: HealthState, feedback: str = "") -> str | None:
-    """从反馈、校验结果或本轮用户原话提取计划目标，避免恒为 None。"""
-    for candidate in (
-        feedback.strip(),
-        str(state.get("validation_result", {}).get("goal") or "").strip(),
-        _last_text(state).strip(),
-    ):
-        if candidate:
-            return candidate[:80]
-    return None
-
-
 async def plan_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
     duration = int(state.get("plan_duration_days", 14))
     feedback = state.get("human_feedback") or ""
     reason = feedback or "首次生成"
     snapshot = state.get("profile_snapshot", {})
     recommendations = state.get("recommendations", [])
-    llm = getattr(deps, "llm", None)
 
-    # 确认卡上「要求修改」：已有草稿时在现有任务上增量修改，保留三餐与其他日常任务，
-    # 只按用户意见增删改，不能推倒重建把没提过的任务删掉
+    # 确认卡上点「要求修改」且已有草稿任务时，走增量修改：只改用户提到的项，
+    # 保留原有三餐与其他每日活动，避免说「每晚7点半健身」把其余计划全部删掉
     existing_draft = state.get("plan_draft") or {}
-    if feedback and existing_draft.get("tasks"):
-        modified = await plan.modify_draft(
-            existing_draft,
-            feedback,
-            profile=snapshot,
-            allergies=snapshot.get("allergies") or [],
-            llm=llm,
-        )
-        return {"plan_draft": modified, "human_feedback": "", "current_stage": "plan"}
+    existing_tasks = list(existing_draft.get("tasks") or [])
+    if feedback.strip() and existing_tasks:
+        non_meal = [t for t in existing_tasks if t.get("category") != "meal"]
+        meal_tasks = [t for t in existing_tasks if t.get("category") == "meal"]
+        llm = getattr(deps, "llm", None)
+        adjustment = None
+        if llm is not None and getattr(llm, "ready", False) and non_meal:
+            raw = await llm.try_complete(
+                "你是计划编辑助手。你只负责定位要修改的那一条任务，不改其他内容。",
+                plan_adjust.build_adjust_prompt(feedback, non_meal, int(existing_draft.get("duration_days") or duration)),
+                temperature=0.1,
+                agent="plan",
+            )
+            if raw:
+                adjustment = plan_adjust.parse_adjust_response(raw)
+        if adjustment is None:
+            adjustment = plan_adjust.fallback_adjustment(feedback, non_meal)
+        if adjustment.get("action") == "add":
+            want_category = (adjustment.get("task") or {}).get("category")
+            same_kind = [t for t in non_meal if t.get("category") == want_category]
+            if same_kind:
+                adjustment = {
+                    "action": "retime",
+                    "task_id": same_kind[0].get("id"),
+                    "scheduled_time": (adjustment.get("task") or {}).get("scheduled_time"),
+                    "frequency": (adjustment.get("task") or {}).get("frequency"),
+                }
+        if adjustment.get("action") == "retime" and not adjustment.get("task_id"):
+            target_category = adjustment.get("target_category")
+            candidate = next((t for t in non_meal if t.get("category") == target_category), None)
+            if candidate is not None:
+                adjustment["task_id"] = candidate.get("id")
+            else:
+                adjustment = plan_adjust.fallback_adjustment(feedback, [])
+        draft_start = existing_draft.get("start_date") or business_today()
+        draft_days = int(existing_draft.get("duration_days") or duration)
+        adjusted, _changed, _removed = plan_adjust.apply_adjustment(non_meal, adjustment, draft_start, draft_days)
+        merged_draft = {
+            **existing_draft,
+            "tasks": [*adjusted, *meal_tasks],
+            "change_reason": feedback[:120],
+        }
+        return {"plan_draft": merged_draft, "human_feedback": "", "current_stage": "plan"}
 
-    goal = _resolved_plan_goal(state, feedback)
-    user_request = (feedback or _last_text(state)).strip() or None
-    # 逐日三餐：按过敏源、档案与目标让模型给具体菜名，模型不可用回落到内置轮换
+    # 逐日三餐：按过敏源、风险维度与用户目标让模型给具体菜名，模型不可用回落到内置轮换。
+    # goal 必须传下去：早先只写进计划卡，餐食生成完全不知道用户要增肌还是减脂
+    # 原话目标优先：用户说增肌就是这个计划的主目标，风险维度只是要兼顾的方向
+    goal = state.get("plan_goal") or state.get("validation_result", {}).get("goal") or feedback
+    # 长期口味档案同样要读：新建计划也要贴近用户已经表达过的偏好，
+    # 不能每份新计划都从「什么都不知道」开始
+    taste_profile, kept_dishes = await _taste_inputs(deps, state.get("user_id") or "")
     meals = await meal_plan.generate_meals(
         duration,
         business_today(),
         allergies=snapshot.get("allergies") or [],
         dimensions=[item["dimension"] for item in recommendations if item.get("dimension")],
-        llm=llm,
-        profile=snapshot,
+        llm=getattr(deps, "llm", None),
+        retriever=getattr(deps, "retriever", None),
         goal=goal,
-        user_request=user_request,
+        taste_profile=taste_profile,
+        preference=feedback,
+        kept_dishes=kept_dishes,
     )
-    draft = await plan.build_with_llm(
+    draft = plan.build(
         recommendations,
         duration,
         start_date=business_today(),
+        # 与上面交给餐食生成的 goal 同一口径。这里传 validation_result 的话，
+        # 用户明确说的「增肌」就丢了，卡上写的是「保持现有作息」，
+        # 跟他自己说的话对不上
         goal=goal,
         change_reason=reason,
         # 修改意见里带明确每日任务上限时才动结构，模糊表述不猜数字
         max_daily_tasks=plan.daily_task_limit(feedback),
         meal_tasks=meals,
-        profile=snapshot,
-        user_request=user_request,
-        llm=llm,
     )
     # 反馈已被这一版消费，留着会被同一 thread 的下一次采集当成画像补充
     return {"plan_draft": draft, "human_feedback": "", "current_stage": "plan"}
@@ -376,20 +464,21 @@ async def plan_create_node(state: HealthState, deps: GraphDeps) -> dict[str, Any
     """
     duration = int(state.get("plan_duration_days", 14))
     feedback = state.get("human_feedback") or ""
+    # 确认卡补答里说了新目标时用它覆盖原话目标
+    goal_override = ""
 
     # 已有执行中的计划时不再问「要不要新建」：用户说的其实是「改一下」，
     # 多问一轮周期只会让他以为又要从头做一份
     existing_plan = await _active_plan_id(state, deps)
 
     if not feedback and not existing_plan:
-        draft_goal = _resolved_plan_goal(state) or "综合健康管理"
         decision = interrupt(
             {
                 "approval_type": "plan_draft",
                 "summary": {
                     "title": "新建健康计划",
                     "duration_days": duration,
-                    "goal": draft_goal,
+                    "goal": state.get("validation_result", {}).get("goal") or "综合健康管理",
                     "tasks": [],
                     "task_count": 0,
                 },
@@ -408,38 +497,72 @@ async def plan_create_node(state: HealthState, deps: GraphDeps) -> dict[str, Any
         user_note = (payload.get("feedback") or "").strip()
         if user_note:
             feedback = user_note
+            # 卡上补的「7天」改的是周期，不是目标。duration 在进节点时就从
+            # state 定死了，这里不重新解析的话，用户明明写了 7 天，生成的还是 14 天。
+            # default=0 表示「这句话里没写周期」，没写就沿用原值，不能被默认 14 盖掉
+            parsed = supervisor.plan_duration_from(user_note, default=0)
+            if parsed:
+                duration = parsed
+            # 同理，卡上补「要增肌的」也改目标。不重新解析的话，
+            # 用户在第一轮没说目标、补答时才说，餐食还是按通用三餐生成
+            retry_goal = supervisor.plan_goal_from(user_note)
+            if retry_goal:
+                goal_override = retry_goal
 
-    snapshot = state.get("profile_snapshot") or {}
-    if not snapshot and state.get("user_id"):
-        try:
-            async with deps.session_factory() as session:
-                snapshot, _ = await profile_service.build_snapshot(session, UUID(state["user_id"]))
-        except Exception:
-            snapshot = {}
+    snapshot = state.get("profile_snapshot", {})
     recommendations = state.get("recommendations", [])
-    llm = getattr(deps, "llm", None)
-    goal = _resolved_plan_goal(state, feedback)
-    user_request = (feedback or _last_text(state)).strip() or None
+    # plan_create 是 supervisor 的旁路，不经过 assess → intervene，state 里没有
+    # recommendations，也没有 profile_snapshot。不兜这一层，生成出来的计划只有三餐，
+    # 没有任何监测与运动任务——用户看到「7天健康管理计划」，点开全是吃什么，一次血压都不用测。
+    # 回落取最近一次评估的结论；一次评估都没有就明说先评估，不拿三餐冒充健康计划。
+    if not recommendations:
+        async with deps.session_factory() as session:
+            latest = await assessment_service.latest_full(session, UUID(state["user_id"]))
+            allergies = await profile_service.allergy_names(session, UUID(state["user_id"]))
+        recommendations = [
+            {**item, "evidence_sources": item.get("evidence_sources", [])}
+            for item in (latest or {}).get("recommendations", [])
+        ]
+        snapshot = {**snapshot, "allergies": allergies}
+        if not recommendations:
+            return {
+                "reply": "还没有可用的评估结论。先完成一次健康评估，我再按你的风险维度生成计划。",
+                "workflow_status": "completed",
+                "current_stage": "plan_create",
+            }
+
+    # 目标先算出来，餐食与计划卡用同一个口径。之前餐食这层完全收不到 goal：
+    # 「增肌」只写进了计划卡的 goal 字段，三餐还是通用清淡模板
+    plan_goal = (
+        goal_override
+        or state.get("plan_goal")
+        or feedback
+        or state.get("validation_result", {}).get("goal")
+    )
+    # 新建计划同样要读长期口味档案：用户上次说「红烧太咸」，
+    # 这次新建计划不该又排一堆红烧
+    taste_profile, kept_dishes = await _taste_inputs(deps, state.get("user_id") or "")
     meals = await meal_plan.generate_meals(
         duration,
         business_today(),
         allergies=snapshot.get("allergies") or [],
         dimensions=[item["dimension"] for item in recommendations if item.get("dimension")],
-        llm=llm,
-        profile=snapshot,
-        goal=goal,
-        user_request=user_request,
+        llm=getattr(deps, "llm", None),
+        retriever=getattr(deps, "retriever", None),
+        goal=plan_goal,
+        taste_profile=taste_profile,
+        preference=feedback,
+        kept_dishes=kept_dishes,
     )
-    draft = await plan.build_with_llm(
+    draft = plan.build(
         recommendations,
         duration,
         start_date=business_today(),
-        goal=goal,
-        change_reason=(feedback or _last_text(state))[:120] or "用户要求生成",
+        goal=plan_goal,
+        change_reason=feedback[:120] or "用户要求生成",
+        # 用户在这条路上说「每天只安排两项」也要真的收任务，与 plan_node / adjust_node 同口径
+        max_daily_tasks=plan.daily_task_limit(feedback),
         meal_tasks=meals,
-        profile=snapshot,
-        user_request=user_request,
-        llm=llm,
     )
     return {
         "plan_draft": draft,
@@ -594,68 +717,67 @@ async def report_query_node(state: HealthState, deps: GraphDeps) -> dict[str, An
     return {"reply": reply, "workflow_status": "completed", "current_stage": "report_query"}
 
 
-async def _existing_plan_draft(
-    session, user_id: UUID, plan_hint: str = ""
-) -> dict[str, Any] | None:
-    """读取当前生效计划的任务，转成草稿结构供增量修改。
+async def _taste_inputs(deps: GraphDeps, user_id: str) -> tuple[dict[str, Any], list[str]]:
+    """读长期口味档案，失败时按「没有偏好」继续。
 
-    归属校验走 plan_repo.plan_of / active_plan 的 user_id 条件，不按 hint 裸查。
+    口味是优化项，不是生成计划的前提。数据库读不到时宁可少一层个性化，
+    也不能让整份计划生不出来。
     """
-    target = None
-    if plan_hint:
-        try:
-            target = await plan_repo.plan_of(session, user_id, UUID(plan_hint))
-        except ValueError:
-            target = None
-    if target is None:
-        target = await plan_repo.active_plan(session, user_id)
-    if target is None or not target.current_version_id:
-        return None
-    version = await plan_repo.version_of(session, target.id, target.current_version_id)
-    if version is None:
-        return None
-    tasks = await plan_repo.tasks_of(session, version.id)
-    if not tasks:
-        return None
-    content = version.plan_content or {}
-    return {
-        "title": target.title,
-        "goal": content.get("goal") or "",
-        "start_date": target.start_date,
-        "end_date": target.end_date,
-        "duration_days": (target.end_date - target.start_date).days + 1,
-        "dimensions": content.get("dimensions") or [],
-        "cautions": content.get("cautions") or [],
-        "basis": content.get("basis") or [],
-        "tasks": [
-            {
-                "title": task.title,
-                "category": task.category,
-                "description": task.description or "",
-                "scheduled_date": task.scheduled_date,
-                "scheduled_time": task.scheduled_time or "",
-                "frequency": task.frequency or "daily",
-                "duration_minutes": task.duration_minutes,
-                "completion_criteria": task.completion_criteria,
-                "checkin_type": task.checkin_type or "boolean",
-            }
-            for task in tasks
-        ],
-    }
+    if not user_id:
+        return {}, []
+    factory = getattr(deps, "session_factory", None)
+    if factory is None:
+        return {}, []
+    try:
+        async with factory() as session:
+            return await taste_service.build_generation_inputs(session, UUID(user_id))
+    except Exception as exc:  # noqa: BLE001
+        log.warning("taste profile unavailable user=%s err=%s", user_id, exc)
+        return {}, []
+
+
+async def _existing_meal_names(session, plan_id) -> list[str]:
+    """取目标计划当前版本里已经用过的菜名。
+
+    重新生成时把这些带进提示词，模型才不会端出同一批菜。
+    用户说「怎么又是这些」时，光靠换目标措辞压不住。
+    """
+    if not plan_id:
+        return []
+    plan = await plan_service.detail(session, plan_id)
+    version = plan.get("pending_version") or {}
+    names: list[str] = []
+    for task in version.get("tasks") or plan.get("tasks") or []:
+        if task.get("category") != "meal":
+            continue
+        title = str(task.get("title") or "")
+        # 「早餐 · 燕麦牛奶配水煮蛋」只留菜名部分，去掉槽位前缀
+        dish = title.split("·", 1)[-1].strip() if "·" in title else title
+        if dish and dish not in names:
+            names.append(dish)
+    return names
 
 
 async def adjust_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
+    """按用户那句话做增量修改，保留没被点到的任务。
+
+    原先这里无论用户说什么都拿评估结论把整份计划重建一遍。用户只说
+    「每天晚上 7 点要去健身」，结果快走和饮食记录都被重排掉——因为整条
+    链路根本没有「只改一处」的能力，不是识别不出来。
+    """
     user_id = UUID(state["user_id"])
-    llm = getattr(deps, "llm", None)
-    snapshot = state.get("profile_snapshot") or {}
+    feedback = _last_text(state)
+    target_plan_id = state.get("adjust_target_plan_id")
+
     async with deps.session_factory() as session:
         latest = await assessment_service.latest_full(session, user_id)
-        # 调整也带三餐，过敏源从当前档案读，保证新版本不把用户过敏的东西排进去
         allergies = await profile_service.allergy_names(session, user_id)
-        if not snapshot:
-            snapshot, _ = await profile_service.build_snapshot(session, user_id)
-        existing = await _existing_plan_draft(
-            session, user_id, state.get("adjust_target_plan_id") or ""
+        taste_profile, kept_dishes = await taste_service.build_generation_inputs(session, user_id)
+        # 用户这次说「加点辣」要沉淀成档案
+        await taste_service.update_spice_preference(session, user_id, feedback)
+        # 读原计划的任务。增量修改必须基于原任务，否则无从判断「保留什么」
+        existing = (
+            await plan_service.detail(session, user_id, target_plan_id) if target_plan_id else None
         )
 
     if not latest or not latest.get("recommendations"):
@@ -669,49 +791,99 @@ async def adjust_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
         {**item, "evidence_sources": [], "cautions": item.get("cautions", [])}
         for item in latest["recommendations"]
     ]
-    feedback = _last_text(state)
-    if existing and existing.get("tasks"):
-        draft = await plan.modify_draft(
-            existing,
-            feedback,
-            profile=snapshot,
-            allergies=allergies,
-            llm=llm,
-        )
-        return {
-            "recommendations": recommendations,
-            "plan_draft": draft,
-            "current_stage": "plan_adjust",
-        }
+    # 周期优先取原计划的真实周期。用户只说改时间时，state 里没有周期，
+    # 取默认 14 天会把 7 天的计划改成 14 天，标题也跟着变
+    original_duration = (existing or {}).get("duration_days")
+    duration = int(state.get("plan_duration_days") or original_duration or 14)
 
-    duration = int(state.get("plan_duration_days", 14))
-    goal = _resolved_plan_goal(state, feedback)
-    meals = await meal_plan.generate_meals(
-        duration,
-        business_today(),
-        allergies=allergies,
-        dimensions=[item["dimension"] for item in recommendations if item.get("dimension")],
-        llm=llm,
-        profile=snapshot,
-        goal=goal,
-        user_request=feedback or None,
-    )
-    draft = await plan.build_with_llm(
+    # 拿当前版本的任务（优先待确认版本：连续调整时应该基于上一次的编辑结果累加，
+    # 而不是每次都从已生效的旧版重来，否则前一次改动会被抹掉）
+    tasks: list[dict[str, Any]] = []
+    if existing:
+        version = existing.get("pending_version") or {}
+        tasks = list(version.get("tasks") or existing.get("tasks") or [])
+    # 只把非三餐任务交给调整逻辑：三餐是另一条链路，混进来会被误改
+    non_meal = [task for task in tasks if task.get("category") != "meal"]
+    meal_tasks = [task for task in tasks if task.get("category") == "meal"]
+
+    # 调模型读懂意图。模型只返回「改哪个任务」，不返回整份计划——
+    # 让它重写整份计划，它一定会顺手改动别的任务
+    adjustment = None
+    llm = getattr(deps, "llm", None)
+    if llm is not None and getattr(llm, "ready", False) and non_meal:
+        raw = await llm.try_complete(
+            "你是计划编辑助手。你只负责定位要修改的那一条任务，不改其他内容。",
+            plan_adjust.build_adjust_prompt(feedback, non_meal, duration),
+            temperature=0.1,
+            agent="plan",
+        )
+        if raw:
+            adjustment = plan_adjust.parse_adjust_response(raw)
+            if adjustment is None:
+                log.warning("plan adjust llm output unusable raw_len=%s", len(raw))
+
+    if adjustment is None:
+        adjustment = plan_adjust.fallback_adjustment(feedback, non_meal)
+        log.info("plan adjust fell back to rules action=%s", adjustment.get("action"))
+
+    # 模型可能无视「已有同类任务就不要新增」而返回 add。
+    # 提示词压不住时要在代码层纠正：已有同类任务就改成改它的时间，
+    # 否则用户会看到两个运动任务叠在一起
+    if adjustment.get("action") == "add":
+        want_category = (adjustment.get("task") or {}).get("category")
+        same_kind = [
+            task for task in non_meal
+            if task.get("category") == want_category
+        ]
+        if same_kind:
+            log.info(
+                "plan adjust downgraded add->retime category=%s existing=%s",
+                want_category,
+                same_kind[0].get("title"),
+            )
+            adjustment = {
+                "action": "retime",
+                "task_id": same_kind[0].get("id"),
+                "scheduled_time": (adjustment.get("task") or {}).get("scheduled_time"),
+                "frequency": (adjustment.get("task") or {}).get("frequency"),
+            }
+
+    # 规则兜底给的是「按分类改」，转换成具体任务 id
+    if adjustment.get("action") == "retime" and not adjustment.get("task_id"):
+        target_category = adjustment.get("target_category")
+        candidate = next(
+            (task for task in non_meal if task.get("category") == target_category),
+            None,
+        )
+        if candidate is not None:
+            adjustment["task_id"] = candidate.get("id")
+        else:
+            adjustment = plan_adjust.fallback_adjustment(feedback, [])
+
+    start = business_today()
+    adjusted, changed, removed = plan_adjust.apply_adjustment(non_meal, adjustment, start, duration)
+
+    # 三餐保持原样。用户没说要改菜单，就不该因为调时间而把菜全换一遍
+    meals = [task for task in meal_tasks if task.get("scheduled_date") is not None]
+
+    draft = plan.build(
         recommendations,
         duration,
-        start_date=business_today(),
-        goal=goal,
+        start_date=start,
         change_reason=feedback[:120] or "用户要求调整",
-        # 与 plan_node 口径一致：只有明确带数字的每日上限才动结构
         max_daily_tasks=plan.daily_task_limit(feedback),
         meal_tasks=meals,
-        profile=snapshot,
-        user_request=feedback or None,
-        llm=llm,
     )
+    # 用增量结果替换掉 plan.build 重新铺的那批任务。
+    # plan.build 是按模板重建的，这里必须覆盖回去，否则模板任务会盖掉用户的改动
+    draft["tasks"] = adjusted + meals
+
     return {
         "recommendations": recommendations,
         "plan_draft": draft,
+        "adjust_changes": changed,
+        "adjust_removed": removed,
+        "adjust_action": adjustment.get("action"),
         "current_stage": "plan_adjust",
     }
 

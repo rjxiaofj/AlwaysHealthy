@@ -359,6 +359,73 @@ textarea.field:not([class*='h-']) {
   background: rgba(133, 139, 150, 0.14);
 }
 
+/* 口味标签：清淡、微辣、中辣、重辣、酸甜、咸鲜。
+   辣度用暖色递进表达强度，非辣味用中性色，避免整张卡片变得五颜六色。
+   颜色不是唯一区分手段——标签本身带文字，色弱用户也能读 */
+.taste-tag {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 11px;
+  line-height: 1.5;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.taste-tag.taste-mild {
+  color: var(--color-warning);
+  background: rgba(216, 137, 36, 0.12);
+}
+
+.taste-tag.taste-medium {
+  color: var(--color-warning);
+  background: rgba(216, 137, 36, 0.2);
+}
+
+.taste-tag.taste-hot {
+  color: var(--color-danger);
+  background: rgba(217, 67, 67, 0.12);
+}
+
+.taste-tag.taste-plain,
+.taste-tag.taste-other {
+  color: var(--color-text-secondary);
+  background: rgba(133, 139, 150, 0.12);
+}
+
+/* 快捷口味反馈：默认收起，点「评价」才展开，避免每顿都摆一排按钮 */
+.taste-feedback {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--color-border);
+}
+
+.taste-feedback-btn {
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 11px;
+  color: var(--color-text-secondary);
+  background: transparent;
+  cursor: pointer;
+  transition: background 160ms ease, color 160ms ease, border-color 160ms ease;
+}
+
+.taste-feedback-btn:hover {
+  background: var(--color-bg-secondary);
+  color: var(--color-text-primary);
+}
+
+.taste-feedback-btn.is-selected {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+  background: var(--color-bg-secondary);
+}
+
 .badge-count {
   min-width: 18px;
   height: 18px;

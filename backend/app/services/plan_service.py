@@ -1,3 +1,4 @@
+import re
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import UUID
@@ -76,6 +77,9 @@ async def persist_draft(
                 duration_minutes=item.get("duration_minutes"),
                 completion_criteria=item["completion_criteria"],
                 checkin_type=item.get("checkin_type", "boolean"),
+                # 口味标签与纯菜名要落库，卡片显示与口味反馈都依赖它们
+                taste=item.get("taste"),
+                dish_name=item.get("dish_name"),
                 reminder_enabled=True,
             )
         )
@@ -232,6 +236,8 @@ async def adjust(session: AsyncSession, user_id: UUID, plan_id: UUID, reason: st
                     duration_minutes=task.duration_minutes,
                     completion_criteria=task.completion_criteria,
                     checkin_type=task.checkin_type,
+                    taste=task.taste,
+                    dish_name=task.dish_name,
                     # 沿用原任务的开关，调整版本不该把用户关掉的提醒又打开
                     reminder_enabled=task.reminder_enabled,
                 )
@@ -309,6 +315,8 @@ async def shift(
                     duration_minutes=task.duration_minutes,
                     completion_criteria=task.completion_criteria,
                     checkin_type=task.checkin_type,
+                    taste=task.taste,
+                    dish_name=task.dish_name,
                     # 沿用原任务的开关，调整版本不该把用户关掉的提醒又打开
                     reminder_enabled=task.reminder_enabled,
                 )
@@ -332,6 +340,39 @@ async def shift(
     return version
 
 
+def _is_auto_title(title: str) -> bool:
+    """判断标题是不是系统自动生成的「N天健康管理计划」。"""
+    return bool(re.fullmatch(r"\d+天健康管理计划", (title or "").strip()))
+
+
+# 自定义标题后面的周期后缀：「我的增肌计划（14天）」「备赛期(7天)」。
+# 全角与半角括号、中间有没有空格都要认，否则同一个标题会叠出两个后缀
+_TITLE_SUFFIX = re.compile(r"\s*[（(]\s*\d+\s*天\s*[）)]\s*$")
+
+
+def sync_duration_to_title(title: str, new_duration: int) -> str:
+    """让标题带上与实际周期一致的周期。
+
+    自动标题直接改成「N天健康管理计划」；用户自定义的名称保留原名，
+    在后面补一个「（N天）」后缀——用户起的名字比系统格式重要，
+    但他也需要一眼看出这份计划是几天。
+
+    已经有后缀的要把旧值换掉，不能在后面再叠一个：
+    「我的计划（7天）」改成 14 天时必须变成「我的计划（14天）」，
+    而不是「我的计划（7天）（14天）」。
+    """
+    raw = (title or "").strip()
+    if not raw:
+        return f"{new_duration}天健康管理计划"
+    if _is_auto_title(raw):
+        return f"{new_duration}天健康管理计划"
+    # 先剥掉旧后缀，再统一加新后缀，避免重复叠加
+    base = _TITLE_SUFFIX.sub("", raw).rstrip()
+    if not base:
+        return f"{new_duration}天健康管理计划"
+    return f"{base}（{new_duration}天）"
+
+
 async def revise_draft(
     session: AsyncSession,
     user_id: UUID,
@@ -344,8 +385,22 @@ async def revise_draft(
     if plan is None:
         raise NotFound("计划不存在")
 
+    # 周期变了要同步改标题、天数与结束日期。
+    # 原先 revise_draft 只写版本内容，plan.title 一直是首次生成时那个
+    # 「7天健康管理计划」，用户把周期改成 14 天后标题还写着 7 天。
+    # 只按「N天健康管理计划」这种自动生成的标题改写，
+    # 用户自己改过名的标题不能被覆盖掉
+    draft_duration = draft.get("duration_days")
+    if draft_duration:
+        new_duration = int(draft_duration)
+        if MIN_DURATION <= new_duration <= MAX_DURATION and new_duration != plan.duration_days:
+            plan.duration_days = new_duration
+            plan.end_date = plan.start_date + timedelta(days=new_duration - 1)
+            # 自动标题直接改名；自定义标题保留原名、只换周期后缀
+            plan.title = sync_duration_to_title(plan.title, new_duration)
+
     # 同一计划只能有一个待确认草稿。旧草稿不收敛会一直挂在计划页，
-    # 用户点一下就能把刚改出来的新版本顶回去。
+    # 用户点一下就能把刚改回来的新版本顶回去。
     await _cancel_old_drafts(session, plan.id)
 
     version_no = await repo.next_version_no(session, plan.id)
@@ -377,6 +432,9 @@ async def revise_draft(
                 duration_minutes=item.get("duration_minutes"),
                 completion_criteria=item["completion_criteria"],
                 checkin_type=item.get("checkin_type", "boolean"),
+                # 口味标签与纯菜名要落库，卡片显示与口味反馈都依赖它们
+                taste=item.get("taste"),
+                dish_name=item.get("dish_name"),
                 reminder_enabled=True,
             )
         )
@@ -386,6 +444,12 @@ async def revise_draft(
         plan.current_version_id = version.id
     await session.commit()
     return version
+
+
+# 可以补打卡的计划状态。completed 也在里面：计划到期后 close_expired 会把它置成
+# completed，原来只认 active，导致周期最后一天过了零点就再也补不上，用户丢的记录是真的执行过。
+# 但补打只允许落在计划周期内的某一天，且不能是未来——过期不等于可以随便补到明天
+CHECKIN_PLAN_STATUSES = ("active", "completed")
 
 
 async def checkin(session: AsyncSession, user_id: UUID, task_id: UUID, payload) -> TaskCheckin:
@@ -398,10 +462,13 @@ async def checkin(session: AsyncSession, user_id: UUID, task_id: UUID, payload) 
         .join(HealthPlanVersion, HealthPlanVersion.plan_id == HealthPlan.id)
         .where(HealthPlanVersion.id == task.plan_version_id, HealthPlan.user_id == user_id)
     )
-    if plan is None or plan.status != "active" or plan.current_version_id != task.plan_version_id:
+    if plan is None or plan.status not in CHECKIN_PLAN_STATUSES or plan.current_version_id != task.plan_version_id:
         raise Conflict("计划未生效或该任务属于历史版本，不能打卡")
 
-    checkin_date = payload.checkin_date or business_today()
+    # 补打卡的落点：默认就记在这条任务真正排到的那一天。
+    # 原来不传就是今天，隔天补打昨天的任务会记成今天，打卡地图上昨天仍是 0、
+    # 今天平白多出一条。显式传日期仍按传入值处理，兼容批量补录的场景
+    checkin_date = payload.checkin_date or task.scheduled_date
     if not plan.start_date <= checkin_date <= plan.end_date:
         raise IllegalPlan("打卡日期不在计划周期内")
     # 不能提前给还没到的日子打卡：完成是一个发生在过去或当下的动作，
@@ -536,6 +603,9 @@ async def replace_day_meals(
                 duration_minutes=item.get("duration_minutes"),
                 completion_criteria=item["completion_criteria"],
                 checkin_type=item.get("checkin_type", "boolean"),
+                # 口味标签与纯菜名要落库，卡片显示与口味反馈都依赖它们
+                taste=item.get("taste"),
+                dish_name=item.get("dish_name"),
                 reminder_enabled=True,
             )
         )
@@ -607,6 +677,11 @@ async def remove(session: AsyncSession, user_id: UUID, plan_id: UUID) -> None:
 
 
 async def close_expired(session: AsyncSession, user_id: UUID) -> None:
+    """把过了结束日的计划置为 completed。
+
+    只动状态，不影响补打卡：状态收了才说明这个周期已经结束，用户才该看到总结。
+    补打卡的放行在 `checkin` 里按 CHECKIN_PLAN_STATUSES 单独判断，两者不耦合。
+    """
     expired = await session.scalars(
         select(HealthPlan).where(
             HealthPlan.user_id == user_id,
@@ -760,6 +835,8 @@ async def detail(session: AsyncSession, user_id: UUID, plan_id: UUID) -> dict[st
                         "scheduled_date": task.scheduled_date,
                         "scheduled_time": task.scheduled_time,
                         "duration_minutes": task.duration_minutes,
+                        "taste": task.taste,
+                        "dish_name": task.dish_name,
                     }
                     for task in draft_tasks
                 ],
@@ -776,6 +853,9 @@ async def detail(session: AsyncSession, user_id: UUID, plan_id: UUID) -> dict[st
                 "scheduled_date": task.scheduled_date,
                 "scheduled_time": task.scheduled_time,
                 "frequency": task.frequency,
+                # 卡片上要显示口味标签，这里必须带出来
+                "taste": task.taste,
+                "dish_name": task.dish_name,
                 "duration_minutes": task.duration_minutes,
                 "completion_criteria": task.completion_criteria,
                 "checkin_type": task.checkin_type,

@@ -11,6 +11,7 @@ from app.core.exceptions import Conflict, IllegalPlan
 from app.core.response import ok
 from app.db.models import User
 from app.schemas.plan import (
+    TasteFeedbackIn,
     AdjustmentFeedbackIn,
     CheckinIn,
     PlanAdjustIn,
@@ -21,7 +22,14 @@ from app.schemas.plan import (
     TaskPatchIn,
     DayMealsIn,
 )
-from app.services import assessment_service, plan_service, profile_service, tracking_service
+from app.services import (
+    assessment_service,
+    change_card_service,
+    plan_service,
+    profile_service,
+    taste_service,
+    tracking_service,
+)
 from app.tools import plan_validator
 
 router = APIRouter(tags=["plan"])
@@ -42,24 +50,23 @@ async def generate_plan(
 
     start = payload.start_date or business_today()
     allergies = await profile_service.allergy_names(session, user.id)
-    snapshot, _ = await profile_service.build_snapshot(session, user.id)
     meals = await meal_plan.generate_meals(
         payload.duration_days,
         start,
         allergies=allergies,
         dimensions=[item["dimension"] for item in latest["recommendations"] if item.get("dimension")],
         llm=request.app.state.llm,
-        profile=snapshot,
+        # 菜谱要跟知识库里的膳食依据对齐，不是让模型凭空编
+        retriever=request.app.state.retriever,
+        # 目标决定三餐结构：增肌和减脂不该拿到同一份菜谱
         goal=payload.goal,
     )
-    draft = await plan_agent.build_with_llm(
+    draft = plan_agent.build(
         latest["recommendations"],
         payload.duration_days,
         start_date=start,
         goal=payload.goal,
         meal_tasks=meals,
-        profile=snapshot,
-        llm=request.app.state.llm,
     )
     validation = plan_validator.validate(draft)
     if not validation["ok"]:
@@ -112,6 +119,10 @@ async def approve_plan(
     session: AsyncSession = Depends(db_session),
 ):
     await plan_service.approve(session, user.id, plan_id, payload.version_id)
+    # 对话里的修改记录卡跟着改状态。计划页的确认不走聊天流，服务层拿不到会话，
+    # 只能按版本反查。漏了这一步卡会永远停在「待确认」
+    await change_card_service.update_status_by_version(session, user.id, payload.version_id, "approved")
+    await session.commit()
     return ok(request, await plan_service.detail(session, user.id, plan_id))
 
 
@@ -124,6 +135,8 @@ async def reject_version(
     session: AsyncSession = Depends(db_session),
 ):
     message = await plan_service.reject_version(session, user.id, plan_id, version_id)
+    await change_card_service.update_status_by_version(session, user.id, version_id, "rejected")
+    await session.commit()
     return ok(request, await plan_service.detail(session, user.id, plan_id), message)
 
 
@@ -266,6 +279,18 @@ async def submit_checkin(
     session: AsyncSession = Depends(db_session),
 ):
     record = await plan_service.checkin(session, user.id, task_id, payload)
+
+    # 口味反馈与打卡一起提交：打完卡顺手点一下，不填也不影响打卡。
+    # 反馈失败不该让打卡失败——用户的核心动作是打卡，口味是附加项
+    taste_result = None
+    if payload.taste_verdict:
+        try:
+            taste_result = await taste_service.record_feedback(
+                session, user.id, task_id, payload.taste_verdict, payload.feedback
+            )
+        except ValueError as exc:
+            taste_result = {"error": str(exc)}
+
     return ok(
         request,
         {
@@ -275,8 +300,29 @@ async def submit_checkin(
             "feedback": record.feedback,
             "checkin_date": record.checkin_date,
             "checkin_at": record.checkin_at,
+            "taste_feedback": taste_result,
         },
     )
+
+
+@router.post("/tasks/{task_id}/taste-feedback")
+async def submit_taste_feedback(
+    task_id: UUID,
+    payload: TasteFeedbackIn,
+    request: Request,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(db_session),
+):
+    """单独提交口味反馈，不改打卡状态。
+
+    吃完才评价，此时这一顿往往已经打过卡了。走打卡接口会把状态再写一遍，
+    还可能因为重复提交撞上校验；这里只动口味记录。
+    """
+    try:
+        result = await taste_service.record_feedback(session, user.id, task_id, payload.verdict, payload.note)
+    except ValueError as exc:
+        raise IllegalPlan(str(exc)) from exc
+    return ok(request, result)
 
 
 @router.patch("/plans/{plan_id}/days/{date}/meals")
@@ -298,7 +344,6 @@ async def update_day_meals(
     if plan["start_date"] > day or day > plan["end_date"]:
         raise IllegalPlan("日期不在计划周期内")
     allergies = await profile_service.allergy_names(session, user.id)
-    snapshot, _ = await profile_service.build_snapshot(session, user.id)
     # 用户写的那句话必须带进生成器。之前这里收了 note 却没往下传，
     # 改餐等于把三餐重新摇一遍，「想吃辣」这种要求完全落不了地
     meals = await meal_plan.generate_meals_for_day(
@@ -307,7 +352,8 @@ async def update_day_meals(
         dimensions=[item for item in plan.get("dimensions", [])],
         preference=payload.note or "",
         llm=request.app.state.llm,
-        profile=snapshot,
+        retriever=request.app.state.retriever,
+        # 改某天的三餐也要守住整份计划的目标
         goal=plan.get("goal"),
     )
     await plan_service.replace_day_meals(session, user.id, plan_id, day, meals)

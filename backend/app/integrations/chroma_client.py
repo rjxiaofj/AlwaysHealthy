@@ -24,8 +24,39 @@ class VectorRetriever:
         self.collection = self.client.get_or_create_collection(
             name=self.collection_name, metadata={"hnsw:space": "cosine"}
         )
+        self._sync()
+
+    def _sync(self) -> None:
+        """把磁盘上新增或改过的资料补进已有索引。
+
+        只在 `count() == 0` 时整表建，会让后来加进 knowledge 的文件永远进不了
+        向量库：容器重启时 collection 里已经有旧数据，判断直接跳过，
+        新资料只有关键词那一路能召回，向量那一路完全看不到。
+        这里按 source_id 比对，缺的补、有的跳过。
+        """
+        on_disk: dict[str, list[Evidence]] = {}
+        for path in sorted(self.directory.glob("*.md")):
+            for chunk in _parse_document(path):
+                on_disk.setdefault(chunk.source_id, []).append(chunk)
+
+        if not on_disk:
+            return
+
         if self.collection.count() == 0:
             self._index()
+            return
+
+        indexed = {
+            meta.get("source_id")
+            for meta in (self.collection.get(include=["metadatas"]).get("metadatas") or [])
+            if isinstance(meta, dict)
+        }
+        missing = [chunks for source_id, chunks in on_disk.items() if source_id not in indexed]
+        if not missing:
+            return
+        flat = [chunk for chunks in missing for chunk in chunks]
+        self._add(flat)
+        log.info("chroma synced new sources=%s chunks=%s", len(missing), len(flat))
 
     def _encode(self, texts: list[str]) -> list[list[float]]:
         return self.model.encode(texts, normalize_embeddings=True).tolist()
@@ -36,6 +67,11 @@ class VectorRetriever:
             chunks.extend(_parse_document(path))
         if not chunks:
             return
+        self._add(chunks)
+        log.info("chroma indexed chunks=%s", len(chunks))
+
+    def _add(self, chunks: list[Evidence]) -> None:
+        """把一批 chunk 写进 collection。整表建与增量同步共用同一套元数据口径。"""
         self.collection.add(
             ids=[chunk.chunk_id for chunk in chunks],
             embeddings=self._encode([chunk.content for chunk in chunks]),
@@ -55,7 +91,6 @@ class VectorRetriever:
                 for chunk in chunks
             ],
         )
-        log.info("chroma indexed chunks=%s", len(chunks))
 
     def refresh(self) -> None:
         """后台改过知识库文件后整表重建。

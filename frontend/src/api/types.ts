@@ -369,7 +369,15 @@ export interface Task {
   reminder_enabled: boolean
   status: string
   checkin_status: string | null
+  /** 口味标签：清淡、微辣、中辣、重辣、酸甜、咸鲜。只有三餐任务有 */
+  taste?: string | null
+  /** 纯菜名，不含「早餐 · 」前缀 */
+  dish_name?: string | null
 }
+
+/** 快捷口味反馈的取值，与后端 dish_feedback.verdict 对应 */
+export type TasteVerdict = 'good' | 'salty' | 'bland' | 'greasy' | 'never_again'
+
 
 export interface PlanVersion {
   id: string
@@ -397,6 +405,9 @@ export interface PlanPendingTask {
   scheduled_date: string
   scheduled_time: string | null
   duration_minutes: number | null
+  /** 口味标签，只有三餐任务有。聊天卡上也要显示，让用户不点开就知道辣不辣 */
+  taste?: string | null
+  dish_name?: string | null
 }
 
 export interface PlanPendingVersion {
@@ -507,37 +518,7 @@ export interface ReportRecord {
   updated_at: string
 }
 
-export interface ReportRecordAnalysisMetric {
-  metric_code: string
-  label: string
-  unit: string
-  value: number
-  raw: string
-  source_filename: string
-}
-
-export interface ReportRecordAnalysisProfile {
-  field_key: string
-  label: string
-  value: string
-  raw: string
-  source_filename: string
-}
-
-export interface ReportRecordAnalysis {
-  status: string
-  analyzed_at: string
-  summary: string
-  highlights: string[]
-  suggestions: string[]
-  metrics: ReportRecordAnalysisMetric[]
-  profile_fields: ReportRecordAnalysisProfile[]
-  file_count: number
-  parsed_count: number
-  failed_count: number
-}
-
-/** GET /api/v1/reports/records/{id}，比列表多 files 与整条记录的 AI 综合分析 */
+/** GET /api/v1/reports/records/{id}，比列表多 files */
 export interface ReportRecordDetail {
   id: string
   title: string
@@ -548,7 +529,28 @@ export interface ReportRecordDetail {
   created_at: string
   updated_at: string
   files: FileItem[]
-  analysis: ReportRecordAnalysis | null
+  /** AI 分析结果。没生成过为 null，生成后一直保留 */
+  ai_analysis: RecordAnalysis | null
+  ai_analyzed_at: string | null
+}
+
+export interface RecordAnalysisSection {
+  heading: string
+  paragraphs: string[]
+  items: string[]
+}
+
+export interface RecordAnalysis {
+  summary: string
+  sections: RecordAnalysisSection[]
+  source_files?: string[]
+  source_file_names?: string[]
+  metric_count?: number
+  profile_field_count?: number
+  pending_files?: string[]
+  model?: string
+  generated_at?: string
+  raw?: string
 }
 
 export interface ReportSection {

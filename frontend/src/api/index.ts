@@ -36,6 +36,7 @@ import type {
   ReportDetail,
   ReportRecord,
   ReportRecordDetail,
+  RecordAnalysis,
   ReportSummary,
   RuntimeConfig,
   SecurityIncident,
@@ -271,8 +272,27 @@ export const planApi = {
   resume: (id: string) => api<Plan>(`/plans/${id}/resume`, { body: {} }),
   // 硬删除：任务与打卡记录一起没，调之前必须让用户确认
   remove: (id: string) => api<null>(`/plans/${id}`, { method: 'DELETE' }),
-  checkin: (taskId: string, status: string, feedback?: string) =>
-    api<{ id: string; status: string }>(`/tasks/${taskId}/checkins`, { body: { status, feedback } }),
+  // checkinDate 传任务自己的排期日：补打昨天要记在昨天，不传就落到今天
+  tasteFeedback: (taskId: string, verdict: string, note?: string) =>
+    api<{ dish_name: string; verdict: string; affected_style: string | null }>(
+      `/tasks/${taskId}/taste-feedback`,
+      { body: { verdict, note } },
+    ),
+  checkin: (
+    taskId: string,
+    status: string,
+    feedback?: string,
+    checkinDate?: string,
+    tasteVerdict?: string,
+  ) =>
+    api<{ id: string; status: string }>(`/tasks/${taskId}/checkins`, {
+      body: {
+        status,
+        feedback,
+        checkin_date: checkinDate,
+        taste_verdict: tasteVerdict,
+      },
+    }),
   updateDayMeals: (planId: string, date: string, payload: { note?: string }) =>
     api<Plan>(`/plans/${planId}/days/${date}/meals`, { method: 'PATCH', body: payload }),
   patchTask: (
@@ -324,20 +344,25 @@ export const reportApi = {
   updateRecord: (id: string, payload: { title?: string; record_date?: string | null; note?: string | null }) =>
     api<ReportRecordDetail>(`/reports/records/${id}`, { method: 'PATCH', body: payload }),
   deleteRecord: (id: string) => api<null>(`/reports/records/${id}`, { method: 'DELETE' }),
-  uploadRecordFile: (recordId: string, file: File, options?: { autoParse?: boolean }) => {
+  uploadRecordFile: (recordId: string, file: File) => {
     const form = new FormData()
     form.append('file', file)
-    const params = options?.autoParse === false ? { auto_parse: 'false' } : undefined
-    return api<{ id: string; parse_status: string; parse_message: string }>(
+    return api<{ id: string; original_filename: string; parse_status: string; parse_message: string | null }>(
       `/reports/records/${recordId}/files`,
-      { formData: form, params },
+      { formData: form },
     )
   },
-  analyzeRecord: (recordId: string, force = false) =>
-    api<ReportRecordDetail>(`/reports/records/${recordId}/analyze`, {
-      body: {},
-      params: force ? { force: 'true' } : undefined,
-    }),
+  // 对单份文件跑 AI 识别。上传不再自动解析，这一步才是唯一会调模型的动作
+  parseRecordFile: (recordId: string, fileId: string) =>
+    api<{ id: string; parse_status: string; parse_message: string }>(
+      `/reports/records/${recordId}/files/${fileId}/parse`,
+      { body: {} },
+    ),
+  // 对整条记录生成 AI 分析。只吃已识别字段，结果落库保留
+  analyzeRecord: (recordId: string) =>
+    api<RecordAnalysis>(`/reports/records/${recordId}/analyze`, { body: {} }),
+  clearRecordAnalysis: (recordId: string) =>
+    api<null>(`/reports/records/${recordId}/analyze`, { method: 'DELETE' }),
   attachRecordFile: (recordId: string, fileId: string) =>
     api<ReportRecordDetail>(`/reports/records/${recordId}/files/${fileId}`, { body: {} }),
   detachRecordFile: (recordId: string, fileId: string) =>

@@ -12,7 +12,12 @@ import {
   daysUntil,
   groupTasksByDate,
   isAdjustmentPending,
+  isBackfillTask,
   isFutureTask,
+  TASTE_VERDICTS,
+  tasteClass,
+  canTasteFeedback,
+  pickActivePlan,
 } from '@/views/planLogic'
 
 function task(overrides: Partial<Task> = {}): Task {
@@ -166,10 +171,19 @@ describe('能否发起重新评估', () => {
 })
 
 describe('打卡与取消的入口', () => {
-  it('只有执行中的计划能打卡', () => {
+  it('执行中的计划能打卡', () => {
     expect(canCheckinPlan(plan({ status: 'active' }))).toBe(true)
-    expect(canCheckinPlan(plan({ status: 'completed' }))).toBe(false)
     expect(canCheckinPlan(null)).toBe(false)
+  })
+
+  it('已结束的计划也能补打，周期内漏掉的任务不该因为过期就作废', () => {
+    expect(canCheckinPlan(plan({ status: 'completed' }))).toBe(true)
+  })
+
+  it('暂停、取消、草稿都不给打卡', () => {
+    expect(canCheckinPlan(plan({ status: 'paused' }))).toBe(false)
+    expect(canCheckinPlan(plan({ status: 'cancelled' }))).toBe(false)
+    expect(canCheckinPlan(plan({ status: 'pending_review' }))).toBe(false)
   })
 
   it('未来日期判为未到，今天与过去不算未来', () => {
@@ -177,6 +191,14 @@ describe('打卡与取消的入口', () => {
     expect(isFutureTask('2026-12-04', today)).toBe(true)
     expect(isFutureTask('2026-12-03', today)).toBe(false)
     expect(isFutureTask('2026-12-02', today)).toBe(false)
+  })
+
+  it('过去未打卡的任务算补打，已打卡与今天的都不算', () => {
+    const today = '2026-12-03'
+    expect(isBackfillTask('2026-12-02', today, null)).toBe(true)
+    expect(isBackfillTask('2026-12-02', today, 'completed')).toBe(false)
+    expect(isBackfillTask('2026-12-03', today, null)).toBe(false)
+    expect(isBackfillTask('2026-12-04', today, null)).toBe(false)
   })
 
   it('执行中与待确认的计划能取消', () => {
@@ -311,5 +333,56 @@ describe('计划概览汇总', () => {
     expect(categoryLabel('sleep')).toBe('睡眠')
     expect(categoryLabel('unknown-x')).toBe('unknown-x')
     expect(categoryLabel(null)).toBe('任务')
+  })
+})
+
+describe('口味标签与反馈', () => {
+  it('辣度用递进的颜色，非辣味用中性色', () => {
+    // 颜色不是唯一区分手段，标签本身有文字；这里只验证类名映射
+    expect(tasteClass('清淡')).toContain('taste-plain')
+    expect(tasteClass('微辣')).toContain('taste-mild')
+    expect(tasteClass('中辣')).toContain('taste-medium')
+    expect(tasteClass('重辣')).toContain('taste-hot')
+    // 酸甜与咸鲜不该被染成辣色，否则用户扫一眼会误判
+    expect(tasteClass('酸甜')).toContain('taste-other')
+    expect(tasteClass('咸鲜')).toContain('taste-other')
+    expect(tasteClass(null)).toBe('')
+    expect(tasteClass(undefined)).toBe('')
+  })
+
+  it('反馈只对三餐任务开放', () => {
+    expect(canTasteFeedback({ category: 'meal' })).toBe(true)
+    expect(canTasteFeedback({ category: 'exercise' })).toBe(false)
+    expect(canTasteFeedback(null)).toBe(false)
+  })
+
+  it('反馈文案用日常说法', () => {
+    const labels = TASTE_VERDICTS.map((item) => item.label)
+    expect(labels).toEqual(['好吃', '太咸', '太淡', '太油', '不想再吃'])
+  })
+})
+
+describe('首页选计划', () => {
+  it('只挑生效中的计划', () => {
+    const plans = [
+      { id: 'a', status: 'pending_review' },
+      { id: 'b', status: 'active' },
+      { id: 'c', status: 'draft' },
+    ]
+    expect(pickActivePlan(plans)?.id).toBe('b')
+  })
+
+  it('没有生效计划时返回 null，不能拿待确认的凑数', () => {
+    // 截图里的问题：用户没有生效计划，首页却显示旧计划的三餐。
+    // 原因是退而取列表第一条，而列表里还有 pending_review
+    const plans = [
+      { id: 'a', status: 'pending_review' },
+      { id: 'b', status: 'draft' },
+    ]
+    expect(pickActivePlan(plans)).toBeNull()
+  })
+
+  it('空列表返回 null', () => {
+    expect(pickActivePlan([])).toBeNull()
   })
 })

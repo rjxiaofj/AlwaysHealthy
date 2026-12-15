@@ -26,6 +26,10 @@ class TaskOut(BaseModel):
     reminder_enabled: bool = False
     status: str
     checkin_status: str | None = None
+    # 口味标签与纯菜名。契约测试会比对前端 interface，漏了这里
+    # 前端拿到的是 undefined，tsc 与 pytest 都不会报错
+    taste: str | None = None
+    dish_name: str | None = None
 
 
 class VersionOut(BaseModel):
@@ -56,6 +60,9 @@ class PendingTaskOut(BaseModel):
     scheduled_date: date
     scheduled_time: str | None
     duration_minutes: int | None
+    # 口味标签与纯菜名。聊天卡上也要显示辣度，缺了这两项前端拿到 undefined
+    taste: str | None = None
+    dish_name: str | None = None
 
 
 class PendingVersionOut(BaseModel):
@@ -115,6 +122,16 @@ class CheckinIn(BaseModel):
     feedback: str | None = Field(default=None, max_length=500)
     checkin_date: date | None = None
     idempotency_key: str | None = None
+    # 口味反馈，可选。打完卡顺手点一下，不填也能正常打卡。
+    # 只有三餐任务有意义，非三餐任务传了会被忽略
+    taste_verdict: Literal["good", "salty", "bland", "greasy", "never_again"] | None = None
+
+
+class TasteFeedbackIn(BaseModel):
+    """单独的口味反馈。打卡已完成的顿数再评价时用这个，不动打卡状态。"""
+
+    verdict: Literal["good", "salty", "bland", "greasy", "never_again"]
+    note: str | None = Field(default=None, max_length=200)
 
 
 class CheckinOut(BaseModel):

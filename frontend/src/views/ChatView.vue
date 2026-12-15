@@ -15,6 +15,7 @@ import type {
 } from '@/api/types'
 import AppIcon from '@/components/AppIcon.vue'
 import AppLogo from '@/components/AppLogo.vue'
+import ChangeCard, { type ChangeCardMeta } from '@/components/ChangeCard.vue'
 import ConversationItem from '@/components/ConversationItem.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import UserAvatar from '@/components/UserAvatar.vue'
@@ -22,7 +23,7 @@ import { useToastStore } from '@/stores/toast'
 import { isAbortError } from '@/utils/abort'
 import { weekdayLabel } from '@/utils/datetime'
 import { shouldSubmitOnEnter } from '@/utils/keyboard'
-import { categoryLabel } from '@/views/planLogic'
+import { categoryLabel, tasteClass } from '@/views/planLogic'
 
 const toast = useToastStore()
 const router = useRouter()
@@ -37,11 +38,44 @@ const messages = ref<ChatMessage[]>([])
  * （「计划需要你确认后才会生效」这类）。这些话由确认卡本身承载，
  * 再当普通气泡渲染一遍，用户就会看到同一句重复三四行——
  * 调一次计划就多一行。确认卡当前状态由 pending run 恢复，不靠这些消息。
+ *
+ * message_type='change_card' 不同：它是一条独立的修改记录，内容与 meta 都要展示，
+ * 交给 ChangeCard 渲染，不能当普通气泡当纯文本吐出来
  */
 const visibleMessages = computed(() => messages.value.filter((item) => item.message_type !== 'confirm'))
 const input = ref('')
 const sending = ref(false)
 const progress = ref('')
+// 调整计划时模型要跑几秒，只有一行静态文字会显得卡住了。
+// 这里按阶段轮播提示，让用户知道系统在做什么，而不是干等
+const adjustingHints = [
+  '正在理解你的要求',
+  '正在定位要修改的任务',
+  '正在调整时间与频率',
+  '正在核对其他任务有没有被影响',
+]
+const hintIndex = ref(0)
+let hintTimer: ReturnType<typeof setInterval> | null = null
+
+const showAdjustLoader = computed(
+  () => sending.value && (progress.value.includes('调整') || progress.value.includes('计划')),
+)
+
+function startHintRotation() {
+  stopHintRotation()
+  hintIndex.value = 0
+  hintTimer = setInterval(() => {
+    hintIndex.value = (hintIndex.value + 1) % adjustingHints.length
+  }, 1800)
+}
+
+function stopHintRotation() {
+  if (hintTimer) {
+    clearInterval(hintTimer)
+    hintTimer = null
+  }
+  hintIndex.value = 0
+}
 const streamingText = ref('')
 const confirmation = ref<ConfirmationPayload | null>(null)
 // 既往史确认卡的逐条选择。key 是候选 id，value 是三选之一；
@@ -228,7 +262,11 @@ async function clearAllConversations() {
 
 function handleEvent(event: string, data: Record<string, unknown>) {
   if (event === 'node_progress') {
-    progress.value = String(data.message || '正在处理')
+    const message = String(data.message || '正在处理')
+    progress.value = message
+    // 进入调整阶段才开始轮播，其他阶段用原来的三点动画
+    if (message.includes('调整')) startHintRotation()
+    else stopHintRotation()
   } else if (event === 'token') {
     streamingText.value += String(data.content || '')
     scrollToBottom()
@@ -360,6 +398,11 @@ async function resume(decision: 'approve' | 'modify' | 'reject') {
   if (!confirmation.value) return
   const target = confirmation.value
   if (decision === 'modify' && !feedback.value.trim()) {
+    // 已经展开输入框时不该再「展开一次」，提示用户先写要改什么
+    if (feedbackOpen.value) {
+      toast.error('先说说要改哪里')
+      return
+    }
     feedbackOpen.value = true
     // 要改就得先看得见要改什么，详情默认展开
     if (canShowDetail.value) detailOpen.value = true
@@ -415,6 +458,20 @@ function imagesOf(item: ChatMessage): string[] {
   const images = item.meta?.images
   if (!Array.isArray(images)) return []
   return images.map((src) => String(src || '')).filter(Boolean)
+}
+
+/** 修改记录卡：meta 是后端写的结构化快照，类型在组件里收口 */
+function changeCardOf(item: ChatMessage): ChangeCardMeta | null {
+  if (item.message_type !== 'change_card') return null
+  const meta = item.meta as unknown as ChangeCardMeta
+  if (!meta || (meta.kind !== 'plan_change' && meta.kind !== 'answer_revision')) return null
+  return meta
+}
+
+function formatTime(raw: string): string {
+  const date = new Date(raw)
+  if (Number.isNaN(date.getTime())) return ''
+  return date.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
 }
 
 // 计划确认卡的任务详情只能从计划详情接口拿：确认卡 summary 里后端只放了
@@ -507,17 +564,28 @@ async function removeDraftTask(taskId: string) {
   }
 }
 
+function startModify() {
+  feedbackOpen.value = true
+  feedback.value = ''
+  // 要改就得先看得见要改什么，详情默认展开并确保任务已经拉回来
+  if (canShowDetail.value) {
+    detailOpen.value = true
+    const planId = confirmation.value?.plan_id
+    if (planId && !detailTasks.value.length && !detailError.value) void loadPlanDetail(planId)
+  }
+  // 输入框与按钮组在卡片底部，展开详情后会被推到视口外，滚到底才看得见
+  void scrollToBottom()
+}
+
+function cancelModify() {
+  feedbackOpen.value = false
+  feedback.value = ''
+}
+
 function goPlanPage() {
   const planId = confirmation.value?.plan_id
   if (!planId) return
   router.push({ path: '/plans', query: { plan: planId } })
-}
-
-function confirmationBadge(type: ConfirmationPayload['approval_type']): string {
-  if (type === 'plan') return '计划确认'
-  if (type === 'plan_draft') return '周期确认'
-  if (type === 'history') return '病史确认'
-  return '信息确认'
 }
 
 function summaryLines(): string[] {
@@ -552,6 +620,8 @@ onBeforeUnmount(() => {
   // 离开页面时把还开着的流掐掉，不然它会在后台读完再往已卸载的组件里塞数据
   destroyed = true
   controller?.abort()
+  // 轮播定时器也要清：不停的话会一直对着已卸载的组件改状态
+  stopHintRotation()
 })
 </script>
 
@@ -644,7 +714,14 @@ onBeforeUnmount(() => {
           <div v-if="item.role !== 'user'" class="mt-0.5 shrink-0">
             <AppLogo :size="28" />
           </div>
+
+          <!-- 修改记录卡：与下方计划确认卡用同一个宽度上限，两张卡必定同宽 -->
+          <div v-if="changeCardOf(item)" class="min-w-0 max-w-[860px] flex-1">
+            <ChangeCard :meta="changeCardOf(item)!" :time="formatTime(item.created_at)" />
+          </div>
+
           <div
+            v-else
             class="max-w-[76%] whitespace-pre-wrap rounded-[14px] px-4 py-3 text-[13px] leading-relaxed"
             :style="
               item.role === 'user'
@@ -683,37 +760,39 @@ onBeforeUnmount(() => {
             :style="{ background: 'var(--color-bg-secondary)', borderColor: 'var(--color-border)' }"
           >
             <span v-if="streamingText">{{ streamingText }}</span>
-            <div v-else class="thinking-loader" role="status" aria-label="智能助手正在处理">
-              <span class="loader-spinner" aria-hidden="true" />
-              <div class="min-w-0">
-                <div class="flex items-center gap-2">
-                  <span class="text-[12px] font-medium">{{ progress || '正在思考与生成中' }}</span>
-                  <span class="typing-dots" aria-hidden="true"><span /><span /><span /></span>
-                </div>
-                <div class="thinking-bars mt-2" aria-hidden="true">
-                  <span class="thinking-bar w-40" />
-                  <span class="thinking-bar w-28" />
-                </div>
+            <!-- 调整计划要跑几秒，用带阶段的 loader 让等待有进展感 -->
+            <div v-else-if="showAdjustLoader" class="adjust-loader" role="status" aria-live="polite">
+              <div class="adjust-loader-head">
+                <span class="adjust-spinner" aria-hidden="true"></span>
+                <span class="adjust-loader-title">正在调整计划</span>
+              </div>
+              <p class="adjust-loader-hint">{{ adjustingHints[hintIndex] }}</p>
+              <div class="adjust-loader-track" aria-hidden="true">
+                <span class="adjust-loader-bar" />
+              </div>
+            </div>
+            <div v-else class="adjust-loader" role="status" aria-live="polite" aria-label="智能助手正在思考">
+              <div class="adjust-loader-head">
+                <span class="adjust-spinner" aria-hidden="true"></span>
+                <span class="adjust-loader-title">{{ progress || '正在思考与生成中' }}</span>
+                <span class="typing-dots" aria-hidden="true"><span /><span /><span /></span>
+              </div>
+              <div class="adjust-loader-track" aria-hidden="true">
+                <span class="adjust-loader-bar" />
               </div>
             </div>
           </div>
         </div>
 
+        <!-- 确认卡跟 AI 消息一起缩进，与上方的修改记录卡用同一个宽度上限（600px）：
+          两张卡一宽一窄会明显错位；上限收到 600px 时任务列表挤成两列断行，
+         放到 860px 既能容纳「时间 + 分类 + 时长 + 标题」一行，也不会顶到窗边 -->
         <div v-if="confirmation" class="flex items-start justify-start gap-2">
           <div class="mt-0.5 shrink-0">
             <AppLogo :size="28" />
           </div>
-          <div class="confirm-card glass-strong card-pad-sm min-w-0 flex-1 max-w-[76%]">
-            <div class="flex flex-wrap items-center justify-between gap-2 border-b pb-2.5" :style="{ borderColor: 'var(--color-border)' }">
-              <div class="flex min-w-0 items-center gap-2">
-                <span class="chip shrink-0">{{ confirmationBadge(confirmation.approval_type) }}</span>
-                <p class="text-[13px] font-medium">{{ confirmation.message }}</p>
-              </div>
-              <span v-if="sending" class="inline-flex shrink-0 items-center gap-1.5 text-[11px]" :style="{ color: 'var(--color-text-secondary)' }">
-                <span class="loader-spinner loader-spinner-sm" aria-hidden="true" />
-                {{ progress || '正在处理' }}
-              </span>
-            </div>
+          <div class="glass-strong card-pad-sm min-w-0 max-w-[860px] flex-1">
+          <p class="text-[13px] font-medium">{{ confirmation.message }}</p>
 
           <!-- 既往史确认卡：一条一行，每条三选。改不改、记不记都由用户点 -->
           <ul v-if="confirmation.approval_type === 'history'" class="mt-3 flex flex-col gap-2">
@@ -797,17 +876,9 @@ onBeforeUnmount(() => {
               </button>
 
               <div v-if="detailOpen" class="plan-detail">
-                <div v-if="detailLoading" class="plan-skeleton px-3 py-3" role="status" aria-label="正在读取计划详情">
-                  <div class="flex items-center gap-2 text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
-                    <span class="loader-spinner loader-spinner-sm" aria-hidden="true" />
-                    <span>正在加载计划任务详情</span>
-                  </div>
-                  <div class="mt-3 flex flex-col gap-2">
-                    <span class="thinking-bar h-3 w-32" />
-                    <span class="thinking-bar h-8 w-full" />
-                    <span class="thinking-bar h-8 w-11/12" />
-                  </div>
-                </div>
+                <p v-if="detailLoading" class="px-3 py-4 text-[12px]" :style="{ color: 'var(--color-text-tertiary)' }">
+                  正在读取计划详情
+                </p>
                 <p v-else-if="detailError" class="px-3 py-4 text-[12px]" :style="{ color: 'var(--color-text-tertiary)' }">
                   {{ detailError }}
                 </p>
@@ -834,14 +905,19 @@ onBeforeUnmount(() => {
                           删除
                         </button>
                       </div>
-                      <button
-                        class="mt-1 w-full text-left text-[12px]"
-                        type="button"
-                        :aria-expanded="!!openedTask[task.id]"
-                        @click="toggleTask(task.id)"
-                      >
-                        {{ task.title }}
-                      </button>
+                      <div class="mt-1 flex flex-wrap items-center gap-2">
+                        <button
+                          class="text-left text-[12px]"
+                          type="button"
+                          :aria-expanded="!!openedTask[task.id]"
+                          @click="toggleTask(task.id)"
+                        >
+                          {{ task.title }}
+                        </button>
+                        <!-- 聊天卡上也要显示口味标签：用户在聊天里就该看出这道菜辣不辣，
+                             不用专门跳到计划页去查 -->
+                        <span v-if="task.taste" :class="tasteClass(task.taste)">{{ task.taste }}</span>
+                      </div>
                       <div v-if="openedTask[task.id]" class="plan-detail-note">
                         <p><span :style="{ color: 'var(--color-text-primary)' }">完成标准：</span>{{ task.completion_criteria }}</p>
                         <p v-if="task.description" class="mt-1">
@@ -890,12 +966,18 @@ onBeforeUnmount(() => {
             <li v-for="line in summaryLines()" :key="line">{{ line }}</li>
           </ul>
 
-          <textarea
-            v-if="feedbackOpen"
-            v-model="feedback"
-            class="field mt-3 h-20 resize-none"
-            placeholder="说明需要调整的地方"
-          />
+          <!-- 修改意见：贴着按钮组，避免输入框展开后把按钮挤出视口 -->
+          <div v-if="feedbackOpen" class="mt-3">
+            <textarea
+              v-model="feedback"
+              class="field h-16 w-full resize-none"
+              placeholder="说明需要调整的地方，例如：每天只安排两项、晚餐换清淡些"
+              @keydown.esc="cancelModify"
+            />
+            <p class="mt-1 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+              写清楚要改什么，我会按这句话重排这一版计划
+            </p>
+          </div>
 
           <div v-if="confirmation.approval_type === 'history'" class="mt-3 flex flex-wrap gap-2">
             <button class="btn btn-primary" :disabled="sending" @click="resume('approve')">
@@ -905,13 +987,24 @@ onBeforeUnmount(() => {
           </div>
 
           <div v-else class="mt-3 flex flex-wrap gap-2">
-            <button class="btn btn-primary" :disabled="sending" @click="resume('approve')">
-              {{ confirmation.approval_type === 'profile' ? '信息正确，继续' : confirmation.approval_type === 'plan_draft' ? '按这个周期生成' : '确认启用计划' }}
-            </button>
-            <button class="btn btn-ghost" :disabled="sending" @click="feedbackOpen ? resume('modify') : (feedbackOpen = true)">
-              {{ confirmation.approval_type === 'profile' ? '需要补充' : confirmation.approval_type === 'plan_draft' ? '换个周期或目标' : '要求修改' }}
-            </button>
-            <button class="btn btn-danger" :disabled="sending" @click="resume('reject')">放弃</button>
+            <!-- 点了「要求修改」之后就不该再摆「确认启用计划」：用户已经表明要改，
+                 那个按钮留在最左边最显眼，很容易反手点成直接确认 -->
+            <template v-if="feedbackOpen">
+              <button class="btn btn-primary" :disabled="sending || !feedback.trim()" @click="resume('modify')">
+                {{ sending ? '提交中' : '确认修改' }}
+              </button>
+              <button class="btn btn-ghost" :disabled="sending" @click="cancelModify">不改了</button>
+              <button class="btn btn-danger" :disabled="sending" @click="resume('reject')">放弃</button>
+            </template>
+            <template v-else>
+              <button class="btn btn-primary" :disabled="sending" @click="resume('approve')">
+                {{ confirmation.approval_type === 'profile' ? '信息正确，继续' : confirmation.approval_type === 'plan_draft' ? '按这个周期生成' : '确认启用计划' }}
+              </button>
+              <button class="btn btn-ghost" :disabled="sending" @click="startModify">
+                {{ confirmation.approval_type === 'profile' ? '需要补充' : confirmation.approval_type === 'plan_draft' ? '换个周期或目标' : '要求修改' }}
+              </button>
+              <button class="btn btn-danger" :disabled="sending" @click="resume('reject')">放弃</button>
+            </template>
           </div>
           </div>
         </div>
@@ -1031,6 +1124,79 @@ onBeforeUnmount(() => {
   padding-right: 6px;
 }
 
+/* 调整计划的 loader：转圈 + 阶段文案 + 进度条，替代单调的三点 */
+.adjust-loader {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 200px;
+}
+
+.adjust-loader-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.adjust-spinner {
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--color-border);
+  border-top-color: var(--color-primary);
+  border-radius: 50%;
+  animation: adjust-spin 0.8s linear infinite;
+}
+
+@keyframes adjust-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.adjust-loader-title {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.adjust-loader-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  min-height: 18px;
+}
+
+.adjust-loader-track {
+  height: 2px;
+  border-radius: 999px;
+  background: var(--color-bg-secondary);
+  overflow: hidden;
+}
+
+.adjust-loader-bar {
+  display: block;
+  height: 100%;
+  width: 40%;
+  border-radius: 999px;
+  background: var(--color-primary);
+  animation: adjust-slide 1.4s ease-in-out infinite;
+}
+
+@keyframes adjust-slide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(350%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .adjust-spinner,
+  .adjust-loader-bar {
+    animation: none;
+  }
+}
+
 .typing-dots {
   display: inline-flex;
   align-items: center;
@@ -1068,80 +1234,9 @@ onBeforeUnmount(() => {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .typing-dots span,
-  .loader-spinner,
-  .thinking-bar {
+  .typing-dots span {
     animation: none;
     opacity: 0.6;
-  }
-}
-
-.confirm-card {
-  width: 100%;
-  max-width: min(76%, 680px);
-}
-
-@media (max-width: 768px) {
-  .confirm-card {
-    max-width: 100%;
-  }
-}
-
-.thinking-loader {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-}
-
-.loader-spinner {
-  width: 16px;
-  height: 16px;
-  flex-shrink: 0;
-  margin-top: 2px;
-  border-radius: 999px;
-  border: 2px solid color-mix(in srgb, var(--color-primary) 22%, transparent);
-  border-top-color: var(--color-primary);
-  animation: spin-loader 0.85s linear infinite;
-}
-
-.loader-spinner-sm {
-  width: 13px;
-  height: 13px;
-  margin-top: 0;
-}
-
-.thinking-bars {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.thinking-bar {
-  display: block;
-  height: 8px;
-  border-radius: 999px;
-  background: linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--color-text-tertiary) 16%, transparent) 25%,
-    color-mix(in srgb, var(--color-text-tertiary) 32%, transparent) 50%,
-    color-mix(in srgb, var(--color-text-tertiary) 16%, transparent) 75%
-  );
-  background-size: 200% 100%;
-  animation: shimmer-bar 1.4s ease-in-out infinite;
-}
-
-@keyframes spin-loader {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@keyframes shimmer-bar {
-  0% {
-    background-position: 200% 0;
-  }
-  100% {
-    background-position: -200% 0;
   }
 }
 

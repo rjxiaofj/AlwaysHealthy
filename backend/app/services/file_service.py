@@ -92,14 +92,34 @@ def resolve_avatar(user: User) -> tuple[Path, str]:
     return path, user.avatar_mime
 
 
+def _payload_of(outcome: document_parser.SmartParseOutcome) -> dict:
+    """把解析结果转成落库结构。上传与重新识别共用，两处口径必须一致。"""
+    return {
+        "fields": [
+            {"metric_code": item.metric_code, "value": item.value, "raw": item.raw}
+            for item in outcome.metric_fields
+        ],
+        "profile_fields": [
+            {"field_key": item.field_key, "value": item.value, "raw": item.raw}
+            for item in outcome.profile_fields
+        ],
+    }
+
+
 async def save_upload(
     session: AsyncSession,
     user_id: UUID,
     upload: UploadFile,
     *,
     report_record_id: UUID | None = None,
-    auto_parse: bool = True,
 ) -> FileAsset:
+    """只做准入校验与落盘，不做解析。
+
+    解析要跑模型，一份 PDF 可能要几十秒。原来串在上传请求里，浏览器等到超时就直接
+    报「上传失败」，其实文件早就落盘了——用户看到失败、库里却有文件，重复传还会积一堆。
+    现在上传立即返回 `parse_status='pending'`，解析由用户显式触发（`parse_file`），
+    或者在有 AI 分析需求时由调用方统一跑。
+    """
     settings = get_settings()
     suffix = Path(upload.filename or "").suffix.lower().lstrip(".")
     # 扩展名决定预期类型，实际类型以文件头为准，两者不一致直接拒绝
@@ -131,30 +151,10 @@ async def save_upload(
         # 上面对扩展名、大小、文件头都验过了，落库的就是通过准入的文件。
         # 这里只做类型准入，不做病毒扫描，列值不能写 verified 之类让别人误以为杀过毒
         admission_status="passed",
+        # 解析是后置动作，上传这一刻只有「待识别」是诚实的
         parse_status="pending",
     )
     session.add(asset)
-
-    # 默认在落库前完成解析；报告中心批量上传传 auto_parse=False，
-    # 先快速保存全部原件，等全部传完再由整条记录的 AI 分析接口统一识别与汇总。
-    if auto_parse:
-        outcome = await document_parser.smart_parse(path, suffix, expected_mime)
-        asset.parse_status = outcome.status
-        asset.parse_message = outcome.message
-        asset.parsed_payload = {
-            "fields": [
-                {"metric_code": item.metric_code, "value": item.value, "raw": item.raw}
-                for item in outcome.metric_fields
-            ],
-            "profile_fields": [
-                {"field_key": item.field_key, "value": item.value, "raw": item.raw}
-                for item in outcome.profile_fields
-            ],
-        }
-    else:
-        asset.parse_status = "pending"
-        asset.parse_message = "已上传，等待 AI 分析"
-        asset.parsed_payload = None
 
     # 盘上文件先于库行写入。入库失败（字段超长、连接抖动等）必须把刚落的文件删掉，
     # 否则留下没有任何库行引用的孤儿文件，越攒越多还查不到
@@ -167,6 +167,25 @@ async def save_upload(
         except OSError as exc:
             log.warning("upload rollback cleanup failed path=%s err=%s", path, exc)
         raise
+    return asset
+
+
+async def parse_file(session: AsyncSession, user_id: UUID, file_id: UUID) -> FileAsset:
+    """对已上传的文件跑一次 AI 识别，结果写回文件本身。
+
+    这是唯一会调模型的入口。上传不再触发它，避免把上传时长绑死在模型响应上。
+    识别结果落 `parsed_payload`，用户看报告记录、要生成分析时都从这里取，不必重跑。
+    """
+    asset = await chat_repo.file_of(session, user_id, file_id)
+    if asset is None:
+        raise NotFound("文件不存在")
+    path = await resolve_download(session, user_id, file_id)
+    suffix = Path(asset.stored_filename).suffix.lower().lstrip(".")
+    outcome = await document_parser.smart_parse(path, suffix, asset.mime_type)
+    asset.parse_status = outcome.status
+    asset.parse_message = outcome.message
+    asset.parsed_payload = _payload_of(outcome)
+    await session.commit()
     return asset
 
 
@@ -265,27 +284,11 @@ async def delete_file(session: AsyncSession, user_id: UUID, file_id: UUID) -> No
 
 
 async def reparse_file(session: AsyncSession, user_id: UUID, file_id: UUID) -> FileAsset:
-    """对已保存的资料重新跑一次识别。解析失败或模型恢复可用后，不必重新上传一份重复文件。"""
-    asset = await chat_repo.file_of(session, user_id, file_id)
-    if asset is None:
-        raise NotFound("文件不存在")
-    path = await resolve_download(session, user_id, file_id)
-    suffix = Path(asset.stored_filename).suffix.lower().lstrip(".")
-    outcome = await document_parser.smart_parse(path, suffix, asset.mime_type)
-    asset.parse_status = outcome.status
-    asset.parse_message = outcome.message
-    asset.parsed_payload = {
-        "fields": [
-            {"metric_code": item.metric_code, "value": item.value, "raw": item.raw}
-            for item in outcome.metric_fields
-        ],
-        "profile_fields": [
-            {"field_key": item.field_key, "value": item.value, "raw": item.raw}
-            for item in outcome.profile_fields
-        ],
-    }
-    await session.commit()
-    return asset
+    """对已保存的资料重新跑一次识别。解析失败或模型恢复可用后，不必重新上传一份重复文件。
+
+    与 `parse_file` 是同一个动作，保留这个名字给已有接口与前端用。
+    """
+    return await parse_file(session, user_id, file_id)
 
 
 async def get_extracted(session: AsyncSession, user_id: UUID, file_id: UUID) -> dict:

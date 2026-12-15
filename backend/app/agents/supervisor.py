@@ -5,7 +5,52 @@ from app.agents import data_collector
 KEYWORDS = {
     # 从零生成计划：用户说「做一份计划」「增肌计划」这类，没有现成计划可调整
     "plan_create": ("生成计划", "做一份计划", "制定计划", "增肌计划", "减脂计划", "安排计划", "定制计划"),
-    "plan_adjust": ("调整计划", "改计划", "换计划", "计划太长", "计划太短", "重新制定"),
+    # 上面这些是连续短语，实际口语几乎不会一字不差地说出来。
+    # 「帮我生成一个7天的计划」「做份7天计划」这类中间插了周期的表达全漏，
+    # 被当成咨询回答，用户自然觉得「说了做计划却没做」。这里补一层组合判定
+    "plan_create_verbs": ("生成", "做", "制定", "安排", "定制", "创建", "想要", "要一", "来个", "来一份", "来一个", "来份", "做份", "做个", "出个"),
+    # 「加点辣」「这个菜太咸」这类是对菜单的具体要求，属于改计划而不是咨询。
+    # 不加这一层，「菜品加点辣」会落到 consult，回一句「资料里没有加辣说明」
+    # 就结束了，用户说了等于没说
+    "plan_adjust": (
+        "调整计划",
+        "改计划",
+        "换计划",
+        "计划太长",
+        "计划太短",
+        "重新制定",
+        "换个菜单",
+        "换菜",
+        "改菜",
+        "改一下菜单",
+        "调整菜单",
+        "菜单改",
+        "菜品改",
+        "菜咸",
+        "菜淡",
+        "菜油",
+        "加点辣",
+        "加辣",
+        "少放辣",
+        "不要辣",
+        "口味改",
+        "口味调",
+        "太咸",
+        "太淡",
+        "太油",
+        # 改日程的说法：「每天晚上7点要去健身」「改成九点跑步」。
+        # 这类话里常带时间与运动词，但没有任何「调整计划」字样，
+        # 不单独收进来会落到 consult，回一段泛泛的建议就结束了
+        "要去健身",
+        "去健身",
+        "改成",
+        "改到",
+        "挪到",
+        "提前到",
+        "推迟到",
+        "调整时间",
+        "改时间",
+    ),
     "tracking": ("打卡", "任务", "执行情况", "跟踪", "完成情况", "今天要做什么"),
     "report": ("报告", "历史记录", "上次评估"),
     "assessment": ("评估", "体检", "风险", "检查一下", "帮我看看", "分析一下"),
@@ -144,6 +189,11 @@ def detect(text: str) -> str:
     for intent in ("plan_create", "plan_adjust", "tracking", "report", "assessment"):
         if any(word in text for word in KEYWORDS[intent]):
             return intent
+    # 计划生成的口语表达：「帮我生成一个7天的计划」「做份7天计划」。
+    # 判定要求「动作词 + 计划」同时出现，光说「生成」或光说「计划」都不算。
+    # 放在咨询之前：这类句子没有任何健康提问，落到咨询只会被检索口径挡回去
+    if "计划" in text and any(word in text for word in KEYWORDS["plan_create_verbs"]):
+        return "plan_create"
     # 用户直接报了一串身体数据时按评估处理，不必等他说出评估两个字。
     # 这一步要早于档案维护：一句话里既有完整评估数据又提到「过敏」时，
     # 用户显然是想做评估，顺带一句过敏不能把整轮降级成只改档案。
@@ -169,10 +219,121 @@ def describe(intent: str) -> str:
     return INTENT_STAGE.get(intent, "consult")
 
 
+# 中文数字到阿拉伯数字。周期表达里「七天」「两周」比「7天」还常见，
+# 之前只认阿拉伯数字，用户说「七天」必然拿到默认 14 天
+_CN_NUMERALS = {
+    "一": 1,
+    "二": 2,
+    "两": 2,
+    "三": 3,
+    "四": 4,
+    "五": 5,
+    "六": 6,
+    "七": 7,
+    "八": 8,
+    "九": 9,
+    "十": 10,
+    "十一": 11,
+    "十二": 12,
+    "十三": 13,
+    "十四": 14,
+    "十五": 15,
+    "二十": 20,
+    "二十一": 21,
+    "三十": 30,
+}
+
+
+def _parse_duration_token(token: str) -> int | None:
+    """把周期片段换成天数。只接受 7 到 30，越界的不是周期。"""
+    token = token.strip()
+    if token.isdigit():
+        value = int(token)
+    else:
+        value = _CN_NUMERALS.get(token)
+    if value is None:
+        return None
+    return value if 7 <= value <= 30 else None
+
+
+def has_explicit_duration(text: str) -> bool:
+    """用户这句话里有没有明确说出周期。
+
+    调整计划时用它判断要不要改周期：用户说「每天晚上7点去健身」，
+    这句话里没有天数，周期必须沿用原计划；直接取 plan_duration_from 的
+    默认值会把 7 天的计划悄悄改成 14 天。
+    """
+    raw = text or ""
+    if re.search(r"\d{1,2}\s*天", raw):
+        return True
+    if re.search(r"[一二两三四五六七八九十]{1,3}\s*天", raw):
+        return True
+    if re.search(r"\d{1,2}\s*(周|星期)", raw):
+        return True
+    if re.search(r"[一二两三四五六七八九十]{1,3}\s*(周|星期)", raw):
+        return True
+    return "两周" in raw or "一个月" in raw
+
+
 def plan_duration_from(text: str, default: int = 14) -> int:
-    # 只认明确带天数的表达，避免把年龄、体重里的数字当周期
+    """从用户原话里读计划周期。
+
+    认三种表达，按先后顺序取第一个合法值：
+    1. 阿拉伯数字 + 天：7天、14 天
+    2. 中文数字 + 天：七天、两周（周按 7 天折算）
+    3. 周 / 星期：一周、1 周、两个星期
+
+    只认明确写了周期的表达，避免把年龄、体重里的数字当周期。
+    """
+    # 1. 阿拉伯数字 + 天
     for match in re.findall(r"(\d{1,2})\s*天", text):
-        value = int(match)
-        if 7 <= value <= 30:
+        value = _parse_duration_token(match)
+        if value is not None:
             return value
+    # 2. 中文数字 + 天。用长词优先匹配，「二十一」不能被「一」先吃掉
+    cn_pattern = "|".join(sorted(_CN_NUMERALS, key=len, reverse=True))
+    for match in re.findall(rf"({cn_pattern})\s*天", text):
+        value = _parse_duration_token(match)
+        if value is not None:
+            return value
+    # 3. 周：一周 / 1 周 / 两个星期。周一律按 7 天折算，只接受 1 到 4 周
+    for match in re.findall(r"(\d{1,2}|[一二两三四])\s*(?:个)?\s*(?:周|星期)", text):
+        weeks = _parse_duration_token(match) if not match.isdigit() else int(match)
+        if weeks is None:
+            weeks = _CN_NUMERALS.get(match)
+        if weeks and 1 <= weeks <= 4:
+            return weeks * 7
     return default
+
+# 计划目标词表：用户说「增肌」「减脂」这类，是他真正想要的，必须一路带到餐食生成。
+# 词表顺序有意义——一句话里同时出现「增肌」和「减脂」时按先出现的算。
+_GOAL_WORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("增肌", ("增肌", "长肌肉", "增重", "长肉", "力量训练", "练肌肉")),
+    ("减脂", ("减脂", "减肥", "瘦身", "掉秤", "减重", "控体重")),
+    ("控糖", ("控糖", "降糖", "降血糖")),
+    ("控压", ("控压", "降压", "降血压")),
+)
+
+
+def plan_goal_from(text: str, default: str = "") -> str:
+    """从用户原话里读计划目标。
+
+    早先这层压根没有：用户说「给我生成一个七天增肌计划」，目标只写进了计划卡的
+    goal 字段，餐食生成那一层完全收不到，端上来的还是通用清淡三餐，
+    每份计划开头几天长得一模一样。这里把原话里的目标词抓出来往下传。
+
+    认不出就返回 default（通常是空串），让下游按风险维度兜底，
+    而不是凭空编一个用户没说过目标。
+    """
+    lowered = (text or "").strip()
+    if not lowered:
+        return default
+    best_pos = len(lowered)
+    best_goal = default
+    for goal, words in _GOAL_WORDS:
+        for word in words:
+            pos = lowered.find(word)
+            if pos != -1 and pos < best_pos:
+                best_pos = pos
+                best_goal = goal
+    return best_goal

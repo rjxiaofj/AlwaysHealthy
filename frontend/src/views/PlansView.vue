@@ -20,7 +20,11 @@ import {
   categoryLabel,
   daysUntil,
   isAdjustmentPending,
+  isBackfillTask,
   isFutureTask,
+  TASTE_VERDICTS,
+  tasteClass,
+  canTasteFeedback,
 } from '@/views/planLogic'
 
 /**
@@ -717,11 +721,66 @@ async function reschedule(task: Task) {
   }
 }
 
+// 正在展开口味反馈的那一顿。一次只允许展开一个，同时摊开多个按钮会盖住任务本身
+const tasteOpenFor = ref('')
+// 本次选择的反馈值，选完立即提交
+const tastePicked = ref('')
+
+function toggleTaste(task: Task) {
+  if (tasteOpenFor.value === task.id) {
+    tasteOpenFor.value = ''
+    return
+  }
+  tasteOpenFor.value = task.id
+  tastePicked.value = ''
+}
+
+// 反馈后的提示要说明具体影响，不能统一说「已记下」
+function tasteFeedbackMessage(verdict: string, affectedStyle: string | null): string {
+  if (verdict === 'good') return '已记下，以后会偶尔安排这道菜'
+  if (verdict === 'never_again') return '已记下，这道菜不会再出现'
+  if (verdict === 'salty') {
+    return affectedStyle
+      ? `已记下，下次${affectedStyle}类菜会少放盐`
+      : '已记下，下次这道菜会少放盐'
+  }
+  if (verdict === 'bland') {
+    return affectedStyle ? `已记下，下次${affectedStyle}类菜会加重调味` : '已记下，下次会加重调味'
+  }
+  if (verdict === 'greasy') {
+    return affectedStyle ? `已记下，下次${affectedStyle}类菜会减少用油` : '已记下，下次会减少用油'
+  }
+  return '已记下，下次会调整'
+}
+
+async function submitTaste(task: Task, verdict: string) {
+  if (busy.value) return
+  busy.value = true
+  tastePicked.value = verdict
+  try {
+    // 只提交口味反馈，不动打卡状态。吃完才评价，这一顿通常已经打过卡了，
+    // 走打卡接口会把状态重写一遍，还可能撞上重复提交的校验
+    const result = await planApi.tasteFeedback(task.id, verdict)
+    tasteOpenFor.value = ''
+    // 告诉用户这次反馈影响了什么，否则他不知道填了有没有用。
+    // 「好吃」和「不想再吃」没有 affected_style，要按反馈类型分别说
+    toast.success(tasteFeedbackMessage(verdict, result.affected_style))
+    await load(selected.value?.id)
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : '反馈提交失败')
+  } finally {
+    busy.value = false
+    tastePicked.value = ''
+  }
+}
+
 async function checkin(task: Task, status: 'completed' | 'partial' | 'skipped') {
   busy.value = true
   try {
     const feedback = feedbackTask.value === task.id ? feedbackText.value : undefined
-    await planApi.checkin(task.id, status, feedback)
+    // 带上任务自己的日期：补打昨天必须记在昨天。不带的话后端会用今天，
+    // 打卡地图上昨天仍是 0，今天平白多出一条，周期完成率也是错的
+    await planApi.checkin(task.id, status, feedback, task.scheduled_date)
     feedbackTask.value = ''
     await load(selected.value?.id)
   } catch (error) {
@@ -1242,6 +1301,9 @@ onUnmounted(() => {
                       <div class="flex flex-wrap items-center gap-2">
                         <span class="chip chip-muted shrink-0">{{ categoryLabel(task.category) }}</span>
                         <p class="text-[13px] font-medium">{{ task.title }}</p>
+                        <!-- 口味标签贴在菜名旁边，让用户不点开就知道这顿清淡还是辣。
+                             没有标签时整块不渲染，不留空占位 -->
+                        <span v-if="task.taste" :class="tasteClass(task.taste)">{{ task.taste }}</span>
                         <!-- 已完成的状态只留右侧那一处，左侧不再重复一遍。
                              其他状态（部分完成/已跳过）仍在这里标出来 -->
                         <span
@@ -1267,26 +1329,64 @@ onUnmounted(() => {
                       <template v-if="canCheckin">
                         <!-- 已完成的不再挂任何操作：再点「完成」「跳过」都没有意义，
                              留着四个灰按钮只会让人以为还有事情要做 -->
-                        <span v-if="task.checkin_status === 'completed'" class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-                          已完成
-                        </span>
+                        <template v-if="task.checkin_status === 'completed'">
+                          <span class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">已完成</span>
+                          <!-- 吃完才能评价，所以已完成的任务恰恰最需要这个入口。
+                               之前只把入口放在未完成分支里，等于让它永远用不上 -->
+                          <button
+                            v-if="canTasteFeedback(task)"
+                            class="btn btn-ghost !px-2 !py-1 text-[11px]"
+                            type="button"
+                            @click="toggleTaste(task)"
+                          >
+                            评价口味
+                          </button>
+                        </template>
                         <span v-else-if="isFutureTask(task.scheduled_date, today)" class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">未到日期</span>
                         <template v-else>
+                          <span v-if="isBackfillTask(task.scheduled_date, today, task.checkin_status)" class="chip chip-muted">补打</span>
                           <button class="btn btn-ghost !px-2 !py-1 text-[11px]" type="button" @click="openFeedback(task)">未完成原因</button>
+                          <!-- 口味评价只对三餐有意义，其他任务不显示入口。
+                               完全可选：不点也不影响打卡 -->
                           <button
-                            v-if="!task.checkin_status"
+                            v-if="canTasteFeedback(task)"
+                            class="btn btn-ghost !px-2 !py-1 text-[11px]"
+                            type="button"
+                            @click="toggleTaste(task)"
+                          >
+                            评价口味
+                          </button>
+                          <button
+                            v-if="!task.checkin_status && task.scheduled_date >= today"
                             class="btn btn-ghost !px-2 !py-1 text-[11px]"
                             type="button"
                             @click="openReschedule(task)"
                           >
                             调整
                           </button>
-                          <button class="btn btn-primary !px-3 !py-1 text-[11px]" type="button" :disabled="busy" @click="checkin(task, 'completed')">完成</button>
+                          <button class="btn btn-primary !px-3 !py-1 text-[11px]" type="button" :disabled="busy" @click="checkin(task, 'completed')">
+                            {{ isBackfillTask(task.scheduled_date, today, task.checkin_status) ? '补记完成' : '完成' }}
+                          </button>
                           <button class="btn btn-ghost !px-3 !py-1 text-[11px]" type="button" :disabled="busy" @click="checkin(task, 'skipped')">跳过</button>
                         </template>
                       </template>
                       <span v-else class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">计划不在执行中，只读</span>
                     </div>
+                  </div>
+
+                  <!-- 快捷口味反馈：点「评价口味」才展开，避免每顿都摊一排按钮。
+                       选完立即提交并收起，不需要额外的确定步骤 -->
+                  <div v-if="tasteOpenFor === task.id" class="taste-feedback">
+                    <button
+                      v-for="option in TASTE_VERDICTS"
+                      :key="option.value"
+                      :class="['taste-feedback-btn', { 'is-selected': tastePicked === option.value }]"
+                      type="button"
+                      :disabled="busy"
+                      @click="submitTaste(task, option.value)"
+                    >
+                      {{ option.label }}
+                    </button>
                   </div>
 
                   <div v-if="rescheduleTask === task.id" class="mt-2 flex flex-wrap items-end gap-2">

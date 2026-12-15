@@ -354,11 +354,11 @@ describe('确认卡片', () => {
     const { wrapper, pinia } = await mountChat()
     await sendMessage(wrapper, '我 39 岁')
 
-    const modifyBtn = () => wrapper.findAll('button').find((b) => b.text().includes('需要补充'))!
-    await modifyBtn().trigger('click')
+    await wrapper.findAll('button').find((b) => b.text().includes('需要补充'))!.trigger('click')
     await flushPromises()
-    await wrapper.find('textarea[placeholder="说明需要调整的地方"]').setValue('身高其实 178')
-    await modifyBtn().trigger('click')
+    await wrapper.find('textarea[placeholder^="说明需要调整的地方"]').setValue('身高其实 178')
+    // 展开后主按钮换成「确认修改」，不再有「信息正确，继续」
+    await wrapper.findAll('button').find((b) => b.text() === '确认修改')!.trigger('click')
     await flushPromises()
 
     expect(useToastStore(pinia).items.some((item) => item.text.includes('过期'))).toBe(true)
@@ -375,16 +375,18 @@ describe('确认卡片', () => {
     await sendMessage(wrapper, '我 39 岁')
 
     // 第一次点「需要补充」：没填反馈，只展开 textarea，不发起 resume
-    const modifyBtn = () => wrapper.findAll('button').find((b) => b.text().includes('需要补充'))!
-    await modifyBtn().trigger('click')
+    await wrapper.findAll('button').find((b) => b.text().includes('需要补充'))!.trigger('click')
     await flushPromises()
     expect(mocks.streamResume).not.toHaveBeenCalled()
-    const textarea = wrapper.find('textarea[placeholder="说明需要调整的地方"]')
+    const textarea = wrapper.find('textarea[placeholder^="说明需要调整的地方"]')
     expect(textarea.exists()).toBe(true)
 
-    // 填上反馈再点：这次发起 modify
+    // 展开后「确认」类按钮消失，避免反手点成直接确认
+    expect(wrapper.findAll('button').some((b) => b.text().includes('信息正确'))).toBe(false)
+
+    // 填上反馈再点「确认修改」：这次发起 modify
     await textarea.setValue('身高其实 178')
-    await modifyBtn().trigger('click')
+    await wrapper.findAll('button').find((b) => b.text() === '确认修改')!.trigger('click')
     await flushPromises()
 
     const args = mocks.streamResume.mock.calls[0]
@@ -737,5 +739,392 @@ describe('确认卡文案不重复出现', () => {
     expect(wrapper.text()).toContain('计划已生效')
     // 确认卡文案一条都不该进气泡
     expect(wrapper.text()).not.toContain('计划需要你确认后才会生效')
+  })
+})
+
+describe('修改记录卡', () => {
+  it('计划改动消息渲染成卡片，带版本、计数与逐条 diff', async () => {
+    mocks.messages.mockResolvedValue([
+      { id: 'm1', role: 'user', content: '中午想吃辣', message_type: 'text', meta: {}, created_at: '2026-12-14T04:00:00Z' },
+      {
+        id: 'm2',
+        role: 'assistant',
+        content: '计划已修改：v2 → v3，共 2 处改动',
+        message_type: 'change_card',
+        meta: {
+          kind: 'plan_change',
+          action: 'revised',
+          plan_id: 'p1',
+          plan_title: '14天健康管理计划',
+          from_version: 2,
+          to_version: 3,
+          reason: '中午和晚上想吃辣，越辣越好',
+          duration_days: 14,
+          task_count: 21,
+          counts: { changed: 2, added: 0, removed: 0 },
+          total: 2,
+          status: 'pending',
+          items: [
+            { date: '2026-12-14', slot: '午餐', before: '清炒虾仁', after: '辣子鸡丁' },
+            { date: '2026-12-14', slot: '晚餐', before: '冬瓜丸子汤', after: '麻辣豆腐鱼片' },
+          ],
+        },
+        created_at: '2026-12-14T04:00:01Z',
+      },
+    ])
+
+    const { wrapper } = await mountChat()
+    await flushPromises()
+
+    expect(wrapper.find('.change-card').exists()).toBe(true)
+    const text = wrapper.text()
+    expect(text).toContain('计划已修改')
+    expect(text).toContain('v2 → v3')
+    expect(text).toContain('14 天')
+    expect(text).toContain('21 项任务')
+    expect(text).toContain('待确认')
+    expect(text).toContain('清炒虾仁')
+    expect(text).toContain('辣子鸡丁')
+    expect(text).toContain('午餐')
+    // 卡片文案不能被当成普通气泡再渲染一遍
+    expect(text).not.toContain('计划已修改：v2 → v3，共 2 处改动')
+  })
+
+  it('答案更正卡显示字段前后值，并标出已记录', async () => {
+    mocks.messages.mockResolvedValue([
+      {
+        id: 'm1',
+        role: 'assistant',
+        content: '档案已更正：体重 88 → 92',
+        message_type: 'change_card',
+        meta: {
+          kind: 'answer_revision',
+          total: 1,
+          status: 'done',
+          items: [{ field: 'weight_kg', label: '体重', before: 88, after: 92, unit: 'kg' }],
+        },
+        created_at: '2026-12-14T04:00:00Z',
+      },
+    ])
+
+    const { wrapper } = await mountChat()
+    await flushPromises()
+
+    const text = wrapper.text()
+    expect(text).toContain('档案已更正')
+    expect(text).toContain('体重')
+    expect(text).toContain('88 kg')
+    expect(text).toContain('92 kg')
+    expect(text).toContain('已记录')
+  })
+
+  it('卡片状态跟随计划确认结果', async () => {
+    mocks.messages.mockResolvedValue([
+      {
+        id: 'm1',
+        role: 'assistant',
+        content: '计划已修改：v1 → v2',
+        message_type: 'change_card',
+        meta: {
+          kind: 'plan_change',
+          action: 'revised',
+          plan_id: 'p1',
+          from_version: 1,
+          to_version: 2,
+          counts: { changed: 1, added: 0, removed: 0 },
+          total: 1,
+          status: 'approved',
+          items: [{ date: '2026-12-14', slot: '午餐', before: 'A', after: 'B' }],
+        },
+        created_at: '2026-12-14T04:00:00Z',
+      },
+    ])
+
+    const { wrapper } = await mountChat()
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('已生效')
+    expect(wrapper.find('.change-card').classes()).toContain('is-approved')
+  })
+
+  it('卡片上的「查看这一版计划」跳到计划页并带上 id', async () => {
+    mocks.messages.mockResolvedValue([
+      {
+        id: 'm1',
+        role: 'assistant',
+        content: '计划已生成',
+        message_type: 'change_card',
+        meta: {
+          kind: 'plan_change',
+          action: 'created',
+          plan_id: 'plan-123',
+          to_version: 1,
+          duration_days: 7,
+          task_count: 21,
+          counts: { changed: 0, added: 21, removed: 0 },
+          total: 21,
+          status: 'pending',
+          items: [],
+        },
+        created_at: '2026-12-14T04:00:00Z',
+      },
+    ])
+
+    const { wrapper } = await mountChat()
+    await flushPromises()
+
+    await wrapper.find('.change-card-link').trigger('click')
+    expect(mocks.push).toHaveBeenCalledWith({ path: '/plans', query: { plan: 'plan-123' } })
+  })
+})
+
+describe('卡片宽度与布局', () => {
+  it('修改记录卡与确认卡同宽，都不被 max-w 收窄', async () => {
+    // 两张卡在对话流里上下相邻，宽度不一致会明显错位
+    mocks.messages.mockResolvedValue([
+      {
+        id: 'm1',
+        role: 'assistant',
+        content: '计划已生成',
+        message_type: 'change_card',
+        meta: { kind: 'plan_change', action: 'created', plan_id: 'p1', to_version: 1, task_count: 3, counts: { changed: 0, added: 3, removed: 0 }, total: 3, items: [] },
+        created_at: '2026-12-13T08:00:00Z',
+      },
+    ])
+    mocks.detail.mockResolvedValue({
+      id: 'c1',
+      title: 't',
+      status: 'active',
+      runs: [],
+      pending: {
+        run_id: 'r1',
+        status: 'waiting_user',
+        meta: {
+          approval_type: 'plan',
+          message: '计划需要你确认后才会生效',
+          summary: { title: '七天计划', duration_days: 7, goal: '增肌', tasks: [], task_count: 3 },
+          assessment_id: null,
+          plan_id: 'p1',
+          plan_version_id: 'v1',
+        },
+      },
+    })
+
+    const { wrapper } = await mountChat()
+    await flushPromises()
+
+    const card = wrapper.find('.change-card')
+    expect(card.exists()).toBe(true)
+    // 卡片容器不能带 max-w-[76%] 这类收窄，否则比下方的确认卡窄一截
+    const holder = card.element.parentElement as HTMLElement
+    expect(holder.className).toContain('flex-1')
+    expect(holder.className).not.toContain('max-w-[76%]')
+    expect(holder.className).not.toContain('max-w-[560px]')
+  })
+
+  it('确认卡与上面的 AI 消息对齐，不铺满整行', async () => {
+    mocks.detail.mockResolvedValue({
+      id: 'c1',
+      title: 't',
+      status: 'active',
+      runs: [],
+      pending: {
+        run_id: 'r1',
+        status: 'waiting_user',
+        meta: {
+          approval_type: 'plan',
+          message: '计划需要你确认后才会生效',
+          summary: { title: '七天计划', duration_days: 7, goal: '增肌', tasks: [], task_count: 3 },
+          assessment_id: null,
+          plan_id: 'p1',
+          plan_version_id: 'v1',
+        },
+      },
+    })
+
+    const { wrapper } = await mountChat()
+    await flushPromises()
+
+    // 确认卡外层是一行 flex，左侧留头像位，这样和上方消息的左边距一致
+    const text = wrapper.text()
+    expect(text).toContain('计划需要你确认后才会生效')
+    const row = wrapper.findAll('div').find((d) => d.classes().includes('glass-strong'))
+    expect(row).toBeTruthy()
+    // glass-strong 本身在带 gap-2 的 flex 行里，宽度由内容撑满剩余空间
+    const outer = row!.element.parentElement as HTMLElement
+    expect(outer.className).toContain('flex')
+  })
+})
+
+describe('要求修改的状态切换', () => {
+  function planPending() {
+    return {
+      run_id: 'r1',
+      status: 'waiting_user',
+      meta: {
+        approval_type: 'plan',
+        message: '计划需要你确认后才会生效，确认前可以要求修改',
+        summary: { title: '七天计划', duration_days: 7, goal: '增肌', tasks: [], task_count: 32 },
+        assessment_id: null,
+        plan_id: 'p1',
+        plan_version_id: 'v1',
+      },
+    }
+  }
+
+  it('点「要求修改」后主按钮换成「确认修改」，确认启用计划消失', async () => {
+    mocks.detail.mockResolvedValue({ id: 'c1', title: 't', status: 'active', runs: [], pending: planPending() })
+    mocks.planDetail.mockResolvedValue({
+      id: 'p1',
+      title: '7天健康管理计划',
+      duration_days: 7,
+      start_date: '2026-12-10',
+      end_date: '2026-12-16',
+      status: 'pending_review',
+      current_version_id: 'v1',
+      assessment_id: 'a1',
+      created_at: '',
+      goal: '增肌',
+      cautions: [],
+      basis: [],
+      dimensions: ['diet'],
+      adjustment: null,
+      pending_version: { id: 'v1', version_no: 1, change_reason: '首次生成', tasks: [{ id: 't1', scheduled_date: '2026-12-10', slot: '三餐', title: '早餐 · 小米粥', duration_minutes: 20, completion_criteria: '', checkin_type: 'boolean' }] },
+      tasks: [],
+      versions: [],
+    })
+
+    const { wrapper } = await mountChat()
+    await flushPromises()
+    expect(wrapper.findAll('button').some((b) => b.text() === '确认启用计划')).toBe(true)
+
+    await wrapper.findAll('button').find((b) => b.text() === '要求修改')!.trigger('click')
+    await flushPromises()
+
+    const labels = wrapper.findAll('button').map((b) => b.text())
+    expect(labels).toContain('确认修改')
+    // 用户已经说要改，就不该再把「确认启用计划」摆在最左边
+    expect(labels).not.toContain('确认启用计划')
+    expect(labels).not.toContain('要求修改')
+    expect(labels).toContain('不改了')
+  })
+
+  it('没写修改意见时「确认修改」不可点', async () => {
+    mocks.detail.mockResolvedValue({ id: 'c1', title: 't', status: 'active', runs: [], pending: planPending() })
+    mocks.planDetail.mockResolvedValue({
+      id: 'p1',
+      title: '7天健康管理计划',
+      duration_days: 7,
+      start_date: '2026-12-10',
+      end_date: '2026-12-16',
+      status: 'pending_review',
+      current_version_id: 'v1',
+      assessment_id: 'a1',
+      created_at: '',
+      goal: '增肌',
+      cautions: [],
+      basis: [],
+      dimensions: ['diet'],
+      adjustment: null,
+      pending_version: { id: 'v1', version_no: 1, change_reason: '首次生成', tasks: [{ id: 't1', scheduled_date: '2026-12-10', slot: '三餐', title: '早餐 · 小米粥', duration_minutes: 20, completion_criteria: '', checkin_type: 'boolean' }] },
+      tasks: [],
+      versions: [],
+    })
+
+    const { wrapper } = await mountChat()
+    await flushPromises()
+    await wrapper.findAll('button').find((b) => b.text() === '要求修改')!.trigger('click')
+    await flushPromises()
+
+    const confirm = wrapper.findAll('button').find((b) => b.text() === '确认修改')!
+    expect(confirm.attributes('disabled')).toBeDefined()
+
+    await wrapper.find('textarea[placeholder^="说明需要调整的地方"]').setValue('每周运动改成三次')
+    await flushPromises()
+    expect(wrapper.findAll('button').find((b) => b.text() === '确认修改')!.attributes('disabled')).toBeUndefined()
+  })
+
+  it('点「不改了」回到初始按钮组，输入框清空', async () => {
+    mocks.detail.mockResolvedValue({ id: 'c1', title: 't', status: 'active', runs: [], pending: planPending() })
+    mocks.planDetail.mockResolvedValue({
+      id: 'p1',
+      title: '7天健康管理计划',
+      duration_days: 7,
+      start_date: '2026-12-10',
+      end_date: '2026-12-16',
+      status: 'pending_review',
+      current_version_id: 'v1',
+      assessment_id: 'a1',
+      created_at: '',
+      goal: '增肌',
+      cautions: [],
+      basis: [],
+      dimensions: ['diet'],
+      adjustment: null,
+      pending_version: { id: 'v1', version_no: 1, change_reason: '首次生成', tasks: [{ id: 't1', scheduled_date: '2026-12-10', slot: '三餐', title: '早餐 · 小米粥', duration_minutes: 20, completion_criteria: '', checkin_type: 'boolean' }] },
+      tasks: [],
+      versions: [],
+    })
+
+    const { wrapper } = await mountChat()
+    await flushPromises()
+    await wrapper.findAll('button').find((b) => b.text() === '要求修改')!.trigger('click')
+    await flushPromises()
+    await wrapper.find('textarea[placeholder^="说明需要调整的地方"]').setValue('随便写点')
+    await wrapper.findAll('button').find((b) => b.text() === '不改了')!.trigger('click')
+    await flushPromises()
+
+    const labels = wrapper.findAll('button').map((b) => b.text())
+    expect(labels).toContain('确认启用计划')
+    expect(labels).toContain('要求修改')
+    expect(wrapper.find('textarea[placeholder^="说明需要调整的地方"]').exists()).toBe(false)
+    expect(mocks.streamResume).not.toHaveBeenCalled()
+  })
+})
+
+describe('两张卡片宽度一致', () => {
+  it('修改记录卡与确认卡用同一个宽度上限', async () => {
+    mocks.messages.mockResolvedValue([
+      {
+        id: 'm1',
+        role: 'assistant',
+        content: '计划已生成',
+        message_type: 'change_card',
+        meta: { kind: 'plan_change', action: 'created', plan_id: 'p1', to_version: 1, task_count: 3, counts: { changed: 0, added: 3, removed: 0 }, total: 3, items: [] },
+        created_at: '2026-12-13T08:00:00Z',
+      },
+    ])
+    mocks.detail.mockResolvedValue({
+      id: 'c1',
+      title: 't',
+      status: 'active',
+      runs: [],
+      pending: {
+        run_id: 'r1',
+        status: 'waiting_user',
+        meta: {
+          approval_type: 'plan',
+          message: '计划需要你确认后才会生效',
+          summary: { title: '七天计划', duration_days: 7, goal: '增肌', tasks: [], task_count: 3 },
+          assessment_id: null,
+          plan_id: 'p1',
+          plan_version_id: 'v1',
+        },
+      },
+    })
+
+    const { wrapper } = await mountChat()
+    await flushPromises()
+
+    const changeHolder = wrapper.find('.change-card').element.parentElement as HTMLElement
+    const confirmCard = wrapper.findAll('div').find((d) => d.classes().includes('glass-strong'))!.element as HTMLElement
+
+    // 两侧都带同一个 max-w，宽度上限相同才会真正同宽
+    const upper = 'max-w-[860px]'
+    expect(changeHolder.className).toContain(upper)
+    expect(confirmCard.className).toContain(upper)
+    // 也要都是 flex-1，否则一个撑满一个按内容收，还是会差一截
+    expect(changeHolder.className).toContain('flex-1')
+    expect(confirmCard.className).toContain('flex-1')
   })
 })

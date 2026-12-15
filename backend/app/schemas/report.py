@@ -33,6 +33,9 @@ class ReportRecordOut(BaseModel):
     parse_summary: str
     created_at: datetime
     updated_at: datetime
+    # 分析结果只读快照，结构由 report_analysis_service 拼，这里放开成 dict
+    ai_analysis: dict | None = None
+    ai_analyzed_at: datetime | None = None
 
 
 class ReportRecordAnalysisMetricOut(BaseModel):

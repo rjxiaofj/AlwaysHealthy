@@ -1,4 +1,6 @@
-from app.agents import plan
+import pytest
+
+from app.agents import meal_plan, plan
 from app.graph import nodes
 
 RECOMMENDATIONS = [
@@ -59,3 +61,112 @@ def test_plan_node_consumes_feedback():
             continue
         per_day[task["scheduled_date"]] = per_day.get(task["scheduled_date"], 0) + 1
     assert max(per_day.values()) <= 2
+
+
+def test_plan_create_falls_back_to_latest_assessment():
+    """plan_create 是旁路，不经过 assess，state 里没有 recommendations。
+
+    原来直接拿空列表去建计划，生成出来只有三餐。这里验证会回落到最近一次
+    评估的结论，并且「每天只安排两项」在这条路上也真的生效。
+    """
+    import asyncio
+    from types import SimpleNamespace
+
+    from app.agents import meal_plan
+
+    calls = {}
+
+    class FakeSession:
+        async def __aenter__(self):
+            return object()
+
+        async def __aexit__(self, *args):
+            return False
+
+    def session_factory():
+        return FakeSession()
+
+    async def fake_latest_full(session, user_id):
+        calls["queried"] = True
+        return {
+            "recommendations": [
+                {"dimension": "cardiovascular", "title": "监测血压", "priority": "high", "cautions": []},
+                {"dimension": "metabolic", "title": "控制体重", "priority": "high", "cautions": []},
+                {"dimension": "sleep", "title": "规律作息", "priority": "medium", "cautions": []},
+            ]
+        }
+
+    async def fake_allergies(session, user_id):
+        return []
+
+    async def fake_meals(days, start, allergies=None, dimensions=None, llm=None, retriever=None, goal=None, avoid_dishes=None, taste_profile=None, preference='', kept_dishes=None, new_dish_ratio=0.5):
+        return []
+
+    import app.graph.nodes as nodes_module
+
+    original_latest = nodes_module.assessment_service.latest_full
+    original_allergies = nodes_module.profile_service.allergy_names
+    original_meals = nodes_module.meal_plan.generate_meals
+    nodes_module.assessment_service.latest_full = fake_latest_full
+    nodes_module.profile_service.allergy_names = fake_allergies
+    nodes_module.meal_plan.generate_meals = fake_meals
+    try:
+        state = {
+            "user_id": "00000000-0000-0000-0000-000000000001",
+            "plan_duration_days": 7,
+            "human_feedback": "每天只安排两项",
+            "recommendations": [],
+            "profile_snapshot": {},
+        }
+        deps = SimpleNamespace(session_factory=session_factory)
+        update = asyncio.run(nodes_module.plan_create_node(state, deps))
+    finally:
+        nodes_module.assessment_service.latest_full = original_latest
+        nodes_module.profile_service.allergy_names = original_allergies
+        nodes_module.meal_plan.generate_meals = original_meals
+
+    draft = update["plan_draft"]
+    assert calls.get("queried"), "没有回落查最近评估"
+    # 有监测/运动任务，不是只有三餐
+    categories = {task["category"] for task in draft["tasks"]}
+    assert categories - {"meal"}, categories
+    assert draft["duration_days"] == 7
+    # 每日上限在这条路上也生效
+    per_day: dict = {}
+    for task in draft["tasks"]:
+        if task["category"] == "meal":
+            continue
+        per_day[task["scheduled_date"]] = per_day.get(task["scheduled_date"], 0) + 1
+    assert max(per_day.values()) <= 2
+
+
+@pytest.mark.asyncio
+async def test_plan_card_goal_uses_user_words(monkeypatch) -> None:
+    """计划卡上的目标要用用户原话，不能被「保持现有作息」盖掉。
+
+    用户说「七天增肌计划」，卡上写「保持现有作息」跟他说的话对不上。
+    """
+    captured: dict[str, object] = {}
+
+    async def fake_meals(days, start, allergies=None, dimensions=None, llm=None, retriever=None, goal=None, avoid_dishes=None, taste_profile=None, preference='', kept_dishes=None, new_dish_ratio=0.5):
+        captured["goal"] = goal
+        return []
+
+    monkeypatch.setattr(meal_plan, "generate_meals", fake_meals)
+
+    # 直接构造 state，走 plan_node 的分支
+    state = {
+        "user_id": "u1",
+        "plan_goal": "增肌",
+        "validation_result": {"goal": "保持现有作息，完成每日记录"},
+        "profile_snapshot": {},
+        "recommendations": [{"dimension": "metabolic", "title": "控制精制碳水", "priority": "high", "cautions": [], "evidence_sources": []}],
+        "plan_duration_days": 7,
+        "human_feedback": "",
+    }
+    deps = type("Deps", (), {"llm": None, "retriever": None})()
+    from app.graph import nodes
+
+    result = await nodes.plan_node(state, deps)
+    assert captured["goal"] == "增肌"
+    assert result["plan_draft"]["goal"] == "增肌"

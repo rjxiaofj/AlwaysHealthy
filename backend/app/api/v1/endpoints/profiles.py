@@ -65,6 +65,7 @@ async def upload_document(
     user: User = Depends(current_user),
     session: AsyncSession = Depends(db_session),
 ):
+    """上传资料只做准入与落盘，不解析。识别由 `/documents/{id}/reparse` 或后续分析触发。"""
     asset = await file_service.save_upload(session, user.id, file)
     chat_repo.audit(
         session,
@@ -76,7 +77,7 @@ async def upload_document(
         request_id=request_id(request),
     )
     await session.commit()
-    return ok(request, {"id": str(asset.id), "parse_status": asset.parse_status})
+    return ok(request, {"id": str(asset.id), "parse_status": asset.parse_status}, "文件已上传，等待识别")
 
 
 @router.get("/profiles/me/documents")
