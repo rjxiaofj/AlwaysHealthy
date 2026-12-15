@@ -279,10 +279,10 @@ const elapsedStats = computed(() => {
 
 // 三环用三个语义色区分：周期进度=主色、任务完成率=信息蓝、全勤天数=成功绿。
 // 之前三环都是主色、只靠透明度拉开，视觉上像同一条环叠了三遍，分不出哪个是哪个
-// 只有还在跑的计划才画进度环。已取消、已放弃、已被顶替的计划没有进度可言
+// 只有执行中或已暂停的计划才画进度环，待确认与历史计划不画
 const showRings = computed(() => {
   const status = selected.value?.status
-  return status === 'active' || status === 'paused' || status === 'pending_review'
+  return status === 'active' || status === 'paused'
 })
 
 const ringMetrics = computed(() => {
@@ -347,15 +347,19 @@ async function load(preferId?: string) {
     // 分两次请求而不是本地过滤，是因为后端默认就把隐藏状态滤掉了，
     // 拿回来再筛等于让列表接口白算一遍。
     const [main, history] = await Promise.all([planApi.list(), planApi.list(true)])
-    plans.value = main
-    historyPlans.value = history.filter((item) => !main.some((kept) => kept.id === item.id))
-    // 从提醒中心带 plan 查询参数进来时选中那条计划；不属于当前账号或已删除就退回默认选中
+    // 健康管理主列表只显示已生效（执行中）或已暂停的计划；待确认/草稿计划在智能助手里确认后再进入
+    plans.value = main.filter((item) => item.status === 'active' || item.status === 'paused')
+    historyPlans.value = history.filter((item) => ['completed', 'cancelled', 'superseded'].includes(item.status))
+    // 从提醒中心或聊天卡片带 plan 参数进来时优先选中；否则默认选中执行中/已暂停计划，其次历史计划
     const wanted = preferId || (typeof route.query.plan === 'string' ? route.query.plan : '')
     const all = [...plans.value, ...historyPlans.value]
-    // 只有历史计划时也要选中一份，否则主列表空着、历史区点开了却一片空白
-    const target = all.some((item) => item.id === wanted)
-      ? wanted
-      : selected.value?.id || plans.value[0]?.id || historyPlans.value[0]?.id
+    const allRaw = [...main, ...history]
+    const target =
+      wanted && allRaw.some((item) => item.id === wanted)
+        ? wanted
+        : selected.value && all.some((item) => item.id === selected.value?.id)
+          ? selected.value.id
+          : plans.value[0]?.id || historyPlans.value[0]?.id
     selected.value = target ? await planApi.detail(target) : null
     shiftStart.value = selected.value?.start_date || ''
     shiftReason.value = ''
@@ -877,11 +881,16 @@ onUnmounted(() => {
     </section>
 
     <section v-if="plans.length" class="glass card-pad-sm">
-      <div class="plan-tabs scroll-thin flex gap-2 overflow-x-auto">
+      <div class="mb-2 flex items-center justify-between gap-2">
+        <span class="text-[11px] font-medium" :style="{ color: 'var(--color-text-tertiary)' }">
+          当前计划（{{ plans.length }} 份 · 仅展示执行中与已暂停）
+        </span>
+      </div>
+      <div class="plan-tabs scroll-thin flex gap-2.5 overflow-x-auto pb-0.5">
         <div
           v-for="item in plans"
           :key="item.id"
-          class="plan-tab shrink-0 rounded-[16px] border px-3 py-2"
+          class="plan-tab shrink-0 rounded-[14px] border px-3.5 py-2.5 transition-all"
           :class="{ 'is-active': item.id === selected?.id }"
         >
           <template v-if="renamingId === item.id">
@@ -903,11 +912,19 @@ onUnmounted(() => {
             </div>
           </template>
           <template v-else>
-            <div class="flex items-center gap-2">
+            <div class="flex items-center gap-2.5">
               <button class="min-w-0 text-left" type="button" @click="load(item.id)">
                 <span class="flex items-center gap-2">
+                  <span
+                    class="h-2 w-2 shrink-0 rounded-full"
+                    :style="{ background: item.status === 'active' ? 'var(--color-success)' : 'var(--color-text-tertiary)' }"
+                    aria-hidden="true"
+                  />
                   <span class="max-w-[168px] truncate text-[12px] font-medium">{{ item.title }}</span>
                   <span class="chip shrink-0" :class="planStatusTone(item.status)">{{ planStatusText(item.status) }}</span>
+                </span>
+                <span class="mt-1 block pl-4 text-[10px]" :style="{ color: 'var(--color-text-tertiary)' }">
+                  {{ item.start_date }} 至 {{ item.end_date }} · {{ item.duration_days }} 天
                 </span>
               </button>
               <button
@@ -1266,7 +1283,13 @@ onUnmounted(() => {
                 <label class="label" for="meal-note">改这天的饮食</label>
                 <input id="meal-note" v-model="mealNote" class="field w-[240px] max-w-full" placeholder="例如：晚餐想吃辣一点" />
               </div>
-              <button class="btn btn-primary !px-3 !py-1 text-[11px]" type="button" :disabled="mealBusy" @click="submitMealChange">
+              <button
+                class="btn !px-3 !py-1 text-[11px]"
+                :class="mealNote.trim() ? 'btn-primary' : 'btn-ghost opacity-55 cursor-not-allowed'"
+                type="button"
+                :disabled="mealBusy || !mealNote.trim()"
+                @click="submitMealChange"
+              >
                 {{ mealBusy ? '调整中' : '调整计划' }}
               </button>
             </div>

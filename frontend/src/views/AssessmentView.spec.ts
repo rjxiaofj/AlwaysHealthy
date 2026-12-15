@@ -94,6 +94,7 @@ describe('评估页首屏', () => {
     expect(wrapper.text()).toContain('健康评估')
     expect(wrapper.text()).toContain('心血管健康')
     expect(wrapper.text()).toContain('减少钠盐')
+    expect(wrapper.find('[data-testid="dimension-overview-strip"]').exists()).toBe(true)
     expect(wrapper.text()).not.toContain('加载中')
     expect(useToastStore(pinia).items).toHaveLength(0)
   })
@@ -165,20 +166,40 @@ describe('评估页历史条目', () => {
 })
 
 describe('内容顺序', () => {
-  it('个性化建议排在维度卡之前、总体概览之后', async () => {
+  it('各维度评估排在个性化建议之前、总体概览之后', async () => {
     const { wrapper } = mountAssessment()
     await flushPromises()
 
     const text = wrapper.text()
     const overviewAt = text.indexOf('总体风险提示')
-    const recAt = text.indexOf('个性化建议')
     const dimAt = text.indexOf('心血管健康')
+    const recAt = text.indexOf('个性化建议')
     const historyAt = text.indexOf('历史评估')
 
-    // 建议是「看完结论先看到的行动」，不该压在六个维度卡下面
     expect(overviewAt).toBeGreaterThan(-1)
-    expect(recAt).toBeGreaterThan(overviewAt)
-    expect(dimAt).toBeGreaterThan(recAt)
-    expect(historyAt).toBeGreaterThan(dimAt)
+    expect(dimAt).toBeGreaterThan(overviewAt)
+    expect(recAt).toBeGreaterThan(dimAt)
+    expect(historyAt).toBeGreaterThan(recAt)
+  })
+
+  it('缺失数据已展示时，不重复显示同义的评估局限条目', async () => {
+    mocks.latest.mockResolvedValue({
+      ...assessment,
+      dimensions: [
+        {
+          ...assessment.dimensions[0],
+          dimension: 'mental',
+          missing_data: ['PHQ-2', 'PHQ-9', '压力感受'],
+          limitations: ['缺少PHQ-2、PHQ-9、压力感受，该维度判断不完整', '仅按自报数据'],
+        },
+      ],
+    })
+    const { wrapper } = mountAssessment()
+    await flushPromises()
+
+    const text = wrapper.text()
+    expect(text).toContain('PHQ-2')
+    expect(text).not.toContain('缺少PHQ-2、PHQ-9、压力感受，该维度判断不完整')
+    expect(text).toContain('仅按自报数据')
   })
 })

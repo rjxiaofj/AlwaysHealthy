@@ -351,7 +351,8 @@ describe('口味标签与反馈', () => {
   })
 
   it('反馈只对三餐任务开放', () => {
-    expect(canTasteFeedback({ category: 'meal' })).toBe(true)
+    expect(canTasteFeedback({ category: 'meal', checkin_status: 'completed' })).toBe(true)
+    expect(canTasteFeedback({ category: 'meal', checkin_status: null })).toBe(false)
     expect(canTasteFeedback({ category: 'exercise' })).toBe(false)
     expect(canTasteFeedback(null)).toBe(false)
   })

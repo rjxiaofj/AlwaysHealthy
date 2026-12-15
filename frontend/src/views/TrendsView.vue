@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
 import { trackingApi, wearableApi } from '@/api'
 import type { FeedbackRecord, MetricRow, PendingReading, Trend, WearableDevice, WearableStatus } from '@/api/types'
@@ -8,7 +8,6 @@ import AppIcon from '@/components/AppIcon.vue'
 import DeviceGuidePopover from '@/components/DeviceGuidePopover.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import MultiTrendChart from '@/components/MultiTrendChart.vue'
-import TrendChart from '@/components/TrendChart.vue'
 import { useToastStore } from '@/stores/toast'
 import { localDateTimeInput } from '@/utils/datetime'
 
@@ -26,11 +25,11 @@ const metrics = [
 ]
 
 const trends = ref<Trend[]>([])
-const active = ref('systolic_bp')
 const days = ref(30)
 const busy = ref(false)
-const compareMode = ref(false)
-const compared = ref<string[]>([])
+type ChartGranularity = 'day' | 'week' | 'month' | 'year'
+const chartGranularity = ref<ChartGranularity>('day')
+const SERIES_COLORS = ['#3b82f6', '#ef4444', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899', '#06b6d4', '#84cc16']
 
 const form = ref({
   metric_code: 'systolic_bp',
@@ -109,18 +108,71 @@ async function submitBatch() {
   }
 }
 
-const selected = computed(() => trends.value.find((item) => item.metric_code === active.value) || trends.value[0])
 const currentUnit = computed(() => metrics.find((item) => item.code === form.value.metric_code)?.unit || '')
-const comparedSeries = computed(() =>
-  compared.value
-    .map((code) => trends.value.find((item) => item.metric_code === code))
-    .filter((item): item is Trend => Boolean(item)),
+
+function bucketDate(iso: string, mode: ChartGranularity): string {
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return iso.slice(0, 10)
+  const y = date.getFullYear()
+  const m = date.getMonth()
+  const d = date.getDate()
+  if (mode === 'year') {
+    return `${y}-01-01`
+  }
+  if (mode === 'month') {
+    return `${y}-${String(m + 1).padStart(2, '0')}-01`
+  }
+  if (mode === 'week') {
+    const local = new Date(y, m, d)
+    const offset = (local.getDay() + 6) % 7
+    local.setDate(local.getDate() - offset)
+    return `${local.getFullYear()}-${String(local.getMonth() + 1).padStart(2, '0')}-${String(local.getDate()).padStart(2, '0')}`
+  }
+  return `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`
+}
+
+function aggregatePoints(points: Trend['points'], mode: ChartGranularity) {
+  const groups = new Map<string, { sum: number; count: number }>()
+  for (const pt of points) {
+    const val = Number(pt.value)
+    if (!Number.isFinite(val)) continue
+    const key = bucketDate(pt.measured_at, mode)
+    const entry = groups.get(key) || { sum: 0, count: 0 }
+    entry.sum += val
+    entry.count += 1
+    groups.set(key, entry)
+  }
+  return Array.from(groups.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([key, { sum, count }]) => ({
+      measured_at: `${key}T08:00:00Z`,
+      value: Number((sum / count).toFixed(2)),
+    }))
+}
+
+const activeTrends = computed(() => trends.value.filter((item) => item.points.length > 0))
+
+const multiSeries = computed(() =>
+  activeTrends.value.map((item) => ({
+    key: item.metric_code,
+    label: item.label,
+    unit: item.unit,
+    points: aggregatePoints(item.points, chartGranularity.value),
+  })),
 )
 
-function toggleCompare(code: string) {
-  const index = compared.value.indexOf(code)
-  if (index >= 0) compared.value.splice(index, 1)
-  else compared.value.push(code)
+async function setGranularity(mode: ChartGranularity) {
+  chartGranularity.value = mode
+  if (mode === 'year' && days.value < 365) {
+    days.value = 365
+    await reloadAll()
+  } else if (mode === 'month' && days.value < 90) {
+    days.value = 90
+    await reloadAll()
+  } else if (mode === 'week' && days.value < 30) {
+    days.value = 30
+    await reloadAll()
+  }
 }
 
 const feedback = ref({
@@ -232,9 +284,6 @@ async function load() {
     toast.error(error instanceof Error ? error.message : '读取指标失败')
     return
   }
-  if (!trends.value.find((item) => item.metric_code === active.value) && trends.value.length) {
-    active.value = trends.value[0].metric_code
-  }
 }
 
 async function reloadAll() {
@@ -275,15 +324,37 @@ async function submit() {
 // 所以整块迁到这里。四类来源并列，每类只暴露它自己真能做的动作。
 
 const providerTabs = [
+  { key: 'xiaomi', label: '小米运动健康', hint: '登录小米账号授权后同步运动健康数据' },
   { key: 'huawei', label: '华为手表', hint: 'Health Kit 授权，只读基础步数' },
-  { key: 'xiaomi', label: '小米运动健康', hint: '通道骨架已留，客户端还没接入' },
   { key: 'bluetooth', label: '蓝牙设备', hint: '浏览器直连标准 GATT 服务' },
-  { key: 'file', label: '文件导入', hint: '体检报告在个人中心上传后确认写入' },
+  { key: 'file', label: '文件导入', hint: '体检报告在报告中心上传后确认写入' },
 ] as const
 type ProviderKey = (typeof providerTabs)[number]['key']
 
-const provider = ref<ProviderKey>('huawei')
+const provider = ref<ProviderKey>('xiaomi')
+const providerMenuOpen = ref(false)
+const providerWrap = ref<HTMLElement | null>(null)
 const guideOpen = ref(false)
+const activeProviderTab = computed(() => providerTabs.find((item) => item.key === provider.value) || providerTabs[0])
+
+function selectProvider(key: ProviderKey) {
+  provider.value = key
+  providerMenuOpen.value = false
+}
+
+function onDevicePointerDown(event: PointerEvent) {
+  if (!providerMenuOpen.value) return
+  const target = event.target as Node | null
+  if (providerWrap.value && target && !providerWrap.value.contains(target)) {
+    providerMenuOpen.value = false
+  }
+}
+
+function onDeviceKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && providerMenuOpen.value) {
+    providerMenuOpen.value = false
+  }
+}
 const huawei = ref<WearableStatus | null>(null)
 const xiaomi = ref<WearableStatus | null>(null)
 const devices = ref<WearableDevice[]>([])
@@ -488,8 +559,15 @@ async function confirmReading(item: PendingReading) {
 }
 
 onMounted(() => {
+  document.addEventListener('pointerdown', onDevicePointerDown)
+  document.addEventListener('keydown', onDeviceKeydown)
   reloadAll()
   loadDevices()
+})
+
+onBeforeUnmount(() => {
+  document.removeEventListener('pointerdown', onDevicePointerDown)
+  document.removeEventListener('keydown', onDeviceKeydown)
 })
 </script>
 
@@ -508,6 +586,7 @@ onMounted(() => {
               <option :value="7">7 天</option>
               <option :value="30">30 天</option>
               <option :value="90">90 天</option>
+              <option :value="365">1 年</option>
             </select>
           </div>
         </div>
@@ -518,63 +597,77 @@ onMounted(() => {
     <div class="flex flex-col gap-4">
       <section class="glass card-pad order-2">
         <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <div class="flex flex-wrap gap-2">
+          <div>
+            <h2 class="card-title !mb-0">多指标趋势图</h2>
+            <p class="mt-0.5 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+              所有已记录指标同图展示；悬停曲线可查看同期各项数值
+            </p>
+          </div>
+          <div class="segment !w-auto shrink-0" role="tablist" aria-label="趋势图时间维度">
             <button
-              v-for="item in trends"
-              :key="item.metric_code"
-              class="chip chip-btn"
-              :class="{
-                'is-selected': compareMode ? compared.includes(item.metric_code) : selected?.metric_code === item.metric_code,
-              }"
-              :aria-pressed="compareMode ? compared.includes(item.metric_code) : selected?.metric_code === item.metric_code"
-              @click="compareMode ? toggleCompare(item.metric_code) : (active = item.metric_code)"
+              class="segment-item !px-3"
+              :class="{ 'is-active': chartGranularity === 'day' }"
+              type="button"
+              data-testid="granularity-day"
+              @click="setGranularity('day')"
             >
-              {{ item.label }}
+              日视图
+            </button>
+            <button
+              class="segment-item !px-3"
+              :class="{ 'is-active': chartGranularity === 'week' }"
+              type="button"
+              data-testid="granularity-week"
+              @click="setGranularity('week')"
+            >
+              周视图
+            </button>
+            <button
+              class="segment-item !px-3"
+              :class="{ 'is-active': chartGranularity === 'month' }"
+              type="button"
+              data-testid="granularity-month"
+              @click="setGranularity('month')"
+            >
+              月视图
+            </button>
+            <button
+              class="segment-item !px-3"
+              :class="{ 'is-active': chartGranularity === 'year' }"
+              type="button"
+              data-testid="granularity-year"
+              @click="setGranularity('year')"
+            >
+              年视图
             </button>
           </div>
-          <button class="chip chip-btn" :class="{ 'is-selected': compareMode }" :aria-pressed="compareMode" @click="compareMode = !compareMode">
-            {{ compareMode ? '对比中' : '对比' }}
-          </button>
         </div>
 
-        <div v-if="compareMode">
-          <MultiTrendChart
-            v-if="comparedSeries.length > 1"
-            :series="comparedSeries.map((item) => ({ key: item.metric_code, label: item.label, unit: item.unit, points: item.points }))"
-          />
-          <EmptyState
-            v-else
-            title="选择至少两个指标"
-            description="点上面的指标标签勾选两个以上，就能在同一张图上对比它们的趋势"
-          />
-          <p v-if="comparedSeries.length > 1" class="mt-2 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-            横轴按测量日期对齐，同一天的测量落在同一条竖线上；没测的日期不补点。纵轴按所有选中指标的全局范围统一缩放，量纲不同的指标对比高低只作参考。
-          </p>
+        <div v-if="multiSeries.length">
+          <MultiTrendChart :series="multiSeries" />
         </div>
-        <template v-else>
-          <div v-if="selected && selected.points.length">
-            <TrendChart :points="selected.points" :label="selected.label" :unit="selected.unit" />
-          </div>
-          <EmptyState v-else title="没有该指标的记录" description="在上方录入一次测量后会生成曲线" />
-        </template>
+        <EmptyState v-else title="还没有可展示的指标记录" description="在上方录入测量数据后会生成多指标趋势曲线" />
 
-        <div v-if="selected" class="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
-          <div>
-            <p class="metric-label">最新</p>
-            <p class="metric-value">{{ selected.latest ?? '-' }} <span class="text-[11px] font-normal">{{ selected.unit }}</span></p>
-          </div>
-          <div>
-            <p class="metric-label">平均</p>
-            <p class="metric-value">{{ selected.average ?? '-' }}</p>
-          </div>
-          <div>
-            <p class="metric-label">范围</p>
-            <p class="text-[14px]">{{ selected.minimum ?? '-' }} 至 {{ selected.maximum ?? '-' }}</p>
-          </div>
-          <div>
-            <p class="metric-label">首末变化</p>
-            <p class="text-[14px]" :style="{ color: selected.change && selected.change > 0 ? 'var(--color-danger)' : 'var(--color-success)' }">
-              {{ selected.change === null ? '样本不足' : `${selected.change > 0 ? '+' : ''}${selected.change}` }}
+        <div v-if="activeTrends.length" class="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+          <div
+            v-for="(item, idx) in activeTrends"
+            :key="item.metric_code"
+            class="rounded-[12px] border px-3 py-2.5"
+            :style="{ background: 'var(--color-bg-secondary)', borderColor: 'var(--color-border)' }"
+          >
+            <div class="flex items-center gap-1.5">
+              <span class="inline-block h-2 w-2 rounded-full" :style="{ background: SERIES_COLORS[idx % SERIES_COLORS.length] }" />
+              <span class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">{{ item.label }}</span>
+            </div>
+            <p class="mt-1 text-[15px] font-semibold tabular-nums">
+              {{ item.latest ?? '-' }}
+              <span class="text-[11px] font-normal" :style="{ color: 'var(--color-text-tertiary)' }">{{ item.unit }}</span>
+            </p>
+            <p
+              class="mt-0.5 text-[11px] tabular-nums"
+              :style="{ color: item.change && item.change > 0 ? 'var(--color-danger)' : item.change && item.change < 0 ? 'var(--color-success)' : 'var(--color-text-tertiary)' }"
+            >
+              {{ item.change === null ? '样本不足' : `变化 ${item.change > 0 ? '+' : ''}${item.change}` }}
             </p>
           </div>
         </div>
@@ -710,7 +803,7 @@ onMounted(() => {
               <label class="label" for="difficulty">执行困难</label>
               <input id="difficulty" v-model="feedback.execution_difficulty" class="field" placeholder="例如 加班太晚没时间运动" />
             </div>
-            <button class="btn btn-ghost" :disabled="feedbackBusy" @click="submitFeedback">
+            <button class="btn btn-primary" :disabled="feedbackBusy" @click="submitFeedback">
               {{ feedbackBusy ? '保存中' : '记录感受' }}
             </button>
           </div>
@@ -728,21 +821,51 @@ onMounted(() => {
         </div>
       </div>
 
-      <div class="mt-3 flex flex-wrap items-center gap-2">
-        <button
-          v-for="tab in providerTabs"
-          :key="tab.key"
-          class="provider-tab"
-          :class="{ 'is-active': provider === tab.key }"
-          :aria-pressed="provider === tab.key"
-          @click="provider = tab.key"
-        >
-          {{ tab.label }}
-        </button>
-        <div class="relative ml-auto">
-          <button class="btn btn-ghost !px-3 !py-1 text-[11px]" type="button" @click="guideOpen = !guideOpen">
-            接入
-            <AppIcon name="chevron-right" :size="16" class="rotate-90" />
+      <!-- 单设备下拉切换栏：默认展示当前设备，点下拉即可在小米/华为/蓝牙/文件之间切换 -->
+      <div class="mt-3 flex flex-wrap items-center justify-between gap-2">
+        <div ref="providerWrap" class="relative">
+          <button
+            class="device-select-trigger"
+            type="button"
+            data-testid="device-switcher"
+            :aria-expanded="providerMenuOpen"
+            @click="providerMenuOpen = !providerMenuOpen"
+          >
+            <span class="flex min-w-0 flex-col text-left">
+              <span class="text-[13px] font-medium">{{ activeProviderTab.label }}</span>
+              <span class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">{{ activeProviderTab.hint }}</span>
+            </span>
+            <AppIcon
+              name="chevron-right"
+              :size="16"
+              class="shrink-0 transition-transform duration-150"
+              :class="providerMenuOpen ? '-rotate-90' : 'rotate-90'"
+            />
+          </button>
+
+          <div v-if="providerMenuOpen" class="device-select-menu glass-strong" role="menu" aria-label="切换设备来源">
+            <button
+              v-for="tab in providerTabs"
+              :key="tab.key"
+              class="device-select-option"
+              :class="{ 'is-active': provider === tab.key }"
+              type="button"
+              role="menuitem"
+              @click="selectProvider(tab.key)"
+            >
+              <span class="min-w-0 flex-1 text-left">
+                <span class="block text-[12px] font-medium">{{ tab.label }}</span>
+                <span class="block text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">{{ tab.hint }}</span>
+              </span>
+              <AppIcon v-if="provider === tab.key" name="check" :size="14" class="shrink-0" />
+            </button>
+          </div>
+        </div>
+
+        <div class="relative">
+          <button class="btn btn-ghost !px-3 !py-1.5 text-[11px]" type="button" @click="guideOpen = !guideOpen">
+            接入引导
+            <AppIcon name="chevron-right" :size="15" class="rotate-90" />
           </button>
           <DeviceGuidePopover
             v-if="guideOpen"
@@ -754,8 +877,60 @@ onMounted(() => {
         </div>
       </div>
 
+      <!-- 小米运动健康：分步登录授权引导，未配置凭据时不伪造绑定按钮与数据 -->
+      <div v-if="provider === 'xiaomi'" class="mt-3 rounded-[14px] border p-3.5" :style="{ borderColor: 'var(--color-border)', background: 'var(--color-bg-secondary)' }">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <p class="text-[13px] font-medium">小米运动健康接入</p>
+          <span class="chip" :class="xiaomi?.bound ? 'chip-active' : 'chip-muted'">
+            {{ xiaomi?.bound ? '已授权' : xiaomi?.configured ? '可登录授权' : '待开通授权通道' }}
+          </span>
+        </div>
+
+        <ol class="mt-3 grid gap-2 sm:grid-cols-3">
+          <li class="xiaomi-step">
+            <span class="xiaomi-step-no">1</span>
+            <div>
+              <p class="text-[12px] font-medium">登录小米账号</p>
+              <p class="mt-0.5 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">跳转小米官方授权页完成账号登录</p>
+            </div>
+          </li>
+          <li class="xiaomi-step">
+            <span class="xiaomi-step-no">2</span>
+            <div>
+              <p class="text-[12px] font-medium">同意数据授权</p>
+              <p class="mt-0.5 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">确认授权同步步数、心率等健康指标</p>
+            </div>
+          </li>
+          <li class="xiaomi-step">
+            <span class="xiaomi-step-no">3</span>
+            <div>
+              <p class="text-[12px] font-medium">回跳确认入账</p>
+              <p class="mt-0.5 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">读数自动回到下方待确认列表，逐条确认后进评估</p>
+            </div>
+          </li>
+        </ol>
+
+        <div class="mt-3 flex flex-wrap items-center justify-between gap-2 border-t pt-3" :style="{ borderColor: 'var(--color-border)' }">
+          <p v-if="xiaomi?.configured" class="text-[11px]" :style="{ color: 'var(--color-text-secondary)' }">
+            {{ xiaomi.bound ? `最近同步 ${deviceTime(xiaomi.last_sync_at)}` : '点击右侧按钮即可跳转小米账号登录并授权数据读取。' }}
+          </p>
+          <p v-else class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+            小米开放平台通道尚未配置企业凭据，配置生效后这里将直接开放「登录小米账号并授权」入口。
+          </p>
+          <button
+            v-if="xiaomi?.configured"
+            class="btn btn-primary !px-3.5 !py-1.5 text-[12px]"
+            type="button"
+            :disabled="deviceBusy === 'xiaomi-auth'"
+            @click="connectXiaomi"
+          >
+            {{ deviceBusy === 'xiaomi-auth' ? '正在跳转' : '登录小米账号并授权' }}
+          </button>
+        </div>
+      </div>
+
       <!-- 华为：Health Kit 授权，只读步数 -->
-      <div v-if="provider === 'huawei'" class="mt-3">
+      <div v-else-if="provider === 'huawei'" class="mt-3">
         <p v-if="!huawei" class="text-[12px]" :style="{ color: 'var(--color-text-tertiary)' }">
           读取华为绑定状态失败，可刷新页面重试。
         </p>
@@ -806,21 +981,6 @@ onMounted(() => {
             </button>
           </div>
         </template>
-      </div>
-
-      <!-- 小米：通道骨架，客户端未接入时只说明，不给假按钮 -->
-      <div v-else-if="provider === 'xiaomi'" class="mt-3">
-        <p class="text-[12px] leading-relaxed" :style="{ color: 'var(--color-text-secondary)' }">
-          小米运动健康云的接口需要小米开放平台的企业资质。后端通道与设备台账已经留好，客户端与授权页还没接入。
-        </p>
-        <p v-if="xiaomi && !xiaomi.configured" class="mt-2 text-[11px] leading-relaxed" :style="{ color: 'var(--color-text-tertiary)' }">
-          小米接入还在开通中，暂时不能授权。开通后这里会出现「授权小米账号」按钮。
-        </p>
-        <div v-if="xiaomi?.configured" class="mt-3 flex flex-wrap gap-2">
-          <button class="btn btn-primary" type="button" :disabled="deviceBusy === 'xiaomi-auth'" @click="connectXiaomi">
-            {{ deviceBusy === 'xiaomi-auth' ? '正在跳转' : '授权小米账号' }}
-          </button>
-        </div>
       </div>
 
       <!-- 蓝牙：浏览器直连，读数回传后一律 pending -->
@@ -991,3 +1151,80 @@ onMounted(() => {
     </section>
   </div>
 </template>
+
+<style scoped>
+.device-select-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 240px;
+  padding: 8px 12px;
+  border-radius: 14px;
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-secondary);
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.device-select-trigger:hover {
+  border-color: color-mix(in srgb, var(--color-primary) 35%, var(--color-border));
+}
+
+.device-select-menu {
+  position: absolute;
+  left: 0;
+  top: calc(100% + 6px);
+  z-index: 40;
+  width: 280px;
+  max-width: calc(100vw - 3rem);
+  padding: 6px;
+  border-radius: 14px;
+  border: 1px solid var(--color-border);
+  box-shadow: 0 12px 28px var(--color-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.device-select-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 10px;
+  transition: background-color 120ms ease;
+}
+
+.device-select-option:hover {
+  background: var(--color-bg-secondary);
+}
+
+.device-select-option.is-active {
+  background: color-mix(in srgb, var(--color-primary) 10%, transparent);
+  color: var(--color-text-primary);
+}
+
+.xiaomi-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 12px;
+  background: var(--color-card-surface);
+  border: 1px solid var(--color-border);
+}
+
+.xiaomi-step-no {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: color-mix(in srgb, var(--color-primary) 12%, transparent);
+  color: var(--color-primary);
+}
+</style>

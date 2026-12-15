@@ -5,7 +5,6 @@ import { assessmentApi, planApi } from '@/api'
 import type { Assessment, Plan, Task } from '@/api/types'
 import AppIcon from '@/components/AppIcon.vue'
 import EmptyState from '@/components/EmptyState.vue'
-import RadarChart from '@/components/RadarChart.vue'
 import RiskBadge from '@/components/RiskBadge.vue'
 import { useReminderStore } from '@/stores/reminders'
 import { useToastStore } from '@/stores/toast'
@@ -34,19 +33,50 @@ const dimensionNames: Record<string, string> = {
 
 const emptyDimensions = computed(() => !assessment.value || assessment.value.dimensions.length === 0)
 
-// 雷达图数据：维度中文名 + 等级 + 首条风险因素/解释，作为悬浮提示
-const radarDimensions = computed(() =>
-  (assessment.value?.dimensions ?? []).map((item) => ({
-    key: item.dimension,
-    label: dimensionNames[item.dimension] || item.dimension,
-    level: item.level,
-    detail: item.risk_factors[0]?.message || item.explanation || '',
-  })),
+// 五维环形仪表盘数据：直接映射后端返回的维度等级为视觉环弧度与语义色，不做前端风险计算
+const RING_CIRCUMFERENCE = 2 * Math.PI * 34
+
+interface RingVisual {
+  color: string
+  ratio: number
+  dashed: boolean
+  shortText: string
+}
+
+function ringVisualOf(level: string): RingVisual {
+  const normalized = (level || '').trim().toLowerCase()
+  if (normalized === 'low' || normalized === '低' || normalized === '低风险') {
+    return { color: '#16a34a', ratio: 0.86, dashed: false, shortText: '低风险' }
+  }
+  if (normalized === 'medium' || normalized === 'moderate' || normalized === '中' || normalized === '中风险') {
+    return { color: '#d97706', ratio: 0.58, dashed: false, shortText: '中风险' }
+  }
+  if (normalized === 'high' || normalized === 'critical' || normalized === '高' || normalized === '高风险' || normalized === '紧急') {
+    return { color: '#dc2626', ratio: 0.34, dashed: false, shortText: '高风险' }
+  }
+  return { color: '#94a3b8', ratio: 1, dashed: true, shortText: '待补充' }
+}
+
+const ringDimensions = computed(() =>
+  (assessment.value?.dimensions ?? []).map((item) => {
+    const visual = ringVisualOf(item.level)
+    return {
+      key: item.dimension,
+      label: dimensionNames[item.dimension] || item.dimension,
+      level: item.level,
+      detail: item.risk_factors[0]?.message || item.explanation || '',
+      ...visual,
+      dashOffset: visual.dashed ? 0 : RING_CIRCUMFERENCE * (1 - visual.ratio),
+    }
+  }),
 )
 
 // 高风险维度单独拎出来，用户不用逐个对照颜色判断「哪几项要当心」
 const highRiskCount = computed(
-  () => (assessment.value?.dimensions ?? []).filter((item) => item.level === 'high' || item.level === 'critical').length,
+  () =>
+    (assessment.value?.dimensions ?? []).filter(
+      (item) => item.level === 'high' || item.level === 'critical' || item.level === '高' || item.level === '高风险',
+    ).length,
 )
 
 const assessedDaysAgo = computed(() => {
@@ -207,21 +237,34 @@ onMounted(load)
             </RouterLink>
           </div>
 
-          <!-- 中等屏两栏：左图右图例，避免图被拉满一整张卡却在下方空一大块 -->
-          <div class="grid items-center gap-5 md:grid-cols-[1.15fr_0.85fr]">
-            <RadarChart :dimensions="radarDimensions" />
-            <!-- 图例：按维度逐行，右对齐等级，兼顾键盘/读屏用户，不依赖悬停也能看到等级 -->
-            <ul class="flex flex-col">
-              <li
-                v-for="(item, index) in assessment?.dimensions"
-                :key="item.dimension"
-                class="flex items-center justify-between gap-3 py-2.5"
-                :style="index ? { borderTop: '1px solid var(--color-border)' } : undefined"
-              >
-                <span class="min-w-0 truncate text-[13px]">{{ dimensionNames[item.dimension] || item.dimension }}</span>
-                <RiskBadge :level="item.level" />
-              </li>
-            </ul>
+          <!-- 五维环形仪表盘：上排 3 个 + 下排 2 个等宽对齐，视觉饱满不留大块空白 -->
+          <div class="grid grid-cols-2 gap-3.5 sm:grid-cols-6" data-testid="risk-ring-grid">
+            <RouterLink
+              v-for="(item, index) in ringDimensions"
+              :key="item.key"
+              to="/assessment"
+              class="ring-card"
+              :class="index < 3 ? 'sm:col-span-2' : 'sm:col-span-3'"
+              :title="item.detail || item.label"
+            >
+              <div class="ring-wrap">
+                <svg class="ring-svg" viewBox="0 0 88 88" role="img" :aria-label="`${item.label}：${item.shortText}`">
+                  <circle class="ring-track" cx="44" cy="44" r="34" />
+                  <circle
+                    class="ring-arc"
+                    cx="44"
+                    cy="44"
+                    r="34"
+                    :stroke="item.color"
+                    :stroke-dasharray="item.dashed ? '4 5' : RING_CIRCUMFERENCE"
+                    :stroke-dashoffset="item.dashOffset"
+                  />
+                </svg>
+                <span class="ring-center" :style="{ color: item.color }">{{ item.shortText }}</span>
+              </div>
+              <span class="ring-label">{{ item.label }}</span>
+              <p v-if="item.detail" class="ring-detail">{{ item.detail }}</p>
+            </RouterLink>
           </div>
         </div>
       </section>
@@ -428,5 +471,83 @@ onMounted(load)
 .audit-fail {
   background: color-mix(in srgb, var(--color-danger) 16%, transparent);
   color: var(--color-danger);
+}
+
+.ring-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 176px;
+  padding: 18px 14px 16px;
+  border-radius: 14px;
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-secondary);
+  text-decoration: none;
+  transition:
+    transform 150ms ease,
+    border-color 150ms ease,
+    box-shadow 150ms ease;
+}
+
+.ring-card:hover {
+  transform: translateY(-2px);
+  border-color: color-mix(in srgb, var(--color-primary) 38%, var(--color-border));
+  box-shadow: 0 6px 16px color-mix(in srgb, var(--color-shadow) 70%, transparent);
+}
+
+.ring-wrap {
+  position: relative;
+  width: 88px;
+  height: 88px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ring-svg {
+  width: 100%;
+  height: 100%;
+  transform: rotate(-90deg);
+}
+
+.ring-track {
+  fill: none;
+  stroke: color-mix(in srgb, var(--color-border) 90%, transparent);
+  stroke-width: 7;
+}
+
+.ring-arc {
+  fill: none;
+  stroke-width: 7;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 280ms ease;
+}
+
+.ring-center {
+  position: absolute;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.ring-label {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+  text-align: center;
+}
+
+.ring-detail {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--color-text-secondary);
+  text-align: center;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 </style>

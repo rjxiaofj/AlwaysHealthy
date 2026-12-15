@@ -101,8 +101,13 @@ describe('指标趋势排版', () => {
     expect(inputArea.text()).toContain('录入指标')
     expect(inputArea.text()).toContain('身体感受')
     expect(inputArea.classes()).toContain('lg:grid-cols-2')
+    expect(findButton(wrapper, '记录感受')!.classes()).toContain('btn-primary')
     expect(wrapper.find('.order-2').exists()).toBe(true)
-    expect(wrapper.text()).toContain('在上方录入一次测量后会生成曲线')
+    expect(wrapper.find('[data-testid="granularity-day"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="granularity-week"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="granularity-month"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="granularity-year"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('在上方录入测量数据后会生成多指标趋势曲线')
   })
 
   it('切到批量模式后填两项一次性提交', async () => {
@@ -148,18 +153,33 @@ describe('指标趋势排版', () => {
   })
 })
 
+async function switchDevice(wrapper: ReturnType<typeof mount>, label: string) {
+  await wrapper.get('[data-testid="device-switcher"]').trigger('click')
+  await flushPromises()
+  const option = wrapper.findAll('[role="menuitem"]').find((item) => item.text().includes(label))
+  if (!option) throw new Error(`device option not found: ${label}`)
+  await option.trigger('click')
+  await flushPromises()
+}
+
 describe('设备与数据来源', () => {
-  it('四类来源都列出来，不把小米和蓝牙藏在别处', async () => {
+  it('默认展示小米运动健康，点下拉可展开并切换四类来源', async () => {
     const wrapper = await mountTrends()
-    const text = wrapper.text()
-    expect(text).toContain('华为手表')
-    expect(text).toContain('小米运动健康')
-    expect(text).toContain('蓝牙设备')
-    expect(text).toContain('文件导入')
+    expect(wrapper.text()).toContain('小米运动健康')
+    expect(wrapper.text()).toContain('登录小米账号')
+
+    await wrapper.get('[data-testid="device-switcher"]').trigger('click')
+    await flushPromises()
+    const menuText = wrapper.get('[role="menu"]').text()
+    expect(menuText).toContain('小米运动健康')
+    expect(menuText).toContain('华为手表')
+    expect(menuText).toContain('蓝牙设备')
+    expect(menuText).toContain('文件导入')
   })
 
   it('华为未开通时只给用户能看懂的说明，不暴露环境变量、不放绑定按钮', async () => {
     const wrapper = await mountTrends()
+    await switchDevice(wrapper, '华为手表')
     expect(wrapper.text()).toContain('华为接入还在开通中')
     // 页面上不该出现只有开发者才认识的配置名
     expect(wrapper.text()).not.toContain('HUAWEI_CLIENT_ID')
@@ -174,6 +194,7 @@ describe('设备与数据来源', () => {
       scope: 'https://www.huawei.com/healthkit/step.read',
     })
     const unbound = await mountTrends()
+    await switchDevice(unbound, '华为手表')
     expect(findButton(unbound, '绑定华为手表')).toBeTruthy()
 
     mocks.status.mockResolvedValue({
@@ -184,6 +205,7 @@ describe('设备与数据来源', () => {
       last_sync_at: '2026-12-01T08:00:00Z',
     })
     const bound = await mountTrends()
+    await switchDevice(bound, '华为手表')
     expect(findButton(bound, '同步步数')).toBeTruthy()
     expect(findButton(bound, '解除绑定')).toBeTruthy()
     // 已绑定后不该再出现绑定入口
@@ -192,12 +214,10 @@ describe('设备与数据来源', () => {
 
   it('小米未开通时不给授权按钮，也不暴露配置项名', async () => {
     const wrapper = await mountTrends()
-    await findButton(wrapper, '小米运动健康')!.trigger('click')
-    await flushPromises()
 
-    expect(wrapper.text()).toContain('小米接入还在开通中')
+    expect(wrapper.text()).toContain('待开通授权通道')
     expect(wrapper.text()).not.toContain('XIAOMI_CLIENT_ID')
-    expect(findButton(wrapper, '授权小米账号')).toBeUndefined()
+    expect(findButton(wrapper, '登录小米账号并授权')).toBeUndefined()
   })
 
   it('待确认读数逐条给确认按钮，没有一键全部确认', async () => {
@@ -218,9 +238,6 @@ describe('设备与数据来源', () => {
     expect(wrapper.text()).toContain('待确认的设备读数')
     expect(wrapper.text()).toContain('8321')
     expect(findButton(wrapper, '确认这条')).toBeTruthy()
-    // 批量默认确认等于替用户放行设备读数，明确不允许。
-    // 说明文案本身会提到「一键全部确认」以解释为什么不做，所以只能断言按钮，
-    // 不能断言整篇文本。
     const buttonTexts = wrapper.findAll('button').map((item) => item.text())
     expect(buttonTexts.some((text) => text.includes('全部确认'))).toBe(false)
     expect(buttonTexts.some((text) => text.includes('一键'))).toBe(false)
@@ -256,37 +273,33 @@ describe('设备与数据来源', () => {
       },
     ])
     const wrapper = await mountTrends()
+    await switchDevice(wrapper, '华为手表')
 
-    // 默认在华为页，只该看到华为那台
     expect(wrapper.text()).toContain('HUAWEI WATCH GT 4')
     expect(wrapper.text()).not.toContain('胸带 HRM')
-    // capibility 用本代码库的既有拼法展示，不改成 capability
     expect(wrapper.text()).toContain('可读 steps')
 
-    await findButton(wrapper, '蓝牙设备')!.trigger('click')
-    await flushPromises()
+    await switchDevice(wrapper, '蓝牙设备')
     expect(wrapper.text()).toContain('胸带 HRM')
     expect(wrapper.text()).not.toContain('HUAWEI WATCH GT 4')
   })
 
   it('蓝牙配对在浏览器不支持时直接说明，不假装成功', async () => {
     const wrapper = await mountTrends()
-    await findButton(wrapper, '蓝牙设备')!.trigger('click')
-    await flushPromises()
+    await switchDevice(wrapper, '蓝牙设备')
 
-    // happy-dom 里没有 navigator.bluetooth，走的是「不支持」那条
     await findButton(wrapper, '配对并读一次')!.trigger('click')
     await flushPromises()
     expect(mocks.ingestBluetooth).not.toHaveBeenCalled()
   })
 })
+
 describe('设备引导的最后一步', () => {
   it('通道未开通时末步不给假动作，明说暂不可操作', async () => {
     const wrapper = await mountTrends()
-    await findButton(wrapper, '接入')!.trigger('click')
+    await findButton(wrapper, '接入引导')!.trigger('click')
     await flushPromises()
 
-    // 三步走到底
     for (let i = 0; i < 2; i += 1) {
       const next = findButton(wrapper, '下一步')
       if (next) {
@@ -307,7 +320,8 @@ describe('设备引导的最后一步', () => {
     })
     mocks.authorize.mockResolvedValue({ authorize_url: 'https://huawei.example/auth' })
     const wrapper = await mountTrends()
-    await findButton(wrapper, '接入')!.trigger('click')
+    await switchDevice(wrapper, '华为手表')
+    await findButton(wrapper, '接入引导')!.trigger('click')
     await flushPromises()
 
     for (let i = 0; i < 2; i += 1) {

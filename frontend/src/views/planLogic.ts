@@ -161,8 +161,9 @@ export function tasteClass(taste?: string | null): string {
     case '清淡':
       return 'taste-tag taste-plain'
     case '酸甜':
+      return 'taste-tag taste-other taste-sweet'
     case '咸鲜':
-      return 'taste-tag taste-other'
+      return 'taste-tag taste-other taste-savory'
     default:
       return ''
   }
@@ -178,10 +179,9 @@ export const TASTE_VERDICTS: { value: string; label: string }[] = [
   { value: 'never_again', label: '不想再吃' },
 ]
 
-// 只有三餐任务可以评价口味。别的任务传了也会被后端忽略，
-// 前端干脆不显示入口，避免用户点了没反应
-export function canTasteFeedback(task: { category?: string } | null): boolean {
-  return task?.category === 'meal'
+// 只有已完成的三餐任务才允许评价口味：没吃之前不提前开放评价入口
+export function canTasteFeedback(task: { category?: string; checkin_status?: string | null } | null): boolean {
+  return task?.category === 'meal' && task?.checkin_status === 'completed'
 }
 
 // 首页「今日任务」只该看真正生效中的计划。
