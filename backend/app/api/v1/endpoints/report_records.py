@@ -95,12 +95,19 @@ async def upload_record_file(
     record_id: UUID,
     request: Request,
     file: UploadFile,
+    auto_parse: bool = True,
     user: User = Depends(current_user),
     session: AsyncSession = Depends(db_session),
 ):
-    """往报告记录里传文件。先确认记录属于本人，再走统一的准入与解析。"""
+    """往报告记录里传文件。先确认记录属于本人，再走统一的准入与（可选）解析。"""
     await report_record_service.detail(session, user.id, record_id)
-    asset = await file_service.save_upload(session, user.id, file, report_record_id=record_id)
+    asset = await file_service.save_upload(
+        session,
+        user.id,
+        file,
+        report_record_id=record_id,
+        auto_parse=auto_parse,
+    )
     chat_repo.audit(
         session,
         actor_user_id=user.id,
@@ -116,6 +123,29 @@ async def upload_record_file(
         {"id": str(asset.id), "parse_status": asset.parse_status, "parse_message": asset.parse_message},
         "文件已上传",
     )
+
+
+@router.post("/reports/records/{record_id}/analyze")
+async def analyze_record(
+    record_id: UUID,
+    request: Request,
+    force: bool = False,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(db_session),
+):
+    """一次性对该报告记录下的全部文件执行识别与 AI 综合分析。"""
+    data = await report_record_service.analyze_record(session, user.id, record_id, force=force)
+    chat_repo.audit(
+        session,
+        actor_user_id=user.id,
+        action="report_record_analyze",
+        resource_type="report_record",
+        resource_id=str(record_id),
+        result="success",
+        request_id=request_id(request),
+    )
+    await session.commit()
+    return ok(request, data, "AI 分析完成")
 
 
 @router.post("/reports/records/{record_id}/files/{file_id}")

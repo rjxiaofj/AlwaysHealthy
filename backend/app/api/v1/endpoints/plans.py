@@ -42,19 +42,24 @@ async def generate_plan(
 
     start = payload.start_date or business_today()
     allergies = await profile_service.allergy_names(session, user.id)
+    snapshot, _ = await profile_service.build_snapshot(session, user.id)
     meals = await meal_plan.generate_meals(
         payload.duration_days,
         start,
         allergies=allergies,
         dimensions=[item["dimension"] for item in latest["recommendations"] if item.get("dimension")],
         llm=request.app.state.llm,
+        profile=snapshot,
+        goal=payload.goal,
     )
-    draft = plan_agent.build(
+    draft = await plan_agent.build_with_llm(
         latest["recommendations"],
         payload.duration_days,
         start_date=start,
         goal=payload.goal,
         meal_tasks=meals,
+        profile=snapshot,
+        llm=request.app.state.llm,
     )
     validation = plan_validator.validate(draft)
     if not validation["ok"]:
@@ -293,6 +298,7 @@ async def update_day_meals(
     if plan["start_date"] > day or day > plan["end_date"]:
         raise IllegalPlan("日期不在计划周期内")
     allergies = await profile_service.allergy_names(session, user.id)
+    snapshot, _ = await profile_service.build_snapshot(session, user.id)
     # 用户写的那句话必须带进生成器。之前这里收了 note 却没往下传，
     # 改餐等于把三餐重新摇一遍，「想吃辣」这种要求完全落不了地
     meals = await meal_plan.generate_meals_for_day(
@@ -301,6 +307,8 @@ async def update_day_meals(
         dimensions=[item for item in plan.get("dimensions", [])],
         preference=payload.note or "",
         llm=request.app.state.llm,
+        profile=snapshot,
+        goal=plan.get("goal"),
     )
     await plan_service.replace_day_meals(session, user.id, plan_id, day, meals)
     return ok(request, await plan_service.detail(session, user.id, plan_id), "这天的饮食已更新")

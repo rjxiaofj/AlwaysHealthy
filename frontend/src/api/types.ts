@@ -507,7 +507,37 @@ export interface ReportRecord {
   updated_at: string
 }
 
-/** GET /api/v1/reports/records/{id}，比列表多 files */
+export interface ReportRecordAnalysisMetric {
+  metric_code: string
+  label: string
+  unit: string
+  value: number
+  raw: string
+  source_filename: string
+}
+
+export interface ReportRecordAnalysisProfile {
+  field_key: string
+  label: string
+  value: string
+  raw: string
+  source_filename: string
+}
+
+export interface ReportRecordAnalysis {
+  status: string
+  analyzed_at: string
+  summary: string
+  highlights: string[]
+  suggestions: string[]
+  metrics: ReportRecordAnalysisMetric[]
+  profile_fields: ReportRecordAnalysisProfile[]
+  file_count: number
+  parsed_count: number
+  failed_count: number
+}
+
+/** GET /api/v1/reports/records/{id}，比列表多 files 与整条记录的 AI 综合分析 */
 export interface ReportRecordDetail {
   id: string
   title: string
@@ -518,6 +548,7 @@ export interface ReportRecordDetail {
   created_at: string
   updated_at: string
   files: FileItem[]
+  analysis: ReportRecordAnalysis | null
 }
 
 export interface ReportSection {

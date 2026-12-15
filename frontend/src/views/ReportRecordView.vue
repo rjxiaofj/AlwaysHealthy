@@ -11,9 +11,10 @@ import { useToastStore } from '@/stores/toast'
 import { downloadBlob } from '@/utils/download'
 
 /**
- * 报告记录详情：一条记录就是一个归档袋。
- * 文件传进来先做准入与识别，识别结果留在文件上，用户在这里看、下载、重新识别或移出。
- * 这里只做归档，不把识别结果写进指标表，写指标仍走指标趋势页的确认流程。
+ * 报告记录详情：一条记录就是一次完整的体检归档。
+ * 上传多份文件时先快速完成全部上传，全部上传结束后自动触发整条记录的 AI 综合分析；
+ * 未分析或需要重跑时，通过统一的「AI 分析」按钮一键全部分析，无需逐张点识别。
+ * 这里只做归档与客观汇总，不把指标直接写进指标表，写指标仍走指标趋势页的确认流程。
  */
 const toast = useToastStore()
 const route = useRoute()
@@ -22,6 +23,8 @@ const record = ref<ReportRecordDetail | null>(null)
 const loading = ref(true)
 const loadError = ref('')
 const uploading = ref(false)
+const uploadProgress = ref('')
+const analyzing = ref(false)
 const dragging = ref(false)
 const busy = ref('')
 const editing = ref(false)
@@ -36,8 +39,25 @@ const PARSE_LABELS: Record<string, string> = {
   parsed: '已识别',
   unsupported: '无法识别',
   failed: '识别失败',
-  pending: '待识别',
+  pending: '待分析',
 }
+
+const hasPendingFiles = computed(() =>
+  (record.value?.files || []).some((item) => item.parse_status === 'pending' || item.parse_status === 'failed'),
+)
+
+const analysisStale = computed(() => {
+  const current = record.value
+  if (!current || !current.files.length) return false
+  if (!current.analysis) return true
+  return hasPendingFiles.value || current.analysis.file_count !== current.files.length
+})
+
+const analysisButtonLabel = computed(() => {
+  if (analyzing.value) return 'AI 分析中'
+  if (!record.value?.analysis || analysisStale.value) return 'AI 分析'
+  return '重新 AI 分析'
+})
 
 function parseText(status: string) {
   return PARSE_LABELS[status] || status
@@ -65,6 +85,26 @@ async function load() {
   }
 }
 
+async function analyzeAll(force = false) {
+  if (!record.value?.files.length || analyzing.value) return
+  analyzing.value = true
+  try {
+    record.value = await reportApi.analyzeRecord(recordId.value, force)
+    toast.success('AI 已完成全部文件分析')
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : 'AI 分析失败，请稍后重试')
+  } finally {
+    analyzing.value = false
+  }
+}
+
+async function onManualAnalyze() {
+  if (!record.value?.files.length) return
+  // 有待分析/未覆盖的文件时直接补跑并汇总；已经全部分析过再点按钮则强制全量重跑
+  const force = !!record.value.analysis && !analysisStale.value
+  await analyzeAll(force)
+}
+
 async function loadOrphans() {
   // 已有但还没归档的文件，允许直接挂进这条记录，不必重复上传
   const files = await profileApi.files().catch(() => [])
@@ -83,6 +123,7 @@ async function attach(file: FileItem) {
     record.value = await reportApi.attachRecordFile(recordId.value, file.id)
     toast.success('文件已归档到这条记录')
     picking.value = false
+    await analyzeAll(false)
   } catch (error) {
     toast.error(error instanceof Error ? error.message : '归档失败')
   } finally {
@@ -94,17 +135,27 @@ async function uploadFiles(files: FileList | File[]) {
   const list = Array.from(files)
   if (!list.length) return
   uploading.value = true
+  let uploadedCount = 0
   try {
-    for (const file of list) {
-      await reportApi.uploadRecordFile(recordId.value, file)
+    // 第一阶段：先完成全部文件上传（autoParse=false 不阻塞在单张解析上）
+    for (let i = 0; i < list.length; i += 1) {
+      uploadProgress.value = `正在上传 ${i + 1}/${list.length}`
+      await reportApi.uploadRecordFile(recordId.value, list[i], { autoParse: false })
+      uploadedCount += 1
     }
-    toast.success(list.length > 1 ? `已上传 ${list.length} 份文件` : '文件已上传')
+    toast.success(uploadedCount > 1 ? `已上传 ${uploadedCount} 份文件，正在启动 AI 自动分析` : '文件已上传，正在启动 AI 自动分析')
     await load()
   } catch (error) {
     toast.error(error instanceof Error ? error.message : '上传失败')
     await load()
   } finally {
     uploading.value = false
+    uploadProgress.value = ''
+  }
+
+  // 第二阶段：全部文件上传完毕后，由 AI 自动统一分析整条记录
+  if (uploadedCount > 0 && record.value?.files.length) {
+    await analyzeAll(false)
   }
 }
 
@@ -140,20 +191,6 @@ function canPreview(item: FileItem) {
 
 function previewFile(item: FileItem) {
   window.open(reportApi.filePreviewUrl(item.id), '_blank')
-}
-
-async function reparse(item: FileItem) {
-  if (!window.confirm('重新识别会覆盖这份文件的识别结果，已写入指标表的数值不会改变。继续？')) return
-  busy.value = `reparse-${item.id}`
-  try {
-    await profileApi.reparseFile(item.id)
-    toast.success('重新识别完成')
-    await load()
-  } catch (error) {
-    toast.error(error instanceof Error ? error.message : '重新识别失败')
-  } finally {
-    busy.value = ''
-  }
 }
 
 async function detach(item: FileItem) {
@@ -259,6 +296,16 @@ onMounted(load)
           </div>
         </div>
         <div v-if="!editing && record" class="flex flex-wrap items-center gap-2">
+          <button
+            v-if="record.files.length"
+            class="btn btn-primary"
+            type="button"
+            data-testid="ai-analyze-button"
+            :disabled="analyzing || uploading"
+            @click="onManualAnalyze"
+          >
+            {{ analysisButtonLabel }}
+          </button>
           <button class="btn btn-ghost" type="button" @click="startEdit">编辑信息</button>
           <button class="btn btn-ghost" type="button" :disabled="busy === 'delete-record'" @click="removeRecord">删除记录</button>
         </div>
@@ -273,24 +320,143 @@ onMounted(load)
     <template v-else-if="record">
       <section class="glass card-pad">
         <div class="card-head">
-          <h2 class="card-title">文件</h2>
+          <div>
+            <h2 class="card-title">AI 综合分析</h2>
+            <p class="mt-0.5 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+              文件上传完成后自动统一分析；也可点击右上角「AI 分析」一键分析全部资料
+            </p>
+          </div>
+          <span v-if="record.analysis && !analyzing" class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+            更新于 {{ new Date(record.analysis.analyzed_at).toLocaleString('zh-CN') }}
+          </span>
+        </div>
+
+        <div v-if="analyzing" class="analysis-loading rounded-[14px] border p-4" role="status" aria-label="AI 正在分析全部体检资料">
+          <div class="flex items-center gap-2.5 text-[13px] font-medium">
+            <span class="analysis-spinner" aria-hidden="true" />
+            <span>AI 正在统一分析全部 {{ record.files.length }} 份体检资料...</span>
+          </div>
+          <p class="mt-1 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+            正在汇总各项化验指标与档案信息，请稍候
+          </p>
+          <div class="mt-3 flex flex-col gap-2" aria-hidden="true">
+            <span class="analysis-bar w-3/4" />
+            <span class="analysis-bar w-full" />
+            <span class="analysis-bar w-2/3" />
+          </div>
+        </div>
+
+        <EmptyState
+          v-else-if="!record.files.length"
+          title="上传体检资料后自动生成 AI 分析"
+          description="支持一次选择多张体检单照片、PDF 或表格文件，全部上传完成后会自动汇总分析"
+        />
+
+        <div
+          v-else-if="!record.analysis"
+          class="flex flex-col items-start justify-between gap-3 rounded-[14px] border p-4 sm:flex-row sm:items-center"
+          :style="{ borderColor: 'var(--color-border)', background: 'var(--color-bg-secondary)' }"
+        >
+          <div>
+            <p class="text-[13px] font-medium">当前共有 {{ record.files.length }} 份资料尚未完成综合分析</p>
+            <p class="mt-0.5 text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
+              点击右侧按钮即可一次性分析全部文件并生成结构化体检汇总，无需逐张识别
+            </p>
+          </div>
+          <button
+            class="btn btn-primary shrink-0"
+            type="button"
+            :disabled="analyzing || uploading"
+            @click="onManualAnalyze"
+          >
+            AI 分析
+          </button>
+        </div>
+
+        <div v-else class="flex flex-col gap-4">
+          <div
+            v-if="analysisStale"
+            class="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border px-3 py-2 text-[12px]"
+            :style="{ borderColor: 'var(--color-border)', background: 'var(--color-bg-secondary)' }"
+          >
+            <span>检测到新增或未分析的文件，建议重新执行一次整份记录的 AI 分析。</span>
+            <button class="btn btn-primary !px-3 !py-1 text-[11px]" type="button" :disabled="analyzing || uploading" @click="onManualAnalyze">
+              立即全部分析
+            </button>
+          </div>
+
+          <div class="rounded-[14px] border p-4" :style="{ borderColor: 'var(--color-border)', background: 'var(--color-bg-secondary)' }">
+            <div class="flex flex-wrap items-center gap-2 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+              <span class="chip">{{ record.analysis.status === 'completed' ? '全部已分析' : '部分已分析' }}</span>
+              <span>已识别 {{ record.analysis.parsed_count }} / {{ record.analysis.file_count }} 份文件</span>
+              <span v-if="record.analysis.metrics.length">· 提取 {{ record.analysis.metrics.length }} 项指标</span>
+            </div>
+            <p class="mt-2 text-[13px] leading-relaxed">{{ record.analysis.summary }}</p>
+            <ul v-if="record.analysis.highlights.length" class="mt-3 flex flex-col gap-1.5 text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
+              <li v-for="item in record.analysis.highlights" :key="item">· {{ item }}</li>
+            </ul>
+          </div>
+
+          <div v-if="record.analysis.metrics.length">
+            <h3 class="mb-2 text-[12px] font-medium" :style="{ color: 'var(--color-text-secondary)' }">提取到的关键指标</h3>
+            <ul class="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              <li
+                v-for="metric in record.analysis.metrics"
+                :key="metric.metric_code"
+                class="tile flex flex-col gap-1"
+              >
+                <div class="flex items-baseline justify-between gap-2">
+                  <span class="text-[12px] font-medium">{{ metric.label }}</span>
+                  <span class="text-[14px] font-semibold">
+                    {{ metric.value }}
+                    <span class="text-[11px] font-normal" :style="{ color: 'var(--color-text-tertiary)' }">{{ metric.unit }}</span>
+                  </span>
+                </div>
+                <p class="truncate text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+                  来源：{{ metric.source_filename }}
+                </p>
+              </li>
+            </ul>
+          </div>
+
+          <div v-if="record.analysis.profile_fields.length">
+            <h3 class="mb-2 text-[12px] font-medium" :style="{ color: 'var(--color-text-secondary)' }">提取到的档案信息</h3>
+            <div class="flex flex-wrap gap-2">
+              <span v-for="field in record.analysis.profile_fields" :key="field.field_key" class="chip chip-muted">
+                {{ field.label }}：{{ field.value }}
+              </span>
+            </div>
+          </div>
+
+          <div v-if="record.analysis.suggestions.length" class="rounded-[12px] border p-3" :style="{ borderColor: 'var(--color-border)' }">
+            <h3 class="text-[12px] font-medium">后续关注建议</h3>
+            <ul class="mt-1.5 flex flex-col gap-1 text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
+              <li v-for="tip in record.analysis.suggestions" :key="tip">· {{ tip }}</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <section class="glass card-pad">
+        <div class="card-head">
+          <h2 class="card-title">原始资料（{{ record.files.length }}）</h2>
           <div class="flex items-center gap-2">
             <button class="btn btn-ghost !px-3 !py-1 text-[11px]" type="button" @click="openPicker">从已有资料归档</button>
             <label class="btn btn-primary !px-3 !py-1 text-[11px] cursor-pointer" :class="{ 'opacity-50': uploading }">
-              {{ uploading ? '上传中' : '上传文件' }}
+              {{ uploading ? (uploadProgress || '上传中') : '上传文件' }}
               <input class="hidden" type="file" multiple accept=".pdf,.docx,.pptx,.xlsx,.jpg,.jpeg,.png,.webp" :disabled="uploading" @change="onFileInput" />
             </label>
           </div>
         </div>
 
         <div
-          class="drop-zone flex flex-col items-center justify-center gap-1 rounded-[16px] border border-dashed py-6 text-center"
+          class="drop-zone flex flex-col items-center justify-center gap-1 rounded-[16px] border border-dashed py-5 text-center"
           :class="{ 'is-dragging': dragging }"
           @dragover.prevent="dragging = true"
           @dragleave.prevent="dragging = false"
           @drop.prevent="onDrop"
         >
-          <p class="text-[12px]">把文件拖到这里，或点右上角上传</p>
+          <p class="text-[12px]">把多份体检文件一次拖到这里，或点右上角上传，传完后将自动执行 AI 分析</p>
           <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
             支持 PDF、Word(docx)、PPT(pptx)、Excel(xlsx)、JPG、PNG、WEBP，单个不超过 10MB
           </p>
@@ -316,7 +482,7 @@ onMounted(load)
           v-if="!record.files.length"
           class="mt-3"
           title="这条记录还没有文件"
-          description="上传体检单、影像报告或医生给的资料，识别结果会留在文件上"
+          description="上传体检单、影像报告或医生给的资料，上传完成后会自动进行 AI 分析"
         />
         <ul v-else class="mt-3 flex flex-col gap-2">
           <li v-for="item in record.files" :key="item.id" class="tile flex flex-wrap items-center justify-between gap-3">
@@ -345,9 +511,6 @@ onMounted(load)
               <button class="btn btn-ghost !px-2 !py-1 text-[11px]" type="button" :disabled="busy === `download-${item.id}`" @click="downloadFile(item)">
                 {{ busy === `download-${item.id}` ? '下载中' : '下载' }}
               </button>
-              <button class="btn btn-ghost !px-2 !py-1 text-[11px]" type="button" :disabled="busy === `reparse-${item.id}`" @click="reparse(item)">
-                {{ busy === `reparse-${item.id}` ? '识别中' : '重新识别' }}
-              </button>
               <button class="btn btn-ghost !px-2 !py-1 text-[11px]" type="button" :disabled="busy === `detach-${item.id}`" @click="detach(item)">移出</button>
               <button class="btn btn-ghost !px-2 !py-1 text-[11px]" type="button" :disabled="busy === `delete-${item.id}`" @click="deleteFile(item)">删除</button>
             </div>
@@ -370,5 +533,57 @@ onMounted(load)
 .drop-zone.is-dragging {
   border-color: var(--color-primary);
   background: color-mix(in srgb, var(--color-primary) 7%, transparent);
+}
+
+.analysis-loading {
+  border-color: var(--color-border);
+  background: var(--color-bg-secondary);
+}
+
+.analysis-spinner {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  border: 2px solid color-mix(in srgb, var(--color-primary) 22%, transparent);
+  border-top-color: var(--color-primary);
+  animation: analysis-spin 0.85s linear infinite;
+}
+
+.analysis-bar {
+  display: block;
+  height: 8px;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--color-text-tertiary) 16%, transparent) 25%,
+    color-mix(in srgb, var(--color-text-tertiary) 32%, transparent) 50%,
+    color-mix(in srgb, var(--color-text-tertiary) 16%, transparent) 75%
+  );
+  background-size: 200% 100%;
+  animation: analysis-shimmer 1.4s ease-in-out infinite;
+}
+
+@keyframes analysis-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes analysis-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .analysis-spinner,
+  .analysis-bar {
+    animation: none;
+    opacity: 0.6;
+  }
 }
 </style>

@@ -469,6 +469,8 @@ class ReportRecord(Base, TimestampMixin):
     title: Mapped[str] = mapped_column(String(128))
     record_date: Mapped[date | None] = mapped_column(Date)
     note: Mapped[str | None] = mapped_column(Text)
+    # 整条体检记录的 AI 综合分析结果（指标汇总、档案字段与客观解读，不直接写指标表）
+    analysis_payload: Mapped[dict[str, Any] | None] = mapped_column(Json)
 
 
 class FileAsset(Base):

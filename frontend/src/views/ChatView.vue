@@ -513,6 +513,13 @@ function goPlanPage() {
   router.push({ path: '/plans', query: { plan: planId } })
 }
 
+function confirmationBadge(type: ConfirmationPayload['approval_type']): string {
+  if (type === 'plan') return '计划确认'
+  if (type === 'plan_draft') return '周期确认'
+  if (type === 'history') return '病史确认'
+  return '信息确认'
+}
+
 function summaryLines(): string[] {
   const summary = confirmation.value?.summary || {}
   if (confirmation.value?.approval_type === 'profile') {
@@ -676,14 +683,37 @@ onBeforeUnmount(() => {
             :style="{ background: 'var(--color-bg-secondary)', borderColor: 'var(--color-border)' }"
           >
             <span v-if="streamingText">{{ streamingText }}</span>
-            <span v-else class="typing-dots" role="status" aria-label="智能助手正在思考">
-              <span /><span /><span />
-            </span>
+            <div v-else class="thinking-loader" role="status" aria-label="智能助手正在处理">
+              <span class="loader-spinner" aria-hidden="true" />
+              <div class="min-w-0">
+                <div class="flex items-center gap-2">
+                  <span class="text-[12px] font-medium">{{ progress || '正在思考与生成中' }}</span>
+                  <span class="typing-dots" aria-hidden="true"><span /><span /><span /></span>
+                </div>
+                <div class="thinking-bars mt-2" aria-hidden="true">
+                  <span class="thinking-bar w-40" />
+                  <span class="thinking-bar w-28" />
+                </div>
+              </div>
+            </div>
           </div>
         </div>
 
-        <div v-if="confirmation" class="glass-strong card-pad-sm">
-          <p class="text-[13px] font-medium">{{ confirmation.message }}</p>
+        <div v-if="confirmation" class="flex items-start justify-start gap-2">
+          <div class="mt-0.5 shrink-0">
+            <AppLogo :size="28" />
+          </div>
+          <div class="confirm-card glass-strong card-pad-sm min-w-0 flex-1 max-w-[76%]">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b pb-2.5" :style="{ borderColor: 'var(--color-border)' }">
+              <div class="flex min-w-0 items-center gap-2">
+                <span class="chip shrink-0">{{ confirmationBadge(confirmation.approval_type) }}</span>
+                <p class="text-[13px] font-medium">{{ confirmation.message }}</p>
+              </div>
+              <span v-if="sending" class="inline-flex shrink-0 items-center gap-1.5 text-[11px]" :style="{ color: 'var(--color-text-secondary)' }">
+                <span class="loader-spinner loader-spinner-sm" aria-hidden="true" />
+                {{ progress || '正在处理' }}
+              </span>
+            </div>
 
           <!-- 既往史确认卡：一条一行，每条三选。改不改、记不记都由用户点 -->
           <ul v-if="confirmation.approval_type === 'history'" class="mt-3 flex flex-col gap-2">
@@ -767,9 +797,17 @@ onBeforeUnmount(() => {
               </button>
 
               <div v-if="detailOpen" class="plan-detail">
-                <p v-if="detailLoading" class="px-3 py-4 text-[12px]" :style="{ color: 'var(--color-text-tertiary)' }">
-                  正在读取计划详情
-                </p>
+                <div v-if="detailLoading" class="plan-skeleton px-3 py-3" role="status" aria-label="正在读取计划详情">
+                  <div class="flex items-center gap-2 text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
+                    <span class="loader-spinner loader-spinner-sm" aria-hidden="true" />
+                    <span>正在加载计划任务详情</span>
+                  </div>
+                  <div class="mt-3 flex flex-col gap-2">
+                    <span class="thinking-bar h-3 w-32" />
+                    <span class="thinking-bar h-8 w-full" />
+                    <span class="thinking-bar h-8 w-11/12" />
+                  </div>
+                </div>
                 <p v-else-if="detailError" class="px-3 py-4 text-[12px]" :style="{ color: 'var(--color-text-tertiary)' }">
                   {{ detailError }}
                 </p>
@@ -874,6 +912,7 @@ onBeforeUnmount(() => {
               {{ confirmation.approval_type === 'profile' ? '需要补充' : confirmation.approval_type === 'plan_draft' ? '换个周期或目标' : '要求修改' }}
             </button>
             <button class="btn btn-danger" :disabled="sending" @click="resume('reject')">放弃</button>
+          </div>
           </div>
         </div>
       </div>
@@ -1029,9 +1068,80 @@ onBeforeUnmount(() => {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .typing-dots span {
+  .typing-dots span,
+  .loader-spinner,
+  .thinking-bar {
     animation: none;
     opacity: 0.6;
+  }
+}
+
+.confirm-card {
+  width: 100%;
+  max-width: min(76%, 680px);
+}
+
+@media (max-width: 768px) {
+  .confirm-card {
+    max-width: 100%;
+  }
+}
+
+.thinking-loader {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.loader-spinner {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  margin-top: 2px;
+  border-radius: 999px;
+  border: 2px solid color-mix(in srgb, var(--color-primary) 22%, transparent);
+  border-top-color: var(--color-primary);
+  animation: spin-loader 0.85s linear infinite;
+}
+
+.loader-spinner-sm {
+  width: 13px;
+  height: 13px;
+  margin-top: 0;
+}
+
+.thinking-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.thinking-bar {
+  display: block;
+  height: 8px;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--color-text-tertiary) 16%, transparent) 25%,
+    color-mix(in srgb, var(--color-text-tertiary) 32%, transparent) 50%,
+    color-mix(in srgb, var(--color-text-tertiary) 16%, transparent) 75%
+  );
+  background-size: 200% 100%;
+  animation: shimmer-bar 1.4s ease-in-out infinite;
+}
+
+@keyframes spin-loader {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes shimmer-bar {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
   }
 }
 

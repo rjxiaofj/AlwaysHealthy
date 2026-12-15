@@ -324,14 +324,20 @@ export const reportApi = {
   updateRecord: (id: string, payload: { title?: string; record_date?: string | null; note?: string | null }) =>
     api<ReportRecordDetail>(`/reports/records/${id}`, { method: 'PATCH', body: payload }),
   deleteRecord: (id: string) => api<null>(`/reports/records/${id}`, { method: 'DELETE' }),
-  uploadRecordFile: (recordId: string, file: File) => {
+  uploadRecordFile: (recordId: string, file: File, options?: { autoParse?: boolean }) => {
     const form = new FormData()
     form.append('file', file)
+    const params = options?.autoParse === false ? { auto_parse: 'false' } : undefined
     return api<{ id: string; parse_status: string; parse_message: string }>(
       `/reports/records/${recordId}/files`,
-      { formData: form },
+      { formData: form, params },
     )
   },
+  analyzeRecord: (recordId: string, force = false) =>
+    api<ReportRecordDetail>(`/reports/records/${recordId}/analyze`, {
+      body: {},
+      params: force ? { force: 'true' } : undefined,
+    }),
   attachRecordFile: (recordId: string, fileId: string) =>
     api<ReportRecordDetail>(`/reports/records/${recordId}/files/${fileId}`, { body: {} }),
   detachRecordFile: (recordId: string, fileId: string) =>

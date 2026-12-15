@@ -98,6 +98,7 @@ async def save_upload(
     upload: UploadFile,
     *,
     report_record_id: UUID | None = None,
+    auto_parse: bool = True,
 ) -> FileAsset:
     settings = get_settings()
     suffix = Path(upload.filename or "").suffix.lower().lstrip(".")
@@ -134,21 +135,26 @@ async def save_upload(
     )
     session.add(asset)
 
-    # 解析在落库前完成，用户看到的状态就是真实结果，不存在一直卡在 pending 的中间态。
-    # 全格式识别：文本类直读，图片/扫描件走多模态模型，模型结构化不成就回落到正则。
-    outcome = await document_parser.smart_parse(path, suffix, expected_mime)
-    asset.parse_status = outcome.status
-    asset.parse_message = outcome.message
-    asset.parsed_payload = {
-        "fields": [
-            {"metric_code": item.metric_code, "value": item.value, "raw": item.raw}
-            for item in outcome.metric_fields
-        ],
-        "profile_fields": [
-            {"field_key": item.field_key, "value": item.value, "raw": item.raw}
-            for item in outcome.profile_fields
-        ],
-    }
+    # 默认在落库前完成解析；报告中心批量上传传 auto_parse=False，
+    # 先快速保存全部原件，等全部传完再由整条记录的 AI 分析接口统一识别与汇总。
+    if auto_parse:
+        outcome = await document_parser.smart_parse(path, suffix, expected_mime)
+        asset.parse_status = outcome.status
+        asset.parse_message = outcome.message
+        asset.parsed_payload = {
+            "fields": [
+                {"metric_code": item.metric_code, "value": item.value, "raw": item.raw}
+                for item in outcome.metric_fields
+            ],
+            "profile_fields": [
+                {"field_key": item.field_key, "value": item.value, "raw": item.raw}
+                for item in outcome.profile_fields
+            ],
+        }
+    else:
+        asset.parse_status = "pending"
+        asset.parse_message = "已上传，等待 AI 分析"
+        asset.parsed_payload = None
 
     # 盘上文件先于库行写入。入库失败（字段超长、连接抖动等）必须把刚落的文件删掉，
     # 否则留下没有任何库行引用的孤儿文件，越攒越多还查不到

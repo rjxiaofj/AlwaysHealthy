@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   updateRecord: vi.fn(),
   deleteRecord: vi.fn(),
   uploadRecordFile: vi.fn(),
+  analyzeRecord: vi.fn(),
   attachRecordFile: vi.fn(),
   detachRecordFile: vi.fn(),
   filePreviewUrl: vi.fn(),
@@ -39,6 +40,7 @@ vi.mock('@/api', () => ({
     updateRecord: mocks.updateRecord,
     deleteRecord: mocks.deleteRecord,
     uploadRecordFile: mocks.uploadRecordFile,
+    analyzeRecord: mocks.analyzeRecord,
     attachRecordFile: mocks.attachRecordFile,
     detachRecordFile: mocks.detachRecordFile,
     filePreviewUrl: mocks.filePreviewUrl,
@@ -90,6 +92,7 @@ function detail(overrides: Record<string, unknown> = {}) {
     created_at: '2026-11-20T08:00:00Z',
     updated_at: '2026-11-20T08:00:00Z',
     files: [pdfFile, imageFile],
+    analysis: null,
     ...overrides,
   }
 }
@@ -100,6 +103,7 @@ beforeEach(() => {
   mocks.updateRecord.mockReset()
   mocks.deleteRecord.mockReset()
   mocks.uploadRecordFile.mockReset()
+  mocks.analyzeRecord.mockReset()
   mocks.attachRecordFile.mockReset()
   mocks.detachRecordFile.mockReset()
   mocks.filePreviewUrl.mockReset().mockReturnValue('/api/v1/files/f2/preview')
@@ -198,6 +202,45 @@ describe('报告记录详情', () => {
     await wrapper.findAll('button').find((item) => item.text() === '归档')!.trigger('click')
     await flushPromises()
     expect(mocks.attachRecordFile).toHaveBeenCalledWith('rec1', 'f9')
+  })
+
+  it('没有逐张重新识别按钮，支持点击 AI 分析按钮一键全部分析', async () => {
+    const analyzed = detail({
+      analysis: {
+        status: 'completed',
+        analyzed_at: '2026-12-15T05:00:00Z',
+        summary: '已完成全部 2 份文件的汇总分析',
+        highlights: ['主要提取指标：收缩压 128mmHg'],
+        suggestions: ['定期复测关键指标'],
+        metrics: [
+          {
+            metric_code: 'systolic_bp',
+            label: '收缩压',
+            unit: 'mmHg',
+            value: 128,
+            raw: '收缩压 128',
+            source_filename: '体检报告.pdf',
+          },
+        ],
+        profile_fields: [],
+        file_count: 2,
+        parsed_count: 2,
+        failed_count: 0,
+      },
+    })
+    mocks.analyzeRecord.mockResolvedValue(analyzed)
+    const wrapper = mountRecord()
+    await flushPromises()
+
+    expect(wrapper.text()).not.toContain('重新识别')
+    const btn = wrapper.find('[data-testid="ai-analyze-button"]')
+    expect(btn.exists()).toBe(true)
+    await btn.trigger('click')
+    await flushPromises()
+
+    expect(mocks.analyzeRecord).toHaveBeenCalledWith('rec1', false)
+    expect(wrapper.text()).toContain('已完成全部 2 份文件的汇总分析')
+    expect(wrapper.text()).toContain('收缩压')
   })
 
   it('移出文件要确认，取消就不发请求', async () => {

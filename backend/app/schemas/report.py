@@ -35,5 +35,36 @@ class ReportRecordOut(BaseModel):
     updated_at: datetime
 
 
+class ReportRecordAnalysisMetricOut(BaseModel):
+    metric_code: str
+    label: str
+    unit: str
+    value: float
+    raw: str
+    source_filename: str
+
+
+class ReportRecordAnalysisProfileOut(BaseModel):
+    field_key: str
+    label: str
+    value: str
+    raw: str
+    source_filename: str
+
+
+class ReportRecordAnalysisOut(BaseModel):
+    status: str
+    analyzed_at: datetime
+    summary: str
+    highlights: list[str]
+    suggestions: list[str]
+    metrics: list[ReportRecordAnalysisMetricOut]
+    profile_fields: list[ReportRecordAnalysisProfileOut]
+    file_count: int
+    parsed_count: int
+    failed_count: int
+
+
 class ReportRecordDetailOut(ReportRecordOut):
     files: list[FileOut]
+    analysis: ReportRecordAnalysisOut | None = None

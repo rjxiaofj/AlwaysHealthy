@@ -300,29 +300,64 @@ async def intervene_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
     return {"recommendations": recommendations, "current_stage": "intervention"}
 
 
+def _resolved_plan_goal(state: HealthState, feedback: str = "") -> str | None:
+    """从反馈、校验结果或本轮用户原话提取计划目标，避免恒为 None。"""
+    for candidate in (
+        feedback.strip(),
+        str(state.get("validation_result", {}).get("goal") or "").strip(),
+        _last_text(state).strip(),
+    ):
+        if candidate:
+            return candidate[:80]
+    return None
+
+
 async def plan_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
     duration = int(state.get("plan_duration_days", 14))
     feedback = state.get("human_feedback") or ""
     reason = feedback or "首次生成"
     snapshot = state.get("profile_snapshot", {})
     recommendations = state.get("recommendations", [])
-    # 逐日三餐：按过敏源与风险维度让模型给具体菜名，模型不可用回落到内置轮换
+    llm = getattr(deps, "llm", None)
+
+    # 确认卡上「要求修改」：已有草稿时在现有任务上增量修改，保留三餐与其他日常任务，
+    # 只按用户意见增删改，不能推倒重建把没提过的任务删掉
+    existing_draft = state.get("plan_draft") or {}
+    if feedback and existing_draft.get("tasks"):
+        modified = await plan.modify_draft(
+            existing_draft,
+            feedback,
+            profile=snapshot,
+            allergies=snapshot.get("allergies") or [],
+            llm=llm,
+        )
+        return {"plan_draft": modified, "human_feedback": "", "current_stage": "plan"}
+
+    goal = _resolved_plan_goal(state, feedback)
+    user_request = (feedback or _last_text(state)).strip() or None
+    # 逐日三餐：按过敏源、档案与目标让模型给具体菜名，模型不可用回落到内置轮换
     meals = await meal_plan.generate_meals(
         duration,
         business_today(),
         allergies=snapshot.get("allergies") or [],
         dimensions=[item["dimension"] for item in recommendations if item.get("dimension")],
-        llm=getattr(deps, "llm", None),
+        llm=llm,
+        profile=snapshot,
+        goal=goal,
+        user_request=user_request,
     )
-    draft = plan.build(
+    draft = await plan.build_with_llm(
         recommendations,
         duration,
         start_date=business_today(),
-        goal=state.get("validation_result", {}).get("goal"),
+        goal=goal,
         change_reason=reason,
         # 修改意见里带明确每日任务上限时才动结构，模糊表述不猜数字
         max_daily_tasks=plan.daily_task_limit(feedback),
         meal_tasks=meals,
+        profile=snapshot,
+        user_request=user_request,
+        llm=llm,
     )
     # 反馈已被这一版消费，留着会被同一 thread 的下一次采集当成画像补充
     return {"plan_draft": draft, "human_feedback": "", "current_stage": "plan"}
@@ -347,13 +382,14 @@ async def plan_create_node(state: HealthState, deps: GraphDeps) -> dict[str, Any
     existing_plan = await _active_plan_id(state, deps)
 
     if not feedback and not existing_plan:
+        draft_goal = _resolved_plan_goal(state) or "综合健康管理"
         decision = interrupt(
             {
                 "approval_type": "plan_draft",
                 "summary": {
                     "title": "新建健康计划",
                     "duration_days": duration,
-                    "goal": state.get("validation_result", {}).get("goal") or "综合健康管理",
+                    "goal": draft_goal,
                     "tasks": [],
                     "task_count": 0,
                 },
@@ -373,22 +409,37 @@ async def plan_create_node(state: HealthState, deps: GraphDeps) -> dict[str, Any
         if user_note:
             feedback = user_note
 
-    snapshot = state.get("profile_snapshot", {})
+    snapshot = state.get("profile_snapshot") or {}
+    if not snapshot and state.get("user_id"):
+        try:
+            async with deps.session_factory() as session:
+                snapshot, _ = await profile_service.build_snapshot(session, UUID(state["user_id"]))
+        except Exception:
+            snapshot = {}
     recommendations = state.get("recommendations", [])
+    llm = getattr(deps, "llm", None)
+    goal = _resolved_plan_goal(state, feedback)
+    user_request = (feedback or _last_text(state)).strip() or None
     meals = await meal_plan.generate_meals(
         duration,
         business_today(),
         allergies=snapshot.get("allergies") or [],
         dimensions=[item["dimension"] for item in recommendations if item.get("dimension")],
-        llm=getattr(deps, "llm", None),
+        llm=llm,
+        profile=snapshot,
+        goal=goal,
+        user_request=user_request,
     )
-    draft = plan.build(
+    draft = await plan.build_with_llm(
         recommendations,
         duration,
         start_date=business_today(),
-        goal=feedback or state.get("validation_result", {}).get("goal"),
-        change_reason=feedback[:120] or "用户要求生成",
+        goal=goal,
+        change_reason=(feedback or _last_text(state))[:120] or "用户要求生成",
         meal_tasks=meals,
+        profile=snapshot,
+        user_request=user_request,
+        llm=llm,
     )
     return {
         "plan_draft": draft,
@@ -543,12 +594,69 @@ async def report_query_node(state: HealthState, deps: GraphDeps) -> dict[str, An
     return {"reply": reply, "workflow_status": "completed", "current_stage": "report_query"}
 
 
+async def _existing_plan_draft(
+    session, user_id: UUID, plan_hint: str = ""
+) -> dict[str, Any] | None:
+    """读取当前生效计划的任务，转成草稿结构供增量修改。
+
+    归属校验走 plan_repo.plan_of / active_plan 的 user_id 条件，不按 hint 裸查。
+    """
+    target = None
+    if plan_hint:
+        try:
+            target = await plan_repo.plan_of(session, user_id, UUID(plan_hint))
+        except ValueError:
+            target = None
+    if target is None:
+        target = await plan_repo.active_plan(session, user_id)
+    if target is None or not target.current_version_id:
+        return None
+    version = await plan_repo.version_of(session, target.id, target.current_version_id)
+    if version is None:
+        return None
+    tasks = await plan_repo.tasks_of(session, version.id)
+    if not tasks:
+        return None
+    content = version.plan_content or {}
+    return {
+        "title": target.title,
+        "goal": content.get("goal") or "",
+        "start_date": target.start_date,
+        "end_date": target.end_date,
+        "duration_days": (target.end_date - target.start_date).days + 1,
+        "dimensions": content.get("dimensions") or [],
+        "cautions": content.get("cautions") or [],
+        "basis": content.get("basis") or [],
+        "tasks": [
+            {
+                "title": task.title,
+                "category": task.category,
+                "description": task.description or "",
+                "scheduled_date": task.scheduled_date,
+                "scheduled_time": task.scheduled_time or "",
+                "frequency": task.frequency or "daily",
+                "duration_minutes": task.duration_minutes,
+                "completion_criteria": task.completion_criteria,
+                "checkin_type": task.checkin_type or "boolean",
+            }
+            for task in tasks
+        ],
+    }
+
+
 async def adjust_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
     user_id = UUID(state["user_id"])
+    llm = getattr(deps, "llm", None)
+    snapshot = state.get("profile_snapshot") or {}
     async with deps.session_factory() as session:
         latest = await assessment_service.latest_full(session, user_id)
         # 调整也带三餐，过敏源从当前档案读，保证新版本不把用户过敏的东西排进去
         allergies = await profile_service.allergy_names(session, user_id)
+        if not snapshot:
+            snapshot, _ = await profile_service.build_snapshot(session, user_id)
+        existing = await _existing_plan_draft(
+            session, user_id, state.get("adjust_target_plan_id") or ""
+        )
 
     if not latest or not latest.get("recommendations"):
         return {
@@ -562,22 +670,44 @@ async def adjust_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
         for item in latest["recommendations"]
     ]
     feedback = _last_text(state)
+    if existing and existing.get("tasks"):
+        draft = await plan.modify_draft(
+            existing,
+            feedback,
+            profile=snapshot,
+            allergies=allergies,
+            llm=llm,
+        )
+        return {
+            "recommendations": recommendations,
+            "plan_draft": draft,
+            "current_stage": "plan_adjust",
+        }
+
     duration = int(state.get("plan_duration_days", 14))
+    goal = _resolved_plan_goal(state, feedback)
     meals = await meal_plan.generate_meals(
         duration,
         business_today(),
         allergies=allergies,
         dimensions=[item["dimension"] for item in recommendations if item.get("dimension")],
-        llm=getattr(deps, "llm", None),
+        llm=llm,
+        profile=snapshot,
+        goal=goal,
+        user_request=feedback or None,
     )
-    draft = plan.build(
+    draft = await plan.build_with_llm(
         recommendations,
         duration,
         start_date=business_today(),
+        goal=goal,
         change_reason=feedback[:120] or "用户要求调整",
         # 与 plan_node 口径一致：只有明确带数字的每日上限才动结构
         max_daily_tasks=plan.daily_task_limit(feedback),
         meal_tasks=meals,
+        profile=snapshot,
+        user_request=feedback or None,
+        llm=llm,
     )
     return {
         "recommendations": recommendations,

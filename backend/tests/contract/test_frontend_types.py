@@ -39,7 +39,13 @@ from app.schemas.health import (
     UserOut,
 )
 from app.schemas.plan import AdjustmentOut, PendingTaskOut, PendingVersionOut, PlanOut, TaskOut, VersionOut
-from app.schemas.report import ReportRecordDetailOut, ReportRecordOut
+from app.schemas.report import (
+    ReportRecordAnalysisMetricOut,
+    ReportRecordAnalysisOut,
+    ReportRecordAnalysisProfileOut,
+    ReportRecordDetailOut,
+    ReportRecordOut,
+)
 from app.schemas.tracking import SummaryOut, TrendOut, TrendPoint
 from app.schemas.wearable import PendingMetricOut, WearableDeviceOut, WearableStatusOut, WearableSyncOut
 from tests.helpers import activate_plan
@@ -126,6 +132,9 @@ MAPPED: dict[str, type[BaseModel]] = {
     "ReportDetail": ReportOut,
     "ReportRecord": ReportRecordOut,
     "ReportRecordDetail": ReportRecordDetailOut,
+    "ReportRecordAnalysis": ReportRecordAnalysisOut,
+    "ReportRecordAnalysisMetric": ReportRecordAnalysisMetricOut,
+    "ReportRecordAnalysisProfile": ReportRecordAnalysisProfileOut,
     "Reminder": ReminderOut,
     "FileItem": FileOut,
     "Trend": TrendOut,
