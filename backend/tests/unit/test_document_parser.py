@@ -140,3 +140,41 @@ async def test_smart_parse_image_without_vision_is_unsupported(tmp_path: Path) -
     outcome = await document_parser.smart_parse(path, "png", "image/png")
     assert outcome.status == "unsupported"
     assert "多模态" in outcome.message
+
+
+async def test_smart_parse_image_retries_with_fallback_prompt(tmp_path: Path, monkeypatch) -> None:
+    class FakeVision:
+        ready = True
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def try_read_image(self, image_bytes: bytes, mime_type: str, prompt: str) -> str | None:
+            self.calls += 1
+            if self.calls == 1:
+                return ""
+            return "体检项目 收缩压 142 mmHg ↑"
+
+    fake = FakeVision()
+    monkeypatch.setattr(document_parser, "get_vision", lambda: fake)
+    path = tmp_path / "blurry.jpg"
+    path.write_bytes(b"\xff\xd8\xff\xe0fake")
+
+    outcome = await document_parser.smart_parse(path, "jpg", "image/jpeg")
+    assert fake.calls == 2
+    assert outcome.status == "parsed"
+    assert "收缩压 142" in outcome.raw_text
+
+
+def test_report_analysis_filters_full_content_list() -> None:
+    from app.services.report_analysis_service import _parse_analysis
+
+    raw = (
+        '{"summary":"血压偏高需复查","sections":['
+        '{"heading":"报告完整内容清单","paragraphs":[],"items":["白细胞 6.0"]},'
+        '{"heading":"重点关注与异常提醒","paragraphs":[],"items":["收缩压 148 mmHg 偏高"]}'
+        ']}'
+    )
+    parsed = _parse_analysis(raw)
+    assert parsed["summary"] == "血压偏高需复查"
+    assert [s["heading"] for s in parsed["sections"]] == ["重点关注与异常提醒"]

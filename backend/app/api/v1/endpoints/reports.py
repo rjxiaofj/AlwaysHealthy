@@ -4,9 +4,10 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import current_user, db_session
+from app.api.deps import current_user, db_session, request_id
 from app.core.response import ok
 from app.db.models import User
+from app.repositories import chat as chat_repo
 from app.services import report_service
 
 router = APIRouter(tags=["report"])
@@ -29,6 +30,27 @@ async def report_detail(
     session: AsyncSession = Depends(db_session),
 ):
     return ok(request, await report_service.detail(session, user.id, report_id))
+
+
+@router.delete("/reports/{report_id}")
+async def delete_report(
+    report_id: UUID,
+    request: Request,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(db_session),
+):
+    await report_service.delete_report(session, user.id, report_id)
+    chat_repo.audit(
+        session,
+        actor_user_id=user.id,
+        action="report_delete",
+        resource_type="health_report",
+        resource_id=str(report_id),
+        result="success",
+        request_id=request_id(request),
+    )
+    await session.commit()
+    return ok(request, None, "报告已删除")
 
 
 @router.get("/reports/{report_id}/export")

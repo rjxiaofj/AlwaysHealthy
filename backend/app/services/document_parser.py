@@ -76,6 +76,7 @@ class SmartParseOutcome:
     metric_fields: list[ExtractedField] = field(default_factory=list)
     profile_fields: list[ExtractedProfileField] = field(default_factory=list)
     message: str = ""
+    raw_text: str = ""
 
 
 # 文本类（可直读文字层）与图片类（需要多模态识别）分组，准入时按组分别拿签名校验
@@ -225,22 +226,30 @@ def read_text_content(path: Path, suffix: str) -> str:
     return ""
 
 
-def _render_pdf_first_page(path: Path) -> bytes | None:
-    """把 PDF 首页渲染成 PNG，给多模态模型看。没有 PyMuPDF 或渲染失败返回 None。"""
+def _render_pdf_pages(path: Path, max_pages: int = 3) -> list[bytes]:
+    """把扫描型 PDF 前若干页渲染成 PNG，给多模态模型识别。没有 PyMuPDF 或渲染失败返回空列表。"""
     try:
         import fitz  # PyMuPDF
 
         document = fitz.open(str(path))
         try:
-            if document.page_count == 0:
-                return None
-            pixmap = document.load_page(0).get_pixmap(dpi=150)
-            return pixmap.tobytes("png")
+            count = min(document.page_count, max_pages)
+            pages: list[bytes] = []
+            for idx in range(count):
+                pixmap = document.load_page(idx).get_pixmap(dpi=150)
+                pages.append(pixmap.tobytes("png"))
+            return pages
         finally:
             document.close()
     except Exception as exc:  # noqa: BLE001  渲染失败不能影响上传，交给上层降级
         log.warning("pdf render failed path=%s err=%s", path.name, exc)
-        return None
+        return []
+
+
+def _render_pdf_first_page(path: Path) -> bytes | None:
+    """兼容旧调用：返回首页 PNG。"""
+    pages = _render_pdf_pages(path, max_pages=1)
+    return pages[0] if pages else None
 
 
 # ---------------------------------------------------------------- 模型结构化
@@ -407,11 +416,18 @@ async def smart_parse(path: Path, suffix: str, mime_type: str) -> SmartParseOutc
             return SmartParseOutcome("failed", message="文件无法解析，可能已损坏或加密")
 
         if suffix == "pdf" and not text.strip():
-            # 没有文字层，按扫描件处理，渲染首页交给多模态模型
+            # 没有文字层，按扫描件处理，渲染前 3 页依次交给多模态模型
             pdf_without_text = True
-            image_bytes = _render_pdf_first_page(path)
-            if image_bytes:
-                vision_text, vision_unavailable = await _read_via_vision(image_bytes, "image/png")
+            page_images = _render_pdf_pages(path, max_pages=3)
+            page_texts: list[str] = []
+            for page_idx, image_bytes in enumerate(page_images, start=1):
+                page_text, unavailable = await _read_via_vision(image_bytes, "image/png")
+                if unavailable:
+                    vision_unavailable = True
+                    break
+                if page_text.strip():
+                    page_texts.append(f"# 第 {page_idx} 页\n{page_text.strip()}")
+            vision_text = "\n\n".join(page_texts)
     elif suffix in IMAGE_SUFFIXES:
         try:
             image_bytes = path.read_bytes()
@@ -434,25 +450,52 @@ async def smart_parse(path: Path, suffix: str, mime_type: str) -> SmartParseOutc
     if not metrics:
         metrics = parse_text(combined)
 
+    raw_snippet = combined[:12000]
     if not metrics and not profiles:
-        return SmartParseOutcome("parsed", message="已读取内容，未发现可识别的指标或档案字段")
+        return SmartParseOutcome(
+            "parsed",
+            message="已读取报告原文内容",
+            raw_text=raw_snippet,
+        )
 
     message = f"识别出 {len(metrics)} 项指标"
     if profiles:
         message += f"、{len(profiles)} 项档案字段"
-    return SmartParseOutcome("parsed", metric_fields=metrics, profile_fields=profiles, message=message)
+    return SmartParseOutcome(
+        "parsed",
+        metric_fields=metrics,
+        profile_fields=profiles,
+        message=message,
+        raw_text=raw_snippet,
+    )
 
 
 async def _read_via_vision(image_bytes: bytes, mime_type: str) -> tuple[str, bool]:
-    """多模态识别。返回 (识别文字, 是否因未配置而降级)。"""
+    """多模态识别。返回 (识别文字, 是否因未配置而降级)。
+
+    尽量完整转写所有可见项目、数值、单位、参考范围、异常标记与检查结论；
+    遇到模糊、倾斜或图表类图片首次返回空时，用关键信息提取提示词兜底重试一次，严禁编造。
+    """
     vision = get_vision()
     if not vision.ready:
         return "", True
-    prompt = (
-        "请逐行转写这张图片里的所有文字，保留数值和单位，只输出文字内容，不要总结、不要解释。"
-        "这是体检报告或健康相关资料。"
+    primary_prompt = (
+        "请完整提取这张体检报告或健康资料图片中的所有可见信息，按行整理输出："
+        "包括检查项目名称、数值、单位、参考范围、高低/异常标记（如 ↑ ↓ H L 阳性 异常）、"
+        "影像/检查所见、结论或印象、检查日期与基本信息。"
+        "如果图片局部模糊、倾斜或包含图表，请尽量提取所有能够辨认的文字与数值，看不清的部分标注[模糊]或跳过，"
+        "严禁编造未出现的数值。只输出提取内容，不要总结、不要解释。"
     )
-    result = await vision.try_read_image(image_bytes, mime_type, prompt)
-    if result is None:
-        return "", False
-    return result, False
+    result = await vision.try_read_image(image_bytes, mime_type, primary_prompt)
+    if result and result.strip():
+        return result.strip(), False
+
+    fallback_prompt = (
+        "这张健康相关图片可能较模糊、倾斜或以图表/影像为主。"
+        "请尽量从中提取任何可辨认的有用信息，例如检查类型、标题、日期、可见数值与单位、异常提示或结论短语；"
+        "完全无法辨认的部分跳过，严禁猜测或编造。只输出提取到的信息。"
+    )
+    fallback = await vision.try_read_image(image_bytes, mime_type, fallback_prompt)
+    if fallback and fallback.strip():
+        return fallback.strip(), False
+    return "", False

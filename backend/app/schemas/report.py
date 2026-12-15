@@ -31,6 +31,7 @@ class ReportRecordOut(BaseModel):
     note: str | None
     file_count: int
     parse_summary: str
+    cover_file_id: UUID | None = None
     created_at: datetime
     updated_at: datetime
     # 分析结果只读快照，结构由 report_analysis_service 拼，这里放开成 dict

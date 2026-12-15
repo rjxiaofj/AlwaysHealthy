@@ -94,7 +94,7 @@ def resolve_avatar(user: User) -> tuple[Path, str]:
 
 def _payload_of(outcome: document_parser.SmartParseOutcome) -> dict:
     """把解析结果转成落库结构。上传与重新识别共用，两处口径必须一致。"""
-    return {
+    payload = {
         "fields": [
             {"metric_code": item.metric_code, "value": item.value, "raw": item.raw}
             for item in outcome.metric_fields
@@ -104,6 +104,9 @@ def _payload_of(outcome: document_parser.SmartParseOutcome) -> dict:
             for item in outcome.profile_fields
         ],
     }
+    if outcome.raw_text:
+        payload["raw_text"] = outcome.raw_text
+    return payload
 
 
 async def save_upload(

@@ -514,6 +514,7 @@ export interface ReportRecord {
   note: string | null
   file_count: number
   parse_summary: string
+  cover_file_id?: string | null
   created_at: string
   updated_at: string
 }
@@ -526,6 +527,7 @@ export interface ReportRecordDetail {
   note: string | null
   file_count: number
   parse_summary: string
+  cover_file_id?: string | null
   created_at: string
   updated_at: string
   files: FileItem[]

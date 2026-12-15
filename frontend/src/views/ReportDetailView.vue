@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 
 import { knowledgeApi, reportApi } from '@/api'
 import type { KnowledgeSource, ReportDetail } from '@/api/types'
@@ -10,11 +10,28 @@ import { useToastStore } from '@/stores/toast'
 import { downloadReportMarkdown, printReport } from '@/utils/report'
 
 const route = useRoute()
+const router = useRouter()
 const toast = useToastStore()
 const report = ref<ReportDetail | null>(null)
 const sources = ref<KnowledgeSource[]>([])
 const loading = ref(true)
 const loadError = ref('')
+const deleting = ref(false)
+
+async function removeReport() {
+  if (!report.value || deleting.value) return
+  if (!window.confirm(`删除「${report.value.title}」？删除后无法恢复，原评估记录不受影响。`)) return
+  deleting.value = true
+  try {
+    await reportApi.remove(report.value.id)
+    toast.success('报告已删除')
+    router.push('/reports')
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : '删除失败')
+  } finally {
+    deleting.value = false
+  }
+}
 
 async function download() {
   if (!report.value) return
@@ -65,10 +82,20 @@ onMounted(load)
             {{ report ? new Date(report.created_at).toLocaleString('zh-CN') : '' }}
           </p>
         </div>
-        <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2">
           <RiskBadge v-if="report?.content.overall_level" :level="report.content.overall_level" />
           <button class="btn btn-ghost" @click="download">导出 Markdown</button>
           <button class="btn btn-primary" @click="printReportFile">打印 / 存为 PDF</button>
+          <button
+            v-if="report"
+            class="btn btn-ghost"
+            type="button"
+            :style="{ color: 'var(--color-danger)' }"
+            :disabled="deleting"
+            @click="removeReport"
+          >
+            {{ deleting ? '删除中' : '删除报告' }}
+          </button>
         </div>
       </div>
     </section>

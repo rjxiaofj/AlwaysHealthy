@@ -28,25 +28,27 @@ from app.repositories import chat as chat_repo
 
 log = get_logger(__name__)
 
-# 分析提示词。约束和评估链路一致：不给诊断、不写剂量、异常提示就医
+# 分析提示词。约束和评估链路一致：不给诊断、不写剂量、异常提示就医；只输出精炼摘要与重点注意事项，不罗列完整清单
 _SYSTEM = (
-    "你是一名健康信息整理助手。用户上传了体检或检查资料，系统已把资料里的指标与档案字段"
-    "提取成结构化数据。请据此整理一份中文分析说明，用平实、克制的语言。要求：\n"
-    "1. 只输出 JSON，不要解释。格式为 {\"summary\":\"一句话总结\",\"sections\":[{\"heading\":\"小节标题\",\"paragraphs\":[\"段落\"],\"items\":[\"条目\"]}]}。\n"
-    "2. 只依据给出的数据，不要推测没提供的数值，不要编造参考范围。\n"
-    "3. 不得给出确诊、处方、用药剂量、停药或换药建议。指标异常时提示「建议携资料就医，由医生判断」，"
-    "不要自己下结论。\n"
-    "4. 明确区分「数据本身」与「需要关注的方向」，不要把未提供的指标说成正常。\n"
-    "5. sections 建议包含：资料概况、需要关注的指标、建议的下一步。每节不超过 3 段。"
+    "你是一名健康信息整理助手。用户上传了体检或检查资料，系统已通过视觉/文档识别提取出"
+    "结构化指标、档案字段以及报告原文。请提炼一份重点突出、简洁易读的中文综合摘要，要求：\n"
+    "1. 只输出 JSON，不要解释。格式为 {\"summary\":\"1-2句核心结论摘要\",\"sections\":[{\"heading\":\"小节标题\",\"paragraphs\":[\"段落\"],\"items\":[\"条目\"]}]}。\n"
+    "2. 不要输出「报告完整内容清单」，不要把所有正常项目逐条抄录；只聚焦提炼重要摘要、偏高/偏低或异常提示项以及需要注意的事项。\n"
+    "3. 只依据给出的数据与原文，不要推测没提供的数值，不要编造参考范围；如果部分资料信息较少或存在模糊片段，也要尽量把已识别出的有用信息提炼出来。\n"
+    "4. 不得给出确诊、处方、用药剂量、停药或换药建议。指标偏高/偏低或有异常描述时提示「建议携原件就医，由医生结合临床判断」，不要自己下结论。\n"
+    "5. sections 控制在 2-3 个高价值小节，建议包含：重点关注与异常提醒、核心健康摘要、日常注意与复查建议。每条简洁明了，方便快速阅读。"
 )
 
 _INSTRUCTION = "以下是这份记录下所有已识别文件汇总出的数据：\n"
 
 
-def _collect_fields(files: list[FileAsset]) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
-    """把多份文件的解析结果合并。同一指标取先出现的那条，与 apply_extracted 口径一致。"""
+def _collect_fields(
+    files: list[FileAsset],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, str]], list[str]]:
+    """把多份文件的解析结果合并（含结构化指标、档案字段与完整识别原文）。"""
     metrics: list[dict[str, Any]] = []
     profile: list[dict[str, Any]] = []
+    raw_texts: list[dict[str, str]] = []
     seen_metric: set[str] = set()
     seen_profile: set[str] = set()
     pending: list[str] = []
@@ -55,6 +57,9 @@ def _collect_fields(files: list[FileAsset]) -> tuple[list[dict[str, Any]], list[
         if asset.parse_status == "pending":
             pending.append(asset.original_filename)
             continue
+        raw_text = str(payload.get("raw_text") or "").strip()
+        if raw_text:
+            raw_texts.append({"source": asset.original_filename, "text": raw_text[:8000]})
         for item in payload.get("fields") or []:
             code = item.get("metric_code")
             if not code or code in seen_metric:
@@ -81,19 +86,28 @@ def _collect_fields(files: list[FileAsset]) -> tuple[list[dict[str, Any]], list[
                     "source": asset.original_filename,
                 }
             )
-    return metrics, profile, pending
+    return metrics, profile, raw_texts, pending
 
 
-def _user_prompt(record: ReportRecord, metrics: list[dict[str, Any]], profile: list[dict[str, Any]]) -> str:
+def _user_prompt(
+    record: ReportRecord,
+    metrics: list[dict[str, Any]],
+    profile: list[dict[str, Any]],
+    raw_texts: list[dict[str, str]],
+) -> str:
     parts = [f"记录标题：{record.title}"]
     if record.record_date:
         parts.append(f"资料日期：{record.record_date.isoformat()}")
     if record.note:
         parts.append(f"用户备注：{record.note}")
-    parts.append(f"指标（{len(metrics)} 项）：{json.dumps(metrics, ensure_ascii=False)}")
+    parts.append(f"结构化指标（{len(metrics)} 项）：{json.dumps(metrics, ensure_ascii=False)}")
     parts.append(f"档案字段（{len(profile)} 项）：{json.dumps(profile, ensure_ascii=False)}")
-    if not metrics and not profile:
-        parts.append("注意：这份记录的文件里没有提取到可用的数值指标或档案字段。")
+    if raw_texts:
+        parts.append("各份报告完整识别原文如下：")
+        for doc in raw_texts:
+            parts.append(f"【{doc['source']}】\n{doc['text']}")
+    elif not metrics and not profile:
+        parts.append("注意：这份记录的文件里没有提取到可用的文字、数值指标或档案字段。")
     return _INSTRUCTION + "\n".join(parts)
 
 
@@ -113,9 +127,13 @@ def _parse_analysis(raw: str) -> dict[str, Any]:
     for item in data.get("sections") or []:
         if not isinstance(item, dict):
             continue
+        heading = str(item.get("heading") or "").strip()
+        # 过滤冗长的「报告完整内容清单」小节，前端只呈现核心摘要与注意事项
+        if "完整内容清单" in heading:
+            continue
         sections.append(
             {
-                "heading": str(item.get("heading") or "").strip(),
+                "heading": heading,
                 "paragraphs": [str(p) for p in (item.get("paragraphs") or []) if str(p).strip()],
                 "items": [str(p) for p in (item.get("items") or []) if str(p).strip()],
             }
@@ -136,8 +154,8 @@ async def analyze(session: AsyncSession, user_id: UUID, record_id: UUID) -> dict
     if not files:
         raise Conflict("这条记录还没有文件，先上传资料")
 
-    metrics, profile, pending = _collect_fields(files)
-    if pending and not metrics and not profile:
+    metrics, profile, raw_texts, pending = _collect_fields(files)
+    if pending and not metrics and not profile and not raw_texts:
         raise Conflict("还有文件没有识别，先点「AI 识别」再生成分析")
 
     llm = get_llm()
@@ -146,7 +164,7 @@ async def analyze(session: AsyncSession, user_id: UUID, record_id: UUID) -> dict
 
     try:
         raw = await asyncio.wait_for(
-            llm.complete(_SYSTEM, _user_prompt(record, metrics, profile), temperature=0.2, agent="report"),
+            llm.complete(_SYSTEM, _user_prompt(record, metrics, profile, raw_texts), temperature=0.2, agent="report"),
             timeout=90,
         )
     except asyncio.TimeoutError as exc:

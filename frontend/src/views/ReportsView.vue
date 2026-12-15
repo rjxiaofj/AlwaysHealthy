@@ -25,6 +25,32 @@ const recordBusy = ref('')
 const dialog = ref(false)
 const form = ref({ title: '', record_date: localToday(), note: '' })
 const saving = ref(false)
+// 已鉴权拉取的封面缩略图 objectURL，按 record.id 缓存，卸载或刷新时统一释放
+const coverUrls = ref<Record<string, string>>({})
+
+function revokeCoverUrls() {
+  for (const url of Object.values(coverUrls.value)) {
+    URL.revokeObjectURL(url)
+  }
+  coverUrls.value = {}
+}
+
+async function loadCoverThumbnails(list: ReportRecord[]) {
+  revokeCoverUrls()
+  const targets = list.filter((item) => item.cover_file_id)
+  if (!targets.length) return
+  await Promise.all(
+    targets.map(async (item) => {
+      if (!item.cover_file_id) return
+      try {
+        const blob = await reportApi.filePreviewBlob(item.cover_file_id)
+        coverUrls.value = { ...coverUrls.value, [item.id]: URL.createObjectURL(blob) }
+      } catch {
+        // 单张封面加载失败回落到图标占位，不阻断页面展示
+      }
+    }),
+  )
+}
 
 const typeLabels: Record<string, string> = {
   assessment: '评估报告',
@@ -56,6 +82,7 @@ async function load() {
     const [reportList, recordList] = await Promise.all([reportApi.list(), reportApi.records()])
     reports.value = reportList
     records.value = recordList
+    void loadCoverThumbnails(recordList)
   } catch (error) {
     // 两条链路一起读，任一条挂掉都算读取失败，避免半页空白看着像数据没了
     loadError.value = error instanceof Error ? error.message : '读取报告失败'
@@ -66,6 +93,21 @@ async function load() {
 
 async function loadRecords() {
   records.value = await reportApi.records()
+  void loadCoverThumbnails(records.value)
+}
+
+async function removeReport(item: ReportSummary) {
+  if (!window.confirm(`删除「${item.title}」？删除后无法恢复，原评估记录不受影响。`)) return
+  busy.value = `delete-${item.id}`
+  try {
+    await reportApi.remove(item.id)
+    reports.value = reports.value.filter((row) => row.id !== item.id)
+    toast.success('报告已删除')
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : '删除失败')
+  } finally {
+    busy.value = ''
+  }
 }
 
 async function exportMarkdown(item: ReportSummary) {
@@ -151,6 +193,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   document.removeEventListener('keydown', onKeydown)
+  revokeCoverUrls()
 })
 </script>
 
@@ -229,6 +272,15 @@ onUnmounted(() => {
               >
                 {{ busy === `print-${item.id}` ? '准备中' : '打印 / 存 PDF' }}
               </button>
+              <button
+                class="btn btn-ghost ml-auto !px-2.5 !py-1 text-[11px]"
+                type="button"
+                :style="{ color: 'var(--color-danger)' }"
+                :disabled="busy === `delete-${item.id}`"
+                @click="removeReport(item)"
+              >
+                {{ busy === `delete-${item.id}` ? '删除中' : '删除' }}
+              </button>
             </div>
           </li>
         </ul>
@@ -249,9 +301,24 @@ onUnmounted(() => {
         />
         <ul v-else class="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           <li v-for="item in records" :key="item.id" class="tile-card flex flex-col overflow-hidden">
-            <RouterLink :to="`/reports/records/${item.id}`" class="block">
-              <div class="cover flex items-center justify-center" :style="{ background: 'var(--color-bg-secondary)' }">
-                <span class="text-[22px] font-semibold" :style="{ color: 'var(--color-text-tertiary)' }">{{ coverLabel(item) }}</span>
+            <RouterLink :to="`/reports/records/${item.id}`" class="group block">
+              <div class="cover relative flex items-center justify-center overflow-hidden" :style="{ background: 'var(--color-bg-secondary)' }">
+                <img
+                  v-if="coverUrls[item.id]"
+                  :src="coverUrls[item.id]"
+                  :alt="item.title"
+                  class="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                />
+                <div v-else class="flex flex-col items-center gap-1" :style="{ color: 'var(--color-text-tertiary)' }">
+                  <AppIcon name="book" :size="24" />
+                  <span class="text-[11px]">{{ item.file_count ? `${item.file_count} 份资料` : coverLabel(item) }}</span>
+                </div>
+                <span
+                  v-if="coverUrls[item.id] && item.file_count"
+                  class="absolute bottom-2 right-2 rounded-full bg-black/55 px-2 py-0.5 text-[10px] text-white backdrop-blur-sm"
+                >
+                  {{ item.file_count }} 份文件
+                </span>
               </div>
             </RouterLink>
             <div class="flex flex-1 flex-col gap-1 p-3">
@@ -318,6 +385,6 @@ onUnmounted(() => {
 
 <style scoped>
 .cover {
-  height: 96px;
+  height: 112px;
 }
 </style>

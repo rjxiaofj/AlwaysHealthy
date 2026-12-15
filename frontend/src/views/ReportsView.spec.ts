@@ -6,17 +6,21 @@ import ReportsView from '@/views/ReportsView.vue'
 
 const mocks = vi.hoisted(() => ({
   list: vi.fn(),
+  remove: vi.fn(),
   records: vi.fn(),
   createRecord: vi.fn(),
   deleteRecord: vi.fn(),
+  filePreviewBlob: vi.fn(),
 }))
 
 vi.mock('@/api', () => ({
   reportApi: {
     list: mocks.list,
+    remove: mocks.remove,
     records: mocks.records,
     createRecord: mocks.createRecord,
     deleteRecord: mocks.deleteRecord,
+    filePreviewBlob: mocks.filePreviewBlob,
   },
 }))
 vi.mock('@/utils/report', () => ({
@@ -51,9 +55,12 @@ const record = {
 
 beforeEach(() => {
   mocks.list.mockReset().mockResolvedValue(reports)
+  mocks.remove.mockReset().mockResolvedValue(null)
   mocks.records.mockReset().mockResolvedValue([record])
   mocks.createRecord.mockReset()
   mocks.deleteRecord.mockReset()
+  mocks.filePreviewBlob.mockReset().mockResolvedValue(new Blob(['img'], { type: 'image/jpeg' }))
+  vi.stubGlobal('confirm', vi.fn().mockReturnValue(true))
 })
 
 describe('报告中心', () => {
@@ -116,6 +123,18 @@ describe('报告中心', () => {
 
     expect(wrapper.text()).toContain('还没有系统报告')
     expect(wrapper.text()).toContain('我的上传')
+  })
+
+  it('系统报告可删除，确认后调用删除接口并从列表移除', async () => {
+    const wrapper = mountReports()
+    await flushPromises()
+
+    const deleteButtons = wrapper.findAll('button').filter((item) => item.text() === '删除')
+    await deleteButtons[0].trigger('click')
+    await flushPromises()
+
+    expect(mocks.remove).toHaveBeenCalledWith('r1')
+    expect(wrapper.text()).not.toContain('健康评估报告 2026-12-01')
   })
 
   it('读取失败给错误态与重试，不伪装成没有报告', async () => {

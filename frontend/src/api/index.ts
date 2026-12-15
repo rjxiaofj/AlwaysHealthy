@@ -334,6 +334,7 @@ export const trackingApi = {
 export const reportApi = {
   list: () => api<ReportSummary[]>('/reports'),
   detail: (id: string) => api<ReportDetail>(`/reports/${id}`),
+  remove: (id: string) => api<null>(`/reports/${id}`, { method: 'DELETE' }),
   createTracking: (planId: string) => api<ReportDetail>(`/plans/${planId}/report`, { body: {} }),
   exportUrl: (id: string) => apiUrl(`/reports/${id}/export`),
   printUrl: (id: string) => apiUrl(`/reports/${id}/print`),
@@ -368,6 +369,7 @@ export const reportApi = {
   detachRecordFile: (recordId: string, fileId: string) =>
     api<null>(`/reports/records/${recordId}/files/${fileId}`, { method: 'DELETE' }),
   filePreviewUrl: (fileId: string) => apiUrl(`/files/${fileId}/preview`),
+  filePreviewBlob: (fileId: string) => api<Blob>(`/files/${fileId}/preview`, { responseType: 'blob' }),
   fileDownloadUrl: (fileId: string) => apiUrl(`/profiles/me/documents/${fileId}/download`),
 }
 

@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   attachRecordFile: vi.fn(),
   detachRecordFile: vi.fn(),
   filePreviewUrl: vi.fn(),
+  filePreviewBlob: vi.fn(),
   files: vi.fn(),
   reparseFile: vi.fn(),
   deleteFile: vi.fn(),
@@ -46,6 +47,7 @@ vi.mock('@/api', () => ({
     attachRecordFile: mocks.attachRecordFile,
     detachRecordFile: mocks.detachRecordFile,
     filePreviewUrl: mocks.filePreviewUrl,
+    filePreviewBlob: mocks.filePreviewBlob,
     parseRecordFile: mocks.parseRecordFile,
     analyzeRecord: mocks.analyzeRecord,
     clearRecordAnalysis: mocks.clearRecordAnalysis,
@@ -113,6 +115,9 @@ beforeEach(() => {
   mocks.attachRecordFile.mockReset()
   mocks.detachRecordFile.mockReset()
   mocks.filePreviewUrl.mockReset().mockReturnValue('/api/v1/files/f2/preview')
+  mocks.filePreviewBlob.mockReset().mockResolvedValue(new Blob(['img'], { type: 'image/jpeg' }))
+  vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:preview-f2')
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
   mocks.files.mockReset().mockResolvedValue([])
   mocks.reparseFile.mockReset()
   mocks.deleteFile.mockReset()
@@ -135,7 +140,7 @@ describe('报告记录详情', () => {
     expect(wrapper.text()).toContain('社区医院年度体检')
   })
 
-  it('文件列表给出大小与识别状态，图片走缩略图', async () => {
+  it('文件列表给出大小与识别状态，图片经鉴权拉取缩略图并支持页内灯箱预览', async () => {
     const wrapper = mountRecord()
     await flushPromises()
 
@@ -143,8 +148,14 @@ describe('报告记录详情', () => {
     expect(wrapper.text()).toContain('2.0 MB')
     expect(wrapper.text()).toContain('化验单.jpg')
     expect(wrapper.text()).toContain('300 KB')
-    expect(mocks.filePreviewUrl).toHaveBeenCalledWith('f2')
-    expect(wrapper.find('img').attributes('src')).toBe('/api/v1/files/f2/preview')
+    expect(mocks.filePreviewBlob).toHaveBeenCalledWith('f2')
+    expect(wrapper.find('img').attributes('src')).toBe('blob:preview-f2')
+
+    // 点击缩略图打开页内灯箱弹窗
+    await wrapper.find('button[aria-label="预览 化验单.jpg"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(true)
+    expect(wrapper.find('[role="dialog"]').text()).toContain('化验单.jpg')
   })
 
   it('读取失败给错误态与重试，不伪装成记录不存在', async () => {
@@ -253,20 +264,7 @@ describe('先上传、后识别、再分析', () => {
     report_record_id: 'rec1',
   }
 
-  it('待识别文件不展示逐张「AI 识别」按钮，提供一键「AI 分析」按钮', async () => {
-    mocks.recordDetail.mockResolvedValue(
-      detail({ files: [pendingFile], file_count: 1, parse_summary: '全部待识别' }),
-    )
-    const wrapper = mountRecord()
-    await flushPromises()
-
-    const text = wrapper.text()
-    expect(text).toContain('待识别')
-    expect(wrapper.findAll('button').some((b) => b.text() === 'AI 识别')).toBe(false)
-    expect(wrapper.find('[data-testid="ai-analyze-button"]').text()).toBe('AI 分析')
-  })
-
-  it('点「AI 分析」自动先识别全部待识别文件，再调综合分析接口', async () => {
+  it('进入存在待识别文件的记录时，自动在后台逐张识别并生成综合分析，且不展示「查看结果」按钮', async () => {
     mocks.recordDetail
       .mockResolvedValueOnce(detail({ files: [pendingFile], file_count: 1, parse_summary: '全部待识别' }))
       .mockResolvedValue(detail({ files: [{ ...pendingFile, parse_status: 'parsed' }], file_count: 1, parse_summary: '全部已识别' }))
@@ -275,24 +273,43 @@ describe('先上传、后识别、再分析', () => {
     const wrapper = mountRecord()
     await flushPromises()
 
-    await wrapper.find('[data-testid="ai-analyze-button"]').trigger('click')
-    await flushPromises()
-
+    expect(wrapper.findAll('button').some((b) => b.text() === '查看结果')).toBe(false)
+    expect(wrapper.findAll('button').some((b) => b.text() === 'AI 识别')).toBe(false)
     expect(mocks.parseRecordFile).toHaveBeenCalledWith('rec1', 'f3')
     expect(mocks.analyzeRecord).toHaveBeenCalledWith('rec1')
     expect(mocks.uploadRecordFile).not.toHaveBeenCalled()
   })
 
-  it('待识别文件也可直接点击「AI 分析」一键全部分析（不再禁用）', async () => {
+  it('AI 正在读取单份文件时显示局部遮罩层，左上角返回图标位于标题左侧', async () => {
+    let resolveParse!: (val: unknown) => void
     mocks.recordDetail.mockResolvedValue(
       detail({ files: [pendingFile], file_count: 1, parse_summary: '全部待识别' }),
+    )
+    mocks.parseRecordFile.mockImplementation(
+      () => new Promise((resolve) => { resolveParse = resolve }),
     )
     const wrapper = mountRecord()
     await flushPromises()
 
-    const analyze = wrapper.find('[data-testid="ai-analyze-button"]')
-    expect(analyze.exists()).toBe(true)
-    expect(analyze.attributes('disabled')).toBeUndefined()
+    // 识别尚未完成时，该文件行显示局部遮罩层
+    expect(wrapper.find('.file-reading-mask').exists()).toBe(true)
+    expect(wrapper.text()).toContain('AI 正在读取这份资料')
+    // 返回按钮使用无 emoji 的图标链接，带有无障碍标签
+    expect(wrapper.find('a[aria-label="返回报告中心"]').exists()).toBe(true)
+
+    resolveParse({ id: 'f3', parse_status: 'parsed', parse_message: 'ok' })
+    await flushPromises()
+  })
+
+  it('全部已识别但尚未生成综合分析时，全页只保留一个「开始 AI 分析」入口', async () => {
+    mocks.recordDetail.mockResolvedValue(detail({ ai_analysis: null }))
+    const wrapper = mountRecord()
+    await flushPromises()
+
+    const analyzeButtons = wrapper.findAll('[data-testid="ai-analyze-button"]')
+    expect(analyzeButtons).toHaveLength(1)
+    expect(analyzeButtons[0].text()).toBe('开始 AI 分析')
+    expect(analyzeButtons[0].attributes('disabled')).toBeUndefined()
   })
 
   it('已有分析时渲染摘要与小节，不是每次打开重算', async () => {
@@ -319,7 +336,7 @@ describe('先上传、后识别、再分析', () => {
     expect(text).toContain('收缩压 150 mmHg')
     expect(text).toContain('复查血压')
     expect(text).toContain('2 项指标')
-    expect(text).toContain('重新 AI 分析')
+    expect(text).toContain('重新分析')
     // 只读快照，不该在挂载时自动调分析接口
     expect(mocks.analyzeRecord).not.toHaveBeenCalled()
   })
@@ -370,5 +387,76 @@ describe('先上传、后识别、再分析', () => {
 
     expect(mocks.uploadRecordFile).toHaveBeenCalled()
     expect(mocks.parseRecordFile).not.toHaveBeenCalled()
+  })
+
+  it('多图识别过程中切页导致路由参数丢失时，仍使用原 recordId 识别完所有图片后再生成综合分析', async () => {
+    const img1 = { ...imageFile, id: 'img1', original_filename: '1.jpeg', parse_status: 'pending' }
+    const img2 = { ...imageFile, id: 'img2', original_filename: '2.jpeg', parse_status: 'pending' }
+    const parsedImg1 = { ...img1, parse_status: 'parsed' }
+    const parsedImg2 = { ...img2, parse_status: 'parsed' }
+
+    const callOrder: string[] = []
+    let resolveFirst!: () => void
+    mocks.recordDetail
+      .mockResolvedValueOnce(detail({ files: [img1, img2], ai_analysis: null }))
+      .mockResolvedValueOnce(detail({ files: [parsedImg1, parsedImg2], ai_analysis: null }))
+
+    mocks.parseRecordFile.mockImplementation((rid: string, fid: string) => {
+      callOrder.push(`parse:${rid}:${fid}`)
+      if (fid === 'img1') {
+        return new Promise<void>((resolve) => {
+          resolveFirst = resolve
+        })
+      }
+      return Promise.resolve({ id: fid, parse_status: 'parsed' })
+    })
+    mocks.analyzeRecord.mockImplementation((rid: string) => {
+      callOrder.push(`analyze:${rid}`)
+      return Promise.resolve({ summary: 'ok', sections: [] })
+    })
+
+    const wrapper = mountRecord()
+    await flushPromises()
+
+    // 第一张图片识别中，用户切换路由离开当前页
+    routeState.params = {}
+    wrapper.unmount()
+
+    resolveFirst()
+    await flushPromises()
+
+    expect(callOrder).toEqual(['parse:rec1:img1', 'parse:rec1:img2', 'analyze:rec1'])
+  })
+
+  it('过滤报告完整内容清单并在固定高度滚动容器内展示重点摘要，支持重试 unsupported 文件', async () => {
+    const unsupportedImg = { ...imageFile, id: 'img3', original_filename: '模糊单.jpg', parse_status: 'unsupported' }
+    mocks.recordDetail.mockResolvedValue(
+      detail({
+        files: [pdfFile, unsupportedImg],
+        ai_analysis: {
+          summary: '空腹血糖偏高，建议复查。',
+          sections: [
+            { heading: '报告完整内容清单', paragraphs: [], items: ['身高 170 cm'] },
+            { heading: '重点关注与异常提醒', paragraphs: [], items: ['空腹血糖 7.2 mmol/L'] },
+          ],
+          metric_count: 1,
+          profile_field_count: 0,
+        },
+      }),
+    )
+    mocks.parseRecordFile.mockResolvedValue({ id: 'img3', parse_status: 'parsed' })
+    mocks.analyzeRecord.mockResolvedValue({ summary: 'ok', sections: [] })
+
+    const wrapper = mountRecord()
+    await flushPromises()
+
+    const scrollBox = wrapper.find('[data-testid="ai-analysis-scroll"]')
+    expect(scrollBox.exists()).toBe(true)
+    expect(scrollBox.text()).toContain('重点关注与异常提醒')
+    expect(scrollBox.text()).not.toContain('报告完整内容清单')
+
+    await wrapper.find('[data-testid="ai-analyze-button"]').trigger('click')
+    await flushPromises()
+    expect(mocks.parseRecordFile).toHaveBeenCalledWith('rec1', 'img3')
   })
 })

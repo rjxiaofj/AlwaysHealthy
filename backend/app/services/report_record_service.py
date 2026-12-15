@@ -41,6 +41,7 @@ def _summary(files: list[FileAsset]) -> str:
 
 
 def _as_dict(record: ReportRecord, files: list[FileAsset]) -> dict:
+    cover = next((item.id for item in files if item.mime_type.startswith("image/")), None)
     return {
         "id": record.id,
         "title": record.title,
@@ -48,6 +49,7 @@ def _as_dict(record: ReportRecord, files: list[FileAsset]) -> dict:
         "note": record.note,
         "file_count": len(files),
         "parse_summary": _summary(files),
+        "cover_file_id": cover,
         "created_at": record.created_at,
         "updated_at": record.updated_at,
         # 分析结果读快照，不重算。没生成过就是 null，前端据此决定按钮文案

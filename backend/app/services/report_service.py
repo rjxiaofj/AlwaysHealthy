@@ -55,6 +55,15 @@ async def detail(session: AsyncSession, user_id: UUID, report_id: UUID) -> dict[
     }
 
 
+async def delete_report(session: AsyncSession, user_id: UUID, report_id: UUID) -> None:
+    """删除本人名下的系统报告快照，不影响原始评估或周期统计记录。"""
+    row = await chat_repo.report_of(session, user_id, report_id)
+    if row is None:
+        raise NotFound("报告不存在")
+    await session.delete(row)
+    await session.commit()
+
+
 def to_markdown(report: dict[str, Any]) -> str:
     content = report["content"]
     lines = [f"# {report['title']}", "", f"生成时间：{report['created_at']:%Y-%m-%d %H:%M}", ""]

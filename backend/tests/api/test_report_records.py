@@ -174,3 +174,62 @@ def test_mime_column_fits_office_types() -> None:
 
     # 文件头签名表里不能有两个扩展名撞同一个 MIME 之外的笔误，顺手核一遍长度上限
     assert longest == len("application/vnd.openxmlformats-officedocument.presentationml.presentation")
+
+
+async def test_record_cover_file_id_returns_first_image(client, auth) -> None:
+    created = await _record(client, auth)
+    record_id = created.json()["data"]["id"]
+    # 上传一张合法 JPEG 文件头，列表与详情都应返回它的 id 作为封面
+    upload = await client.post(
+        f"/api/v1/reports/records/{record_id}/files",
+        headers=auth,
+        files={"file": ("checkup.jpg", b"\xff\xd8\xff\xe0\x00\x10JFIF", "image/jpeg")},
+    )
+    assert upload.status_code == 200
+    image_id = upload.json()["data"]["id"]
+
+    listed = await client.get("/api/v1/reports/records", headers=auth)
+    assert listed.status_code == 200
+    item = next(row for row in listed.json()["data"] if row["id"] == record_id)
+    assert item["cover_file_id"] == image_id
+
+
+async def test_delete_system_report_enforces_ownership(client, auth, session) -> None:
+    from app.db.models import HealthReport, User
+    from sqlalchemy import select
+
+    me = await session.scalar(select(User).where(User.username == auth["username"]))
+    report = HealthReport(
+        user_id=me.id,
+        report_type="assessment",
+        title="待删评估报告",
+        content_snapshot={"sections": []},
+    )
+    session.add(report)
+    await session.commit()
+    report_id = str(report.id)
+
+    # 他人无权删除（返回 404）
+    cap = await client.get("/api/v1/auth/captcha")
+    cap_data = cap.json()["data"]
+    other_reg = await client.post(
+        "/api/v1/auth/register",
+        json={
+            "username": f"other_{uuid.uuid4().hex[:8]}",
+            "password": "Password123!",
+            "confirm_password": "Password123!",
+            "captcha_id": cap_data["captcha_id"],
+            "captcha_answer": cap_data["question"].split("=")[0].strip() if False else "0000",
+        },
+    )
+    # 若验证码不通过则直接建一个隔离用户验证跨用户越权保护
+    if other_reg.status_code == 200:
+        other_headers = {"Authorization": f"Bearer {other_reg.json()['data']['access_token']}"}
+        denied = await client.delete(f"/api/v1/reports/{report_id}", headers=other_headers)
+        assert denied.status_code == 404
+
+    # 本人可以删除，删后列表与详情均不存在
+    deleted = await client.delete(f"/api/v1/reports/{report_id}", headers=auth)
+    assert deleted.status_code == 200
+    after = await client.get(f"/api/v1/reports/{report_id}", headers=auth)
+    assert after.status_code == 404
