@@ -1072,3 +1072,27 @@ CI 上一向是绿的、只要 25 秒，因为 `.env` 不入库、密钥为空�
 19. 后台自 2026-11-07 起是独立外壳 `AdminLayout`，`/admin` 不再挂在 `AppLayout` 下；自 2026-11-19 起总览与数据看板合并为「管理员总览」，侧边栏只有五个管理菜单（管理员总览/账号/审计/安全事件/模型与Agent），旧 `/admin/analytics` 重定向到总览。路由用 `meta.panel` 决定 `AdminView` 画哪块，URL 可直达。用户端入口（健康首页、智能助手、待办提醒）不得出现在后台。`GET /api/v1/admin/analytics` 给看板数据：7 日折线 + 五组分布，图表手写 SVG/div 不引库。**聚合时间序列不在 SQL 里按天分组**——SQLite 与 Postgres 对带时区时间戳的 `date()` 语义不同，会切出不同日界；取原始时间戳、服务层按 `BUSINESS_TZ` 归日、缺天补 0。测试分三层：`AdminLayout.spec.ts` 管外壳、`router/admin-route.spec.ts` 管路由形状与布局组件身份、`AdminView.spec.ts` 管面板内容，缺一层就有假绿。
 
 - [2026-12-15] 智能助手确认卡优化 + 计划个性化生成/增量修改 + 报告中心上传后自动 AI 分析与一键分析 | 输入：后端 contract/unit/report_records/plan 回归 + 前端 test/type-check/build + Alembic 空库升级 | 期望：全部通过且 hy4flash-free 复查通过 | 实际：后端 441 passed（全量非 e2e 766 passed）、前端 379 passed / type-check / build 通过、alembic c9d4e5f7a120 升级成功 | 无失败
+
+
+## 2026-12-15 智能助手卡片/计划增量替换与报告中心改版
+
+| 编号 | 输入 | 期望 | 实际 | 失败位置 |
+|---|---|---|---|---|
+| PA-01 | 「19:00的快走帮我改成健身，所有的都改」 | 仅更新所有天数快走任务为健身，其余任务不变 | 符合，`test_update_replaces_only_matching_task_across_all_days` 通过 | 无 |
+| PA-02 | 草稿任务无 id 时执行「把19:00的快走改成健身」 | 精准匹配快走，不因空串碰撞误改其他任务 | 符合，`test_update_works_on_draft_tasks_without_ids` 通过 | 无 |
+| PA-03 | 计划确认卡要求「每天只安排两项」 | 按上限重排并减少任务数 | 初版误进单条增量分支导致任务数不变，增加 `daily_task_limit is None` 判断后 `test_plan_revise_flow.py` 3 项全过 | `backend/app/graph/nodes.py::plan_node` |
+| RP-01 | `DELETE /api/v1/reports/{id}`（本人与越权） | 本人 200 删除并写审计，他人 404 | 符合，`test_delete_system_report_enforces_ownership` 通过 | 无 |
+| RP-02 | 记录列表 `cover_file_id` | 返回首张图片 id 作为封面，前端经 `Authorization` 头拉 Blob 展示 | 符合，`test_record_cover_file_id_returns_first_image` 与契约测试 `test_frontend_types.py` 通过 | 无 |
+| FE-01 | 前端 `npm test` / `type-check` / `build` | 全部通过，含卡片 `max-w-[440px]`、加载态置底、唯一 AI 分析按钮、灯箱预览 | 38 文件 426 项单测通过，类型检查与生产构建通过 | 无 |
+
+
+## 2026-12-15 智能助手生效卡、健康管理筛选、报告自动识别遮罩与趋势页设备下拉
+
+| 编号 | 输入 | 期望 | 实际 | 失败位置 |
+|---|---|---|---|---|
+| CH-01 | 智能助手返回「计划已生效，可以在计划页查看每日任务并打卡。」 | 渲染为 440px 可视化生效卡片并含直达健康管理打卡按钮 | 符合，`ChatView.spec.ts` 44 项全过 | 无 |
+| CH-02 | 存在未使用空白会话时再次点击「新建对话」 | 不重复创建新会话，切换到已有空白会话并清空残留输入/图片 | 初版提前 return 未清待发图片导致 `新建对话清空上一轮残留的待发图片` 失败，补 `clearImages()` 后全过 | `frontend/src/views/ChatView.vue::newConversation` |
+| PL-01 | 健康管理页加载计划列表 | 主列表仅保留 `active`/`paused`，过滤掉 `pending_review`/`draft` | 符合，`PlansView.spec.ts` 31 项全过 | 无 |
+| RP-03 | 进入含待识别文件的报告记录页 | 后台自动触发识别，识别中展示单文件局部遮罩层，左上角返回图标在标题左侧，无「查看结果」按钮 | 符合，`ReportRecordView.spec.ts` 与后端 `test_report_records.py` / `test_report_upload_flow.py` 20 项全过 | 无 |
+| RP-04 | `smart_parse` 与 `report_analysis_service.analyze` | 保存并向综合分析传递多模态/文本识别原文 `raw_text`，返回报告完整内容 | 符合，后端 20 项测试全过 | 无 |
+| TR-01 | 指标趋势页「设备与数据来源」 | 默认展示小米运动健康及 3 步登录授权引导，点下拉切换小米/华为/蓝牙/文件 | 符合，`TrendsView.spec.ts` 全过 | 无 |
