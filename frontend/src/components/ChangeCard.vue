@@ -158,13 +158,6 @@ function goPlan() {
     <p v-if="meta.reason" class="change-card-reason">{{ meta.reason }}</p>
 
     <template v-if="isPlan">
-      <div v-if="!isCreated && structural > 0" class="change-card-stats">
-        <div v-for="stat in statItems" :key="stat.label" class="change-card-stat">
-          <span class="change-card-stat-label">{{ stat.label }}</span>
-          <span class="change-card-stat-value">{{ stat.value }}</span>
-        </div>
-      </div>
-
       <!-- 首次生成不列任务明细：全是新增，列出来只是把任务清单抄一遍 -->
       <ul v-if="!isCreated && items.length" class="change-card-items">
         <li v-for="(item, index) in items" :key="index" class="change-card-item">

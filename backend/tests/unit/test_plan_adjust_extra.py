@@ -23,3 +23,33 @@ def test_supervisor_does_not_overmatch_daily_life_questions():
     assert supervisor.detect("每天应该睡多久") == "consult"
     assert supervisor.detect("我每天都很累") == "consult"
     assert supervisor.detect("高血压怎么办") == "assessment"
+
+
+def test_apply_adjustment_syncs_completion_criteria_when_title_changes() -> None:
+    from datetime import date
+    from app.agents import plan_adjust
+
+    tasks = [
+        {
+            "id": "t1",
+            "title": "快走二十分钟",
+            "category": "exercise",
+            "description": "能说话但略喘的强度，不追求配速",
+            "completion_criteria": "连续快走不少于二十分钟",
+            "scheduled_time": "19:00",
+            "frequency": "every_other_day",
+            "duration_minutes": 20,
+            "checkin_type": "boolean",
+        }
+    ]
+    updated, changed, _ = plan_adjust.apply_adjustment(
+        tasks,
+        {"action": "update", "task_id": "t1", "title": "健身", "scheduled_time": "19:00"},
+        start=date(2026, 12, 15),
+        duration_days=7,
+    )
+    assert updated[0]["title"] == "健身"
+    assert "快走" not in updated[0]["completion_criteria"]
+    assert "健身" in updated[0]["completion_criteria"]
+    assert "快走" not in updated[0]["description"]
+    assert any(item["field"] == "title" and item["to"] == "健身" for item in changed)

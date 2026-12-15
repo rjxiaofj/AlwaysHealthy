@@ -49,6 +49,8 @@ def test_duration_follows_user_words(text: str, expected: int) -> None:
         "给我来一个一周的计划",
         "来一份7天的减脂计划",
         "帮我做个7天计划",
+        "请你帮我出一个7天增肌的计划",
+        "请你帮我出一个7天的计划，我需要增肌",
     ],
 )
 def test_plan_request_with_duration_is_plan_create(text: str) -> None:
@@ -74,3 +76,23 @@ def test_consult_question_is_not_plan_create() -> None:
     """光提到「计划」但在问问题，仍按咨询走。"""
     assert supervisor.detect("这个计划对心脏有没有影响") == "consult"
     assert supervisor.detect("每天喝多少水合适") == "consult"
+
+
+async def test_detect_with_llm_prefers_model_classification() -> None:
+    class FakeLLM:
+        ready = True
+
+        async def complete(self, system: str, user: str, temperature: float = 0, agent: str = "") -> str:
+            return '{"intent":"plan_create","duration_days":7,"goal":"增肌"}'
+
+    intent, duration, goal = await supervisor.detect_with_llm("帮我安排一下下周增肌怎么练怎么吃", llm=FakeLLM())
+    assert intent == "plan_create"
+    assert duration == 7
+    assert goal == "增肌"
+
+
+async def test_detect_with_llm_falls_back_when_llm_unavailable() -> None:
+    intent, duration, goal = await supervisor.detect_with_llm("请你帮我出一个7天增肌的计划", llm=None)
+    assert intent == "plan_create"
+    assert duration is None
+    assert goal == ""

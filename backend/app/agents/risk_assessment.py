@@ -142,32 +142,30 @@ def _mentions_condition(text: str, stem: str) -> bool:
     return len(stem) >= 3 and stem[:3] in text
 
 
-def _cross_population_warning(question: str, evidences) -> str:
-    """片段只针对某类患者、而用户没提这类人时，返回一句前置警示。
+def _cross_population_warning(question: str, evidences, user_context: str = "") -> str:
+    """片段只针对某类患者、而用户提问与个人档案均未涉及这类人时，返回一句前置警示。
 
-    只服务于提问侧：用户自己说了「我糖尿病」，就不算跨人群，正常回答即可。
-    只要有任意一段的适用人群与提问对得上，就不算跨人群——召回是一个列表，
-    拿第一条的病种给整批片段定罪会误伤那些本来就对口的结果。
+    只要有任意一段面向全体人群/成人，或任意一段的适用人群与提问/档案对得上，就不算跨人群。
     """
-    text = (question or "").lower()
+    text = f"{question or ''} {user_context or ''}".lower()
     first_missing = ""
     for item in evidences:
         condition = (getattr(item, "condition", "") or "").strip()
-        if not condition or condition in ("成人", "全体人群"):
-            continue
+        if not condition or condition in ("成人", "全体人群", "通用"):
+            return ""
         stems = _condition_stems(condition)
         if not stems:
-            continue
+            return ""
         if any(_mentions_condition(text, stem) for stem in stems) or condition in text:
-            return ""  # 用户提了该病种，属于正常范围
+            return ""  # 用户提问或档案涉及该人群，属于正常范围
         if not first_missing:
             first_missing = condition
     if not first_missing:
         return ""
     return (
-        f"注意：以下片段全部只针对「{first_missing}」，而用户提问中没有提到这个病种。"
-        f"回答时不得把该人群的处理办法（如具体的进食量、用药、监测频率）套用到用户身上；"
-        f"应说明这些内容只适用于{first_missing}，用户的情况需要就医评估后才能判断。"
+        f"注意：以下片段全部只针对「{first_missing}」，而用户提问与当前档案中没有提到这个病种。"
+        f"回答时不得把该人群的专有处理办法（如特定用药或严格忌口）直接套用到用户身上；"
+        f"可以结合用户已有健康档案给出常规、安全的健康建议，并说明该专有内容仅适用于{first_missing}。"
     )
 
 
@@ -304,20 +302,34 @@ def _safe_fallback(evidences) -> str:
     )
 
 
-async def consult(question: str, retriever, llm: LLMClient | None = None) -> dict[str, Any]:
-    evidences = await retriever.search(question, top_k=4)
+async def consult(
+    question: str,
+    retriever,
+    llm: LLMClient | None = None,
+    user_context: str = "",
+    history_context: str = "",
+) -> dict[str, Any]:
+    evidences = await retriever.search(question, top_k=5)
+    context_prefix_parts: list[str] = []
+    if user_context:
+        context_prefix_parts.append(f"用户已授权的健康背景（可直接结合回答，不要说用户没提供状况）：\n{user_context}")
+    if history_context:
+        context_prefix_parts.append(f"近期对话上下文：\n{history_context}")
+    context_prefix = "\n\n".join(context_prefix_parts)
+
     if not evidences:
-        # 检索为空有两种情况：问的东西知识库确实没有，或者这句根本不是健康问题。
-        # 有模型时让它自己判断并给出带边界的回答，比一句固定拒绝有用得多；
-        # 模型不可用时仍回固定文案，因为没有办法保证回答不出界
         general = None
         if llm is not None and llm.ready:
+            body = (
+                f"{context_prefix}\n\n" if context_prefix else ""
+            ) + (
+                f"用户问题：{question}\n检索片段：无。"
+                "请优先结合用户已授权的健康背景直接、实用地回答问题，不要编造未出现的数值或来源；"
+                "不得给出确诊、处方或用药剂量。"
+            )
             general = await llm.try_complete(
                 SYSTEM_PROMPT,
-                f"用户问题：{question}\n检索片段：无。"
-                "知识库里没有相关资料。请直接说明这一点，不要编造数值或来源；"
-                "如果是可以随口解释的常识或寒暄，简短回答；如果涉及具体症状或个人指标，"
-                "说明需要更多信息并建议就医。",
+                body,
                 temperature=0.4,
                 agent="risk_assessment",
             )
@@ -331,12 +343,14 @@ async def consult(question: str, retriever, llm: LLMClient | None = None) -> dic
         f"[{item.source_id} {item.chapter}｜适用人群：{_audience_label(item)}] {item.content[:400]}"
         for item in evidences
     )
-    # 片段的专属病种在提问里完全没出现时，先把这个错位挑明再给模型看，
-    # 否则模型会把别人的处理办法直接当通用建议讲出来
-    warning = _cross_population_warning(question, evidences)
-    user_prompt = f"用户问题：{question}\n检索片段：\n{context}"
+    warning = _cross_population_warning(question, evidences, user_context=user_context)
+    prompt_parts: list[str] = []
     if warning:
-        user_prompt = f"{warning}\n\n{user_prompt}"
+        prompt_parts.append(warning)
+    if context_prefix:
+        prompt_parts.append(context_prefix)
+    prompt_parts.append(f"用户问题：{question}\n检索片段：\n{context}")
+    user_prompt = "\n\n".join(prompt_parts)
     answer = None
     if llm is not None:
         answer = await llm.try_complete(CONSULT_PROMPT, user_prompt, temperature=0.3, agent="risk_assessment")

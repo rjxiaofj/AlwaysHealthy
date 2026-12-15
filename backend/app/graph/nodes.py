@@ -44,6 +44,92 @@ def _last_text(state: HealthState) -> str:
     return content if isinstance(content, str) else str(content)
 
 
+def _recent_history(state: HealthState, limit: int = 4) -> str:
+    """提取最近几轮对话摘要，供意图识别与咨询节点理解指代与追问。"""
+    messages = state.get("messages") or []
+    if len(messages) <= 1:
+        return ""
+    lines: list[str] = []
+    for msg in messages[-(limit + 1) : -1]:
+        role = getattr(msg, "type", "") or getattr(msg, "role", "")
+        label = "用户" if role in ("human", "user") else "助手"
+        content = getattr(msg, "content", "")
+        text = (content if isinstance(content, str) else str(content)).strip()
+        if text:
+            lines.append(f"{label}：{text[:180]}")
+    return "\n".join(lines)
+
+
+async def _build_user_context(deps: GraphDeps, user_id_raw: str) -> str:
+    """按当前 user_id 读取只读健康背景，供咨询与摘要回答切题使用。"""
+    if not user_id_raw or getattr(deps, "session_factory", None) is None:
+        return ""
+    try:
+        user_id = UUID(user_id_raw)
+    except ValueError:
+        return ""
+    parts: list[str] = []
+    try:
+        async with deps.session_factory() as session:
+            snapshot, _ = await profile_service.build_snapshot(session, user_id)
+            latest = await assessment_service.latest_full(session, user_id)
+            active = await plan_repo.active_plan(session, user_id)
+    except Exception as exc:  # noqa: BLE001  背景读取失败不阻塞主咨询
+        log.warning("build user context failed user=%s err=%s", user_id_raw, exc)
+        return ""
+
+    if isinstance(snapshot, dict):
+        basics: list[str] = []
+        if snapshot.get("sex"):
+            basics.append(f"性别:{'男' if snapshot['sex'] == 'male' else '女'}")
+        if snapshot.get("age_years"):
+            basics.append(f"年龄:{snapshot['age_years']}岁")
+        if snapshot.get("height_cm"):
+            basics.append(f"身高:{snapshot['height_cm']}cm")
+        if snapshot.get("weight_kg"):
+            basics.append(f"体重:{snapshot['weight_kg']}kg")
+        if snapshot.get("bmi"):
+            basics.append(f"BMI:{snapshot['bmi']}")
+        if basics:
+            parts.append("基础档案：" + "，".join(basics))
+
+        metrics = snapshot.get("metrics") or {}
+        metric_labels = {
+            "systolic_bp": ("收缩压", "mmHg"),
+            "diastolic_bp": ("舒张压", "mmHg"),
+            "fasting_glucose": ("空腹血糖", "mmol/L"),
+            "heart_rate": ("静息心率", "bpm"),
+            "sleep_hours": ("睡眠时长", "h"),
+            "waist_cm": ("腰围", "cm"),
+        }
+        m_items = [
+            f"{label}:{metrics[code]}{unit}"
+            for code, (label, unit) in metric_labels.items()
+            if metrics.get(code) is not None
+        ]
+        if m_items:
+            parts.append("最近已确认指标：" + "，".join(m_items))
+        allergies = snapshot.get("allergies") or []
+        if allergies:
+            parts.append("过敏史：" + "、".join(str(a) for a in allergies))
+
+    if latest:
+        dims = [
+            f"{risk_assessment.DIMENSION_NAMES.get(d['dimension'], d['dimension'])}({d['level']})"
+            for d in latest.get("dimensions", [])
+        ]
+        parts.append(f"最近评估（总体{latest.get('overall_level', '信息不足')}）：" + "、".join(dims))
+        recs = [r.get("title") for r in (latest.get("recommendations") or [])[:3] if r.get("title")]
+        if recs:
+            parts.append("评估建议方向：" + "、".join(recs))
+
+    if active is not None:
+        goal_text = f"（目标：{active.goal}）" if getattr(active, "goal", None) else ""
+        parts.append(f"当前执行中计划：{active.title}{goal_text}")
+
+    return "\n".join(parts)
+
+
 async def safety_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
     hits = get_router().check(_last_text(state))
     if hits:
@@ -61,7 +147,11 @@ async def safety_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
 
 async def supervisor_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
     text = _last_text(state)
-    intent = supervisor.detect(text)
+    intent, llm_duration, llm_goal = await supervisor.detect_with_llm(
+        text,
+        llm=getattr(deps, "llm", None),
+        history_context=_recent_history(state),
+    )
     update: dict[str, Any] = {
         "user_intent": supervisor.describe(intent),
         "current_stage": "supervisor",
@@ -70,10 +160,10 @@ async def supervisor_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]
         # 调整时只有用户明确说了新周期才改。用户说「每天晚上7点去健身」，
         # 这句话里没有天数，直接取默认值会把 7 天的计划悄悄改成 14 天，
         # 标题也跟着变成「14天健康管理计划」——用户根本没要求改周期
-        if intent != "plan_adjust" or supervisor.has_explicit_duration(text):
-            update["plan_duration_days"] = supervisor.plan_duration_from(text)
+        if intent != "plan_adjust" or llm_duration is not None or supervisor.has_explicit_duration(text):
+            update["plan_duration_days"] = llm_duration or supervisor.plan_duration_from(text)
         # 用户原话里的目标（增肌/减脂）要一路带到餐食生成，不能只写在计划卡上
-        goal = supervisor.plan_goal_from(text)
+        goal = llm_goal or supervisor.plan_goal_from(text)
         if goal:
             update["plan_goal"] = goal
 
@@ -369,10 +459,11 @@ async def plan_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
     recommendations = state.get("recommendations", [])
 
     # 确认卡上点「要求修改」且已有草稿任务时，走增量修改：只改用户提到的项，
-    # 保留原有三餐与其他每日活动，避免说「每晚7点半健身」把其余计划全部删掉
+    # 保留原有三餐与其他每日活动，避免说「每晚7点半健身」把其余计划全部删掉。
+    # 例外：明确要求控制每日任务数上限（如「每天只安排两项」）需要按上限重排结构，不走单条增量
     existing_draft = state.get("plan_draft") or {}
     existing_tasks = list(existing_draft.get("tasks") or [])
-    if feedback.strip() and existing_tasks:
+    if feedback.strip() and existing_tasks and plan.daily_task_limit(feedback) is None:
         non_meal = [t for t in existing_tasks if t.get("category") != "meal"]
         meal_tasks = [t for t in existing_tasks if t.get("category") == "meal"]
         llm = getattr(deps, "llm", None)
@@ -388,23 +479,7 @@ async def plan_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
                 adjustment = plan_adjust.parse_adjust_response(raw)
         if adjustment is None:
             adjustment = plan_adjust.fallback_adjustment(feedback, non_meal)
-        if adjustment.get("action") == "add":
-            want_category = (adjustment.get("task") or {}).get("category")
-            same_kind = [t for t in non_meal if t.get("category") == want_category]
-            if same_kind:
-                adjustment = {
-                    "action": "retime",
-                    "task_id": same_kind[0].get("id"),
-                    "scheduled_time": (adjustment.get("task") or {}).get("scheduled_time"),
-                    "frequency": (adjustment.get("task") or {}).get("frequency"),
-                }
-        if adjustment.get("action") == "retime" and not adjustment.get("task_id"):
-            target_category = adjustment.get("target_category")
-            candidate = next((t for t in non_meal if t.get("category") == target_category), None)
-            if candidate is not None:
-                adjustment["task_id"] = candidate.get("id")
-            else:
-                adjustment = plan_adjust.fallback_adjustment(feedback, [])
+        adjustment = _normalize_adjustment(feedback, non_meal, adjustment)
         draft_start = existing_draft.get("start_date") or business_today()
         draft_days = int(existing_draft.get("duration_days") or duration)
         adjusted, _changed, _removed = plan_adjust.apply_adjustment(non_meal, adjustment, draft_start, draft_days)
@@ -663,7 +738,15 @@ async def report_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
 
 
 async def consult_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
-    result = await risk_assessment.consult(_last_text(state), deps.retriever, deps.llm)
+    user_context = await _build_user_context(deps, state.get("user_id") or "")
+    history_context = _recent_history(state)
+    result = await risk_assessment.consult(
+        _last_text(state),
+        deps.retriever,
+        deps.llm,
+        user_context=user_context,
+        history_context=history_context,
+    )
     return {
         "reply": result["answer"],
         "sources": result["sources"],
@@ -710,10 +793,28 @@ async def report_query_node(state: HealthState, deps: GraphDeps) -> dict[str, An
     if not latest:
         reply = "还没有评估记录。先在对话里描述你的基本情况，我会走一次完整评估。"
     else:
-        reply = (
-            f"最近一次评估在 {latest['created_at']:%Y-%m-%d %H:%M}，总体提示为{latest['overall_level']}。"
-            "完整报告和医学依据在报告页，历史记录不会被后续档案修改覆盖。"
-        )
+        lines = [
+            f"最近一次健康评估（{latest['created_at']:%Y-%m-%d %H:%M}），总体风险提示：{latest['overall_level']}。",
+            "",
+            "各维度情况：",
+        ]
+        for dim in latest.get("dimensions") or []:
+            name = risk_assessment.DIMENSION_NAMES.get(dim["dimension"], dim["dimension"])
+            detail = (dim.get("explanation") or "").strip()
+            if not detail and dim.get("missing_data"):
+                detail = f"缺少{'、'.join(dim['missing_data'])}"
+            snippet = detail[:90] + ("…" if len(detail) > 90 else "")
+            lines.append(f"- {name}（{dim['level']}）：{snippet or '暂无额外说明'}")
+        recs = latest.get("recommendations") or []
+        if recs:
+            lines.append("")
+            lines.append("重点建议：")
+            for rec in recs[:3]:
+                actions = "；".join((rec.get("action_items") or [])[:2])
+                lines.append(f"- {rec.get('title', '健康建议')}：{actions}")
+        lines.append("")
+        lines.append("以上为摘要，完整依据与历史快照可在「报告中心」或「健康评估」页查看。")
+        reply = "\n".join(lines)
     return {"reply": reply, "workflow_status": "completed", "current_stage": "report_query"}
 
 
@@ -756,6 +857,73 @@ async def _existing_meal_names(session, plan_id) -> list[str]:
         if dish and dish not in names:
             names.append(dish)
     return names
+
+
+def _normalize_adjustment(
+    feedback: str,
+    non_meal: list[dict[str, Any]],
+    adjustment: dict[str, Any],
+) -> dict[str, Any]:
+    """统一收敛模型或兜底产出的增量调整指令。
+
+    1. 已有同类任务却返回 add 时，保留用户要求的新标题转成 update，不再用 retime 丢掉标题；
+    2. 兜底只给分类没给 id 时，按分类补出稳定 task_id（草稿无 UUID 时用 title: 前缀），
+       避免空 task_id 误伤其他任务。
+    """
+    if adjustment.get("action") == "add":
+        want_task = adjustment.get("task") or {}
+        want_category = want_task.get("category")
+        same_kind = [task for task in non_meal if task.get("category") == want_category]
+        if same_kind:
+            target = same_kind[0]
+            ref = str(target.get("id") or "") or f"title:{target.get('title') or ''}"
+            want_title = str(want_task.get("title") or "").strip()
+            if want_title and want_title != target.get("title"):
+                log.info(
+                    "plan adjust downgraded add->update category=%s existing=%s new=%s",
+                    want_category,
+                    target.get("title"),
+                    want_title,
+                )
+                return {
+                    "action": "update",
+                    "task_id": ref,
+                    "target_title": target.get("title"),
+                    "title": want_title,
+                    "description": want_task.get("description"),
+                    "completion_criteria": want_task.get("completion_criteria"),
+                    "duration_minutes": want_task.get("duration_minutes"),
+                    "scheduled_time": want_task.get("scheduled_time"),
+                    "frequency": want_task.get("frequency"),
+                }
+            log.info(
+                "plan adjust downgraded add->retime category=%s existing=%s",
+                want_category,
+                target.get("title"),
+            )
+            return {
+                "action": "retime",
+                "task_id": ref,
+                "target_title": target.get("title"),
+                "scheduled_time": want_task.get("scheduled_time"),
+                "frequency": want_task.get("frequency"),
+            }
+
+    if adjustment.get("action") in ("retime", "update") and not adjustment.get("task_id"):
+        target_category = adjustment.get("target_category")
+        candidate = next(
+            (task for task in non_meal if task.get("category") == target_category),
+            None,
+        )
+        if candidate is not None:
+            adjustment = {
+                **adjustment,
+                "task_id": str(candidate.get("id") or "") or f"title:{candidate.get('title') or ''}",
+                "target_title": candidate.get("title"),
+            }
+        else:
+            adjustment = plan_adjust.fallback_adjustment(feedback, [])
+    return adjustment
 
 
 async def adjust_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
@@ -826,39 +994,7 @@ async def adjust_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
         adjustment = plan_adjust.fallback_adjustment(feedback, non_meal)
         log.info("plan adjust fell back to rules action=%s", adjustment.get("action"))
 
-    # 模型可能无视「已有同类任务就不要新增」而返回 add。
-    # 提示词压不住时要在代码层纠正：已有同类任务就改成改它的时间，
-    # 否则用户会看到两个运动任务叠在一起
-    if adjustment.get("action") == "add":
-        want_category = (adjustment.get("task") or {}).get("category")
-        same_kind = [
-            task for task in non_meal
-            if task.get("category") == want_category
-        ]
-        if same_kind:
-            log.info(
-                "plan adjust downgraded add->retime category=%s existing=%s",
-                want_category,
-                same_kind[0].get("title"),
-            )
-            adjustment = {
-                "action": "retime",
-                "task_id": same_kind[0].get("id"),
-                "scheduled_time": (adjustment.get("task") or {}).get("scheduled_time"),
-                "frequency": (adjustment.get("task") or {}).get("frequency"),
-            }
-
-    # 规则兜底给的是「按分类改」，转换成具体任务 id
-    if adjustment.get("action") == "retime" and not adjustment.get("task_id"):
-        target_category = adjustment.get("target_category")
-        candidate = next(
-            (task for task in non_meal if task.get("category") == target_category),
-            None,
-        )
-        if candidate is not None:
-            adjustment["task_id"] = candidate.get("id")
-        else:
-            adjustment = plan_adjust.fallback_adjustment(feedback, [])
+    adjustment = _normalize_adjustment(feedback, non_meal, adjustment)
 
     start = business_today()
     adjusted, changed, removed = plan_adjust.apply_adjustment(non_meal, adjustment, start, duration)

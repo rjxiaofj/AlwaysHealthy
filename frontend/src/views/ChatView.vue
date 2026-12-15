@@ -46,26 +46,52 @@ const visibleMessages = computed(() => messages.value.filter((item) => item.mess
 const input = ref('')
 const sending = ref(false)
 const progress = ref('')
-// 调整计划时模型要跑几秒，只有一行静态文字会显得卡住了。
-// 这里按阶段轮播提示，让用户知道系统在做什么，而不是干等
-const adjustingHints = [
-  '正在理解你的要求',
-  '正在定位要修改的任务',
-  '正在调整时间与频率',
-  '正在核对其他任务有没有被影响',
-]
+type LoadingMode = 'chat' | 'plan_generate' | 'plan_modify' | 'assess' | 'confirm'
+const loadingMode = ref<LoadingMode>('chat')
+
+// 不同任务场景下的阶段提示，让等待过程符合当前动作逻辑
+const LOADING_PRESETS: Record<Exclude<LoadingMode, 'chat' | 'confirm'>, { title: string; hints: string[] }> = {
+  plan_modify: {
+    title: '正在按你的要求修改计划',
+    hints: ['正在定位需要修改的任务', '正在更新任务内容与时间安排', '正在核对其他任务保持不变'],
+  },
+  plan_generate: {
+    title: '正在制定健康管理计划',
+    hints: ['正在结合你的健康档案排程', '正在生成每日任务与三餐安排', '正在校验计划强度与合理性'],
+  },
+  assess: {
+    title: '正在进行健康风险评估',
+    hints: ['正在汇总体征与历史指标', '正在逐项评估风险维度', '正在整理个性化建议与报告'],
+  },
+}
+
 const hintIndex = ref(0)
 let hintTimer: ReturnType<typeof setInterval> | null = null
 
-const showAdjustLoader = computed(
-  () => sending.value && (progress.value.includes('调整') || progress.value.includes('计划')),
-)
+const activePreset = computed(() => {
+  if (loadingMode.value === 'chat' || loadingMode.value === 'confirm') return null
+  return LOADING_PRESETS[loadingMode.value]
+})
 
-function startHintRotation() {
+const loaderTitle = computed(() => {
+  if (activePreset.value) return activePreset.value.title
+  return progress.value || '正在思考回复'
+})
+
+const loaderHint = computed(() => {
+  const preset = activePreset.value
+  if (!preset) return ''
+  return preset.hints[hintIndex.value % preset.hints.length]
+})
+
+function startHintRotation(mode: Exclude<LoadingMode, 'chat' | 'confirm'>) {
+  if (loadingMode.value === mode && hintTimer) return
   stopHintRotation()
+  loadingMode.value = mode
   hintIndex.value = 0
   hintTimer = setInterval(() => {
-    hintIndex.value = (hintIndex.value + 1) % adjustingHints.length
+    const preset = LOADING_PRESETS[mode]
+    hintIndex.value = (hintIndex.value + 1) % preset.hints.length
   }, 1800)
 }
 
@@ -182,6 +208,37 @@ function historyItemsOf(payload: ConfirmationPayload): HistoryCandidate[] {
     .filter((item) => typeof item.id === 'string' && item.id.length > 0)
 }
 
+const TIME_DIVIDER_GAP_MS = 3 * 60 * 1000
+
+function shouldShowTimeDivider(index: number): boolean {
+  const current = visibleMessages.value[index]
+  if (!current?.created_at) return false
+  if (index === 0) return true
+  const prev = visibleMessages.value[index - 1]
+  if (!prev?.created_at) return true
+  const curMs = new Date(current.created_at).getTime()
+  const prevMs = new Date(prev.created_at).getTime()
+  if (Number.isNaN(curMs) || Number.isNaN(prevMs)) return false
+  return curMs - prevMs >= TIME_DIVIDER_GAP_MS
+}
+
+function formatDividerTime(iso: string): string {
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return ''
+  const now = new Date()
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate()
+  const hh = String(date.getHours()).padStart(2, '0')
+  const mm = String(date.getMinutes()).padStart(2, '0')
+  if (sameDay) return `${hh}:${mm}`
+  const yyyy = date.getFullYear()
+  const mo = String(date.getMonth() + 1).padStart(2, '0')
+  const dd = String(date.getDate()).padStart(2, '0')
+  return `${yyyy}年${mo}月${dd}日 ${hh}:${mm}`
+}
+
 function confirmationFromPending(pending: PendingRun | null): ConfirmationPayload | null {
   const meta = pending?.meta || {}
   const approvalType = meta.approval_type
@@ -202,7 +259,30 @@ function confirmationFromPending(pending: PendingRun | null): ConfirmationPayloa
   }
 }
 
-async function newConversation() {
+function isUnusedConversation(item: Conversation): boolean {
+  const preview = (item.last_message || '').trim()
+  const title = (item.title || '').trim()
+  return !preview && (!title || title === '新的健康对话')
+}
+
+async function newConversation(force = false) {
+  // 已有未使用的空白会话时不重复新建，直接切过去避免左侧堆出一串空会话
+  if (!force && conversations.value.length) {
+    if (activeId.value && !messages.value.length && !sending.value) {
+      clearImages()
+      input.value = ''
+      toast.push('当前已是空白对话，直接输入即可', 'info')
+      return
+    }
+    const existingUnused = conversations.value.find((item) => isUnusedConversation(item))
+    if (existingUnused) {
+      clearImages()
+      input.value = ''
+      await openConversation(existingUnused.id)
+      toast.push('已切换到未使用的空白对话', 'info')
+      return
+    }
+  }
   const created = await chatApi.create()
   activeId.value = created.id
   messages.value = []
@@ -238,7 +318,7 @@ async function deleteConversation(id: string) {
   }
   await loadConversations()
   if (!activeId.value && conversations.value.length) await openConversation(conversations.value[0].id)
-  else if (!conversations.value.length) await newConversation()
+  else if (!conversations.value.length) await newConversation(true)
 }
 
 async function clearAllConversations() {
@@ -257,16 +337,25 @@ async function clearAllConversations() {
   clearImages()
   input.value = ''
   await loadConversations()
-  await newConversation()
+  await newConversation(true)
 }
 
 function handleEvent(event: string, data: Record<string, unknown>) {
   if (event === 'node_progress') {
     const message = String(data.message || '正在处理')
     progress.value = message
-    // 进入调整阶段才开始轮播，其他阶段用原来的三点动画
-    if (message.includes('调整')) startHintRotation()
-    else stopHintRotation()
+    if (message.includes('调整')) {
+      startHintRotation('plan_modify')
+    } else if (message.includes('制定') || message.includes('计划草稿') || message.includes('校验计划')) {
+      // 修改计划恢复后也会经过 plan / validate_plan，保持 plan_modify 文案不跳回“制定”
+      if (loadingMode.value !== 'plan_modify') startHintRotation('plan_generate')
+    } else if (message.includes('评估') || message.includes('建议') || message.includes('报告')) {
+      startHintRotation('assess')
+    } else if (loadingMode.value !== 'plan_modify') {
+      stopHintRotation()
+      loadingMode.value = 'chat'
+    }
+    void scrollToBottom()
   } else if (event === 'token') {
     streamingText.value += String(data.content || '')
     scrollToBottom()
@@ -351,7 +440,9 @@ async function send() {
   resetPlanDetail()
   feedbackOpen.value = false
   feedback.value = ''
-  progress.value = '正在连接'
+  stopHintRotation()
+  loadingMode.value = 'chat'
+  progress.value = '正在理解你的问题'
   streamingText.value = ''
   messages.value.push({
     id: `local-${Date.now()}`,
@@ -383,6 +474,8 @@ async function send() {
     sending.value = false
     progress.value = ''
     streamingText.value = ''
+    stopHintRotation()
+    loadingMode.value = 'chat'
     if (!destroyed) await refreshMessages()
   }
 }
@@ -410,7 +503,21 @@ async function resume(decision: 'approve' | 'modify' | 'reject') {
   }
 
   sending.value = true
-  progress.value = '正在恢复工作流'
+  if (decision === 'modify' && (target.approval_type === 'plan' || target.approval_type === 'plan_draft')) {
+    progress.value = '正在按你的要求修改计划'
+    startHintRotation('plan_modify')
+  } else if (decision === 'approve' && target.approval_type === 'plan_draft') {
+    progress.value = '正在制定健康管理计划'
+    startHintRotation('plan_generate')
+  } else if (decision === 'approve' && target.approval_type === 'profile') {
+    progress.value = '正在进行健康风险评估'
+    startHintRotation('assess')
+  } else {
+    stopHintRotation()
+    loadingMode.value = 'confirm'
+    progress.value = decision === 'reject' ? '正在取消本次操作' : '正在保存确认结果'
+  }
+  await scrollToBottom()
   // 历史确认卡只走 approve 一条路：逐条三选由 choices 表达，
   // 「不记」就是那条的 drop，不需要再用整卡的 modify/reject
   const choices =
@@ -444,6 +551,8 @@ async function resume(decision: 'approve' | 'modify' | 'reject') {
     sending.value = false
     progress.value = ''
     streamingText.value = ''
+    stopHintRotation()
+    loadingMode.value = 'chat'
     if (!destroyed) await refreshMessages()
   }
 }
@@ -466,6 +575,22 @@ function changeCardOf(item: ChatMessage): ChangeCardMeta | null {
   const meta = item.meta as unknown as ChangeCardMeta
   if (!meta || (meta.kind !== 'plan_change' && meta.kind !== 'answer_revision')) return null
   return meta
+}
+
+/** 计划生效收口消息：改成可视化卡片，方便用户一眼看到状态并直达计划页打卡 */
+function isPlanActivatedMessage(item: ChatMessage): boolean {
+  return item.role === 'assistant' && item.message_type !== 'change_card' && item.content.includes('计划已生效')
+}
+
+function goActivatedPlan() {
+  for (let i = messages.value.length - 1; i >= 0; i -= 1) {
+    const card = changeCardOf(messages.value[i])
+    if (card?.kind === 'plan_change' && card.plan_id) {
+      router.push({ path: '/plans', query: { plan: card.plan_id } })
+      return
+    }
+  }
+  router.push('/plans')
 }
 
 function formatTime(raw: string): string {
@@ -613,7 +738,7 @@ function summaryLines(): string[] {
 
 onMounted(async () => {
   await loadConversations()
-  if (!conversations.value.length) await newConversation()
+  if (!conversations.value.length) await newConversation(true)
 })
 
 onBeforeUnmount(() => {
@@ -659,7 +784,7 @@ onBeforeUnmount(() => {
             </button>
           </div>
         </div>
-        <button class="btn btn-primary mb-3 w-full" @click="newConversation">新建对话</button>
+        <button class="btn btn-primary mb-3 w-full" @click="newConversation()">新建对话</button>
         <div class="conversation-list scroll-thin flex flex-1 flex-col gap-1 overflow-y-auto">
           <ConversationItem
             v-for="item in conversations"
@@ -705,24 +830,55 @@ onBeforeUnmount(() => {
           description="例如：我今年 39 岁，男，身高 175，体重 88 公斤，血压 150/95，每周运动 1 天"
         />
 
-        <div
-          v-for="item in visibleMessages"
-          :key="item.id"
-          class="flex items-start gap-2"
-          :class="item.role === 'user' ? 'justify-end' : 'justify-start'"
-        >
+        <template v-for="(item, index) in visibleMessages" :key="item.id">
+          <div v-if="shouldShowTimeDivider(index)" class="chat-time-divider" data-testid="chat-time-divider">
+            <span>{{ formatDividerTime(item.created_at) }}</span>
+          </div>
+
+          <div
+            class="flex items-start gap-2"
+            :class="item.role === 'user' ? 'justify-end' : 'justify-start'"
+          >
           <div v-if="item.role !== 'user'" class="mt-0.5 shrink-0">
             <AppLogo :size="28" />
           </div>
 
-          <!-- 修改记录卡：与下方计划确认卡用同一个宽度上限，两张卡必定同宽 -->
-          <div v-if="changeCardOf(item)" class="min-w-0 max-w-[860px] flex-1">
+          <!-- 修改记录卡：与所有 AI 回复/加载/确认卡统一为对话区一半宽度 -->
+          <div v-if="changeCardOf(item)" class="min-w-0 max-w-[85%] flex-1 md:max-w-[50%]">
             <ChangeCard :meta="changeCardOf(item)!" :time="formatTime(item.created_at)" />
+          </div>
+
+          <!-- 计划已生效可视化卡片：与修改记录卡同宽，提供直达健康管理打卡入口 -->
+          <div v-else-if="isPlanActivatedMessage(item)" class="plan-active-card min-w-0 max-w-[85%] flex-1 md:max-w-[50%]">
+            <div class="plan-active-head">
+              <span class="plan-active-icon" aria-hidden="true">
+                <AppIcon name="check" :size="15" />
+              </span>
+              <div class="min-w-0 flex-1">
+                <p class="plan-active-title">计划已生效</p>
+                <p class="plan-active-sub">每日任务与打卡日程已同步到健康管理页</p>
+              </div>
+              <span class="plan-active-badge">执行中</span>
+            </div>
+            <div class="plan-active-body">
+              <div class="plan-active-pill">
+                <AppIcon name="calendar" :size="14" />
+                <span>按日查看任务并完成打卡</span>
+              </div>
+            </div>
+            <div class="plan-active-foot">
+              <button class="btn btn-primary !px-3 !py-1.5 text-[12px]" type="button" @click="goActivatedPlan">
+                前往健康管理打卡
+                <AppIcon name="arrow-right" :size="13" />
+              </button>
+              <span class="plan-active-time">{{ formatTime(item.created_at) }}</span>
+            </div>
           </div>
 
           <div
             v-else
-            class="max-w-[76%] whitespace-pre-wrap rounded-[14px] px-4 py-3 text-[13px] leading-relaxed"
+            class="whitespace-pre-wrap rounded-[14px] px-4 py-3 text-[13px] leading-relaxed"
+            :class="item.role === 'user' ? 'max-w-[75%] md:max-w-[50%]' : 'min-w-0 max-w-[85%] flex-1 md:max-w-[50%]'"
             :style="
               item.role === 'user'
                 ? { background: 'var(--color-primary)', color: 'var(--color-bg)' }
@@ -749,49 +905,15 @@ onBeforeUnmount(() => {
           <div v-if="item.role === 'user'" class="mt-0.5 shrink-0">
             <UserAvatar :size="28" />
           </div>
-        </div>
-
-        <div v-if="streamingText || (sending && !streamingText)" class="flex items-start justify-start gap-2">
-          <div class="mt-0.5 shrink-0">
-            <AppLogo :size="28" />
           </div>
-          <div
-            class="max-w-[76%] whitespace-pre-wrap rounded-[14px] border px-4 py-3 text-[13px] leading-relaxed"
-            :style="{ background: 'var(--color-bg-secondary)', borderColor: 'var(--color-border)' }"
-          >
-            <span v-if="streamingText">{{ streamingText }}</span>
-            <!-- 调整计划要跑几秒，用带阶段的 loader 让等待有进展感 -->
-            <div v-else-if="showAdjustLoader" class="adjust-loader" role="status" aria-live="polite">
-              <div class="adjust-loader-head">
-                <span class="adjust-spinner" aria-hidden="true"></span>
-                <span class="adjust-loader-title">正在调整计划</span>
-              </div>
-              <p class="adjust-loader-hint">{{ adjustingHints[hintIndex] }}</p>
-              <div class="adjust-loader-track" aria-hidden="true">
-                <span class="adjust-loader-bar" />
-              </div>
-            </div>
-            <div v-else class="adjust-loader" role="status" aria-live="polite" aria-label="智能助手正在思考">
-              <div class="adjust-loader-head">
-                <span class="adjust-spinner" aria-hidden="true"></span>
-                <span class="adjust-loader-title">{{ progress || '正在思考与生成中' }}</span>
-                <span class="typing-dots" aria-hidden="true"><span /><span /><span /></span>
-              </div>
-              <div class="adjust-loader-track" aria-hidden="true">
-                <span class="adjust-loader-bar" />
-              </div>
-            </div>
-          </div>
-        </div>
+        </template>
 
-        <!-- 确认卡跟 AI 消息一起缩进，与上方的修改记录卡用同一个宽度上限（600px）：
-          两张卡一宽一窄会明显错位；上限收到 600px 时任务列表挤成两列断行，
-         放到 860px 既能容纳「时间 + 分类 + 时长 + 标题」一行，也不会顶到窗边 -->
+        <!-- 确认卡跟 AI 消息一起缩进，统一为对话区一半宽度 -->
         <div v-if="confirmation" class="flex items-start justify-start gap-2">
           <div class="mt-0.5 shrink-0">
             <AppLogo :size="28" />
           </div>
-          <div class="glass-strong card-pad-sm min-w-0 max-w-[860px] flex-1">
+          <div class="glass-strong card-pad-sm min-w-0 max-w-[85%] flex-1 md:max-w-[50%]">
           <p class="text-[13px] font-medium">{{ confirmation.message }}</p>
 
           <!-- 既往史确认卡：一条一行，每条三选。改不改、记不记都由用户点 -->
@@ -1008,6 +1130,36 @@ onBeforeUnmount(() => {
           </div>
           </div>
         </div>
+
+        <!-- 流式输出与加载态始终位于对话流最底部（包括旧确认卡下方），符合时间先后逻辑 -->
+        <div v-if="streamingText || (sending && !streamingText)" class="flex items-start justify-start gap-2">
+          <div class="mt-0.5 shrink-0">
+            <AppLogo :size="28" />
+          </div>
+          <div
+            v-if="streamingText"
+            class="min-w-0 max-w-[85%] flex-1 whitespace-pre-wrap rounded-[14px] border px-4 py-3 text-[13px] leading-relaxed md:max-w-[50%]"
+            :style="{ background: 'var(--color-bg-secondary)', borderColor: 'var(--color-border)' }"
+          >
+            {{ streamingText }}
+          </div>
+          <div
+            v-else
+            class="loader-card min-w-0 max-w-[85%] flex-1 rounded-[14px] border px-4 py-3 md:max-w-[50%]"
+            role="status"
+            aria-live="polite"
+            :aria-label="loaderTitle"
+          >
+            <div class="loader-head">
+              <span class="loader-pulse" aria-hidden="true" />
+              <span class="loader-title">{{ loaderTitle }}</span>
+            </div>
+            <p v-if="loaderHint" class="loader-hint">{{ loaderHint }}</p>
+            <div class="loader-track" aria-hidden="true">
+              <span class="loader-bar" />
+            </div>
+          </div>
+        </div>
       </div>
 
       <footer class="border-t px-4 py-3" :style="{ borderColor: 'var(--color-border)' }">
@@ -1025,7 +1177,7 @@ onBeforeUnmount(() => {
             </button>
           </div>
         </div>
-        <div class="flex items-end gap-2">
+        <div class="flex items-center gap-2">
           <input
             ref="imageInput"
             type="file"
@@ -1047,7 +1199,7 @@ onBeforeUnmount(() => {
           <textarea
             v-model="input"
             rows="1"
-            class="field max-h-[120px] resize-none"
+            class="field chat-input max-h-[120px] resize-none"
             placeholder="描述症状或问题，可带图"
             :disabled="sending"
             @keydown="onKeydown"
@@ -1079,7 +1231,7 @@ onBeforeUnmount(() => {
               </button>
             </div>
           </div>
-          <button class="btn btn-primary mb-3 w-full" @click="newConversation">新建对话</button>
+          <button class="btn btn-primary mb-3 w-full" @click="newConversation()">新建对话</button>
           <div class="scroll-thin flex flex-1 flex-col gap-1 overflow-y-auto">
             <ConversationItem
               v-for="item in conversations"
@@ -1124,119 +1276,95 @@ onBeforeUnmount(() => {
   padding-right: 6px;
 }
 
-/* 调整计划的 loader：转圈 + 阶段文案 + 进度条，替代单调的三点 */
-.adjust-loader {
+/* 加载状态卡：柔和脉动点 + 阶段文案 + 细进度条，与上方卡片同宽且始终落在旧卡片下方 */
+.loader-card {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  min-width: 200px;
+  gap: 8px;
+  background: var(--color-card-surface);
+  border-color: var(--color-card-border);
+  box-shadow: 0 1px 2px var(--color-shadow);
 }
 
-.adjust-loader-head {
+.loader-head {
   display: flex;
   align-items: center;
   gap: 8px;
 }
 
-.adjust-spinner {
-  width: 12px;
-  height: 12px;
-  border: 2px solid var(--color-border);
-  border-top-color: var(--color-primary);
-  border-radius: 50%;
-  animation: adjust-spin 0.8s linear infinite;
+.loader-pulse {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background: var(--color-primary);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-primary) 35%, transparent);
+  animation: loader-pulse-ring 1.6s ease-out infinite;
 }
 
-@keyframes adjust-spin {
-  to {
-    transform: rotate(360deg);
+@keyframes loader-pulse-ring {
+  0% {
+    transform: scale(0.92);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-primary) 38%, transparent);
+  }
+  70% {
+    transform: scale(1);
+    box-shadow: 0 0 0 6px color-mix(in srgb, var(--color-primary) 0%, transparent);
+  }
+  100% {
+    transform: scale(0.92);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-primary) 0%, transparent);
   }
 }
 
-.adjust-loader-title {
+.loader-title {
   font-size: 13px;
   font-weight: 500;
+  color: var(--color-text-primary);
 }
 
-.adjust-loader-hint {
+.loader-hint {
   margin: 0;
+  padding-left: 16px;
   font-size: 12px;
   color: var(--color-text-secondary);
   min-height: 18px;
 }
 
-.adjust-loader-track {
-  height: 2px;
+.loader-track {
+  height: 3px;
   border-radius: 999px;
   background: var(--color-bg-secondary);
   overflow: hidden;
 }
 
-.adjust-loader-bar {
+.loader-bar {
   display: block;
   height: 100%;
-  width: 40%;
+  width: 36%;
   border-radius: 999px;
-  background: var(--color-primary);
-  animation: adjust-slide 1.4s ease-in-out infinite;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--color-primary) 85%, transparent),
+    transparent
+  );
+  animation: loader-slide 1.5s ease-in-out infinite;
 }
 
-@keyframes adjust-slide {
+@keyframes loader-slide {
   0% {
-    transform: translateX(-100%);
+    transform: translateX(-110%);
   }
   100% {
-    transform: translateX(350%);
+    transform: translateX(340%);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .adjust-spinner,
-  .adjust-loader-bar {
+  .loader-pulse,
+  .loader-bar {
     animation: none;
-  }
-}
-
-.typing-dots {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 18px;
-}
-
-.typing-dots span {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: var(--color-text-tertiary);
-  animation: chat-thinking 1.2s infinite ease-in-out;
-}
-
-.typing-dots span:nth-child(2) {
-  animation-delay: 0.15s;
-}
-
-.typing-dots span:nth-child(3) {
-  animation-delay: 0.3s;
-}
-
-@keyframes chat-thinking {
-  0%,
-  80%,
-  100% {
-    opacity: 0.25;
-    transform: translateY(0);
-  }
-  40% {
-    opacity: 1;
-    transform: translateY(-3px);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .typing-dots span {
-    animation: none;
-    opacity: 0.6;
   }
 }
 
@@ -1289,5 +1417,112 @@ onBeforeUnmount(() => {
   font-size: 11px;
   line-height: 1.7;
   color: var(--color-text-tertiary);
+}
+
+/* 计划已生效可视化卡片：与 ChangeCard 同宽同级，突出完成状态与打卡入口 */
+.plan-active-card {
+  border: 1px solid color-mix(in srgb, var(--color-success) 32%, var(--color-card-border));
+  border-radius: var(--radius-sub);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--color-success) 6%, var(--color-card-surface)) 0%,
+    var(--color-card-surface) 58%
+  );
+  padding: 13px 14px 11px;
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--color-success) 8%, var(--color-shadow));
+}
+
+.plan-active-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.plan-active-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  flex-shrink: 0;
+  background: color-mix(in srgb, var(--color-success) 15%, transparent);
+  color: var(--color-success);
+}
+
+.plan-active-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.plan-active-sub {
+  margin: 2px 0 0;
+  font-size: 11px;
+  color: var(--color-text-secondary);
+}
+
+.plan-active-badge {
+  flex-shrink: 0;
+  font-size: 11px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-success) 14%, transparent);
+  color: var(--color-success);
+}
+
+.plan-active-body {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--color-bg-secondary);
+}
+
+.plan-active-pill {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.plan-active-foot {
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px solid var(--color-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.plan-active-time {
+  font-size: 11px;
+  color: var(--color-text-tertiary);
+}
+
+/* 同一会话间隔 3 分钟以上显示时间分割线 */
+.chat-time-divider {
+  display: flex;
+  justify-content: center;
+  margin: 4px 0;
+}
+
+.chat-time-divider span {
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: var(--color-bg-secondary);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--color-text-tertiary);
+}
+
+/* 底部聊天输入框：单行时占位符与两侧按钮精确垂直居中，多行仍可自动撑开 */
+textarea.chat-input {
+  height: 40px;
+  min-height: 40px;
+  padding: 10px 14px;
+  line-height: 18px;
 }
 </style>

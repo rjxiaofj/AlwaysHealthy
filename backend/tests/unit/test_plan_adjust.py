@@ -176,3 +176,52 @@ def test_prompt_forbids_full_rewrite():
     assert "不要重写整份计划" in prompt
     assert "其他任务一律不动" in prompt
     assert "快走二十分钟" in prompt
+
+
+def test_update_replaces_only_matching_task_across_all_days():
+    """「19:00的快走帮我改成健身，所有的都改」只改快走的所有天数实例，不动其他任务。"""
+    tasks = [
+        {"id": "w1", "title": "快走二十分钟", "category": "exercise", "scheduled_date": date(2026, 12, 15), "scheduled_time": "19:00", "frequency": "every_other_day"},
+        {"id": "w2", "title": "快走二十分钟", "category": "exercise", "scheduled_date": date(2026, 12, 17), "scheduled_time": "19:00", "frequency": "every_other_day"},
+        {"id": "d1", "title": "记录当天饮食", "category": "diet", "scheduled_date": date(2026, 12, 15), "scheduled_time": "20:30", "frequency": "daily"},
+        {"id": "m1", "title": "测量并记录血压", "category": "monitoring", "scheduled_date": date(2026, 12, 15), "scheduled_time": "08:00", "frequency": "daily"},
+    ]
+    plan_adj = adjust.fallback_adjustment("19:00的快走帮我改成健身，所有的都改", tasks)
+    assert plan_adj["action"] == "update"
+    assert plan_adj["title"] == "健身"
+
+    new, changed, removed = adjust.apply_adjustment(tasks, plan_adj, date(2026, 12, 15), 7)
+    assert removed == []
+    assert [t["title"] for t in new if t["category"] == "exercise"] == ["健身", "健身"]
+    assert all(t["scheduled_time"] == "19:00" for t in new if t["category"] == "exercise")
+    # 其他任务原样保留，标题与时间都不变
+    diet = next(t for t in new if t["id"] == "d1")
+    bp = next(t for t in new if t["id"] == "m1")
+    assert diet["title"] == "记录当天饮食" and diet["scheduled_time"] == "20:30"
+    assert bp["title"] == "测量并记录血压" and bp["scheduled_time"] == "08:00"
+    assert any(item["field"] == "title" and item["to"] == "健身" for item in changed)
+
+
+def test_update_works_on_draft_tasks_without_ids():
+    """草稿任务没有 id 字段时，也不能因为空串碰撞而误改其他任务。"""
+    draft_tasks = [
+        {"title": "测量并记录血压", "category": "monitoring", "scheduled_date": date(2026, 12, 15), "scheduled_time": "08:00", "frequency": "daily"},
+        {"title": "快走二十分钟", "category": "exercise", "scheduled_date": date(2026, 12, 15), "scheduled_time": "19:00", "frequency": "every_other_day"},
+        {"title": "快走二十分钟", "category": "exercise", "scheduled_date": date(2026, 12, 17), "scheduled_time": "19:00", "frequency": "every_other_day"},
+        {"title": "记录当天饮食", "category": "diet", "scheduled_date": date(2026, 12, 15), "scheduled_time": "20:30", "frequency": "daily"},
+    ]
+    adj = adjust.fallback_adjustment("把19:00的快走改成健身", draft_tasks)
+    new, changed, _ = adjust.apply_adjustment(draft_tasks, adj, date(2026, 12, 15), 7)
+    assert [t["title"] for t in new if t["category"] == "exercise"] == ["健身", "健身"]
+    assert next(t for t in new if t["category"] == "monitoring")["title"] == "测量并记录血压"
+    assert next(t for t in new if t["category"] == "diet")["title"] == "记录当天饮食"
+    assert len(changed) == 1
+
+
+def test_parse_response_update():
+    raw = '{"action":"update","task_id":"t1","title":"健身","scheduled_time":"晚上7点"}'
+    parsed = adjust.parse_adjust_response(raw)
+    assert parsed is not None
+    assert parsed["action"] == "update"
+    assert parsed["title"] == "健身"
+    assert parsed["scheduled_time"] == "19:00"

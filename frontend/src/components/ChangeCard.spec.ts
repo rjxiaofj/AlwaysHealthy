@@ -12,7 +12,7 @@ function mountCard(meta: ChangeCardMeta) {
 }
 
 describe('ChangeCard', () => {
-  it('计划卡显示版本、周期、任务数与改动计数', () => {
+  it('计划卡显示版本、周期、任务数，不显示改动数字统计块', () => {
     const wrapper = mountCard({
       kind: 'plan_change',
       action: 'revised',
@@ -33,10 +33,7 @@ describe('ChangeCard', () => {
     expect(text).toContain('7 天')
     expect(text).toContain('21 项任务')
     expect(text).toContain('待确认')
-    // 三个统计块各显示自己的数字
-    expect(text).toContain('改动')
-    expect(text).toContain('新增')
-    expect(text).toContain('删除')
+    expect(wrapper.find('.change-card-stats').exists()).toBe(false)
   })
 
   it('首次生成不显示「计划已修改」', () => {
@@ -334,7 +331,7 @@ describe('ChangeCard 三餐不影响结构调整计数', () => {
     expect(text).toContain('三餐：16 餐换了菜')
   })
 
-  it('有结构调整时统计块只报调整数，不含三餐', () => {
+  it('有结构调整时不显示数字统计块，仍保留三餐摘要与明细', () => {
     const wrapper = mountCard({
       kind: 'plan_change',
       action: 'revised',
@@ -351,10 +348,8 @@ describe('ChangeCard 三餐不影响结构调整计数', () => {
 
     const text = wrapper.text()
     expect(text).toContain('计划已修改')
-    // 只保留非零项：删除 4，不摆「改动 0 / 新增 0」两个空格子
-    const stats = wrapper.findAll('.change-card-stat-value').map((n) => n.text())
-    expect(stats).toEqual(['4'])
-    expect(text).toContain('删除')
+    expect(wrapper.find('.change-card-stats').exists()).toBe(false)
+    expect(text).toContain('晨起称重')
     expect(text).toContain('三餐：16 餐换了菜')
   })
 })

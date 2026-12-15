@@ -133,16 +133,123 @@ def _wants_fitness(text: str) -> bool:
     )
 
 
+# 识别「把 A 改成 B」「19:00的快走帮我改成健身，所有的都改」这类替换表达
+_REPLACE_PATTERN = re.compile(
+    r"(?:把|将)?(?P<src>[^，。！？\n]{1,30}?)(?:帮我|给我|请)?(?:全部|都)?(?:改|换|替换)(?:成|为|做)(?P<dst>[^，。！？\n]{1,30})"
+)
+
+# 剥离替换目标里的时间、修饰语与泛指词，只留核心任务名
+_DST_STRIP_PATTERNS = (
+    re.compile(r"^(?:去|做|进行|安排|每天|每日|天天|晚上|早上|上午|下午|傍晚|凌晨|所有|全部|都)+"),
+    re.compile(r"(?:吧|啊|呀|了|的|哦|呢|一下|好了|就行|就可以了)+$"),
+)
+
+
+def _clean_task_name(raw: str) -> str:
+    text = (raw or "").strip()
+    # 先去掉时刻片段，避免「改成明天晚上7点」把时间当任务名
+    for pattern in _TIME_PATTERNS:
+        text = pattern.sub("", text)
+    text = re.sub(r"[零一二两三四五六七八九十]{1,3}\s*点\s*半?", "", text)
+    text = re.sub(r"(?:每天|每日|天天|隔天|每周|晚上|早上|早晨|上午|中午|下午|傍晚|凌晨|夜里|夜间)", "", text)
+    for pattern in _DST_STRIP_PATTERNS:
+        text = pattern.sub("", text).strip()
+    return text.strip(" ，。、:：")
+
+
+def _match_target_task(
+    tasks: list[dict[str, Any]],
+    src_text: str,
+    when: str | None,
+) -> dict[str, Any] | None:
+    """按原话关键词与时刻精准定位目标任务，避免误改无关任务。"""
+    if not tasks:
+        return None
+    src_clean = _clean_task_name(src_text)
+    scored: list[tuple[int, dict[str, Any]]] = []
+    for task in tasks:
+        title = str(task.get("title") or "")
+        score = 0
+        if src_clean and (src_clean in title or title in src_clean):
+            score += 10
+        elif src_clean:
+            # 两字以上的公共片段也算命中（如「快走」命中「快走二十分钟」）
+            for idx in range(max(0, len(src_clean) - 1)):
+                piece = src_clean[idx : idx + 2]
+                if len(piece) == 2 and piece in title:
+                    score += 6
+                    break
+        if when and task.get("scheduled_time") == when:
+            score += 4
+        if score > 0:
+            scored.append((score, task))
+    if not scored:
+        return None
+    scored.sort(key=lambda item: item[0], reverse=True)
+    return scored[0][1]
+
+
+def _task_ref(task: dict[str, Any]) -> str:
+    raw_id = str(task.get("id") or "").strip()
+    if raw_id:
+        return raw_id
+    return f"title:{task.get('title') or ''}"
+
+
+def _unique_task_templates(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """按标题去重展示给模型，避免 7 天 30 条重复行干扰模型定位。"""
+    seen: set[str] = set()
+    unique: list[dict[str, Any]] = []
+    for task in tasks:
+        title = str(task.get("title") or "")
+        key = f"{title}|{task.get('category') or ''}|{task.get('scheduled_time') or ''}"
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(task)
+    return unique
+
+
 def fallback_adjustment(
     text: str,
     tasks: list[dict[str, Any]],
 ) -> dict[str, Any]:
     """模型不可用时按规则改一处。
 
-    只做最常见的一件事：把某个运动任务的提醒时间改到用户说的时刻。
+    支持两类高频调整：
+    1. 「把 19:00 的快走改成健身」→ 精准匹配目标任务做 update（改名/内容），不动其他任务；
+    2. 「每天晚上 7 点去健身」→ 改运动任务的时间与频率，无运动任务时新增。
     改动范围必须最小——宁可少改，也不要因为猜错而删掉用户的任务。
     """
     when = parse_time_text(text)
+    wants_daily = "每天" in (text or "") or "天天" in (text or "")
+
+    # 优先识别「把 A 改成 B」：这类要求改的是任务内容本身，不能只做 retime
+    replace_match = _REPLACE_PATTERN.search(text or "")
+    if replace_match and tasks:
+        src_part = replace_match.group("src")
+        dst_part = replace_match.group("dst")
+        new_title = _clean_task_name(dst_part)
+        # 目标是纯时间（例如「把快走改成8点」）时走下面的 retime，不改标题
+        if new_title:
+            target = _match_target_task(tasks, src_part, when)
+            if target is not None:
+                dst_time = parse_time_text(dst_part)
+                result: dict[str, Any] = {
+                    "action": "update",
+                    "task_id": _task_ref(target),
+                    "target_title": target.get("title"),
+                    "title": new_title,
+                    "description": f"按自己的节奏完成「{new_title}」，注意循序渐进与安全",
+                    "completion_criteria": f"完成当天的{new_title}安排",
+                    "reason": f"把「{target.get('title')}」改成「{new_title}」",
+                }
+                if dst_time:
+                    result["scheduled_time"] = dst_time
+                if wants_daily:
+                    result["frequency"] = "daily"
+                return result
+
     if not when:
         return {"action": "none", "reason": "没说清时间"}
 
@@ -164,8 +271,7 @@ def fallback_adjustment(
             "reason": f"新增每天 {when} 的健身安排",
         }
 
-    wants_daily = "每天" in (text or "") or "天天" in (text or "")
-    result: dict[str, Any] = {
+    result = {
         "action": "retime",
         "target_category": "exercise",
         "scheduled_time": when,
@@ -187,11 +293,11 @@ def build_adjust_prompt(
 
     只让它输出「改哪些」，不输出整份计划——否则它一定会顺手重写别的任务。
     """
-    # 只给标题、分类、时间、频率这几个字段：给太多字段模型会开始编造
+    # 去重后只给标题、分类、时间、频率这几个字段：减少噪音并确保草稿任务也有稳定标识
     lines: list[str] = []
-    for task in tasks[:40]:
+    for task in _unique_task_templates(tasks)[:40]:
         lines.append(
-            f"- id={task.get('id', '')} | {task.get('title', '')} | "
+            f"- id={_task_ref(task)} | {task.get('title', '')} | "
             f"{task.get('category', '')} | {task.get('scheduled_time') or '不限时'} | "
             f"{task.get('frequency') or 'daily'}"
         )
@@ -199,26 +305,26 @@ def build_adjust_prompt(
 
     return f"""用户要求调整计划，原话是：「{text}」。
 
-当前计划共 {duration_days} 天，现有任务如下：
+当前计划共 {duration_days} 天，现有任务如下（同名任务会在计划各天批量同步）：
 {task_block}
 
 请判断用户到底想改什么，然后**只输出要改的那部分**，不要重写整份计划。
 
-输出 JSON，格式二选一：
-1. 改时间：{{"action":"retime","task_id":"要改的任务id","scheduled_time":"HH:MM","frequency":"daily|every_other_day（可选，用户说每天时用 daily）"}}
-2. 新增任务：{{"action":"add","task":{{"title":"任务名","category":"exercise|diet|monitoring|sleep|mental","description":"做法","scheduled_time":"HH:MM","frequency":"daily|every_other_day","duration_minutes":30,"completion_criteria":"完成标准","checkin_type":"boolean"}}}}
-3. 删除任务：{{"action":"remove","task_id":"要删的任务id"}}
-4. 不改：{{"action":"none","reason":"说明为什么"}}
+输出 JSON，格式五选一：
+1. 修改/替换任务（改名称、内容，可同时改时间或频率）：{{"action":"update","task_id":"要改的任务id","title":"新任务名","description":"简短做法（可选）","completion_criteria":"完成标准（可选）","duration_minutes":30,"scheduled_time":"HH:MM（可选，不改时间可不填）","frequency":"daily|every_other_day（可选）"}}
+2. 仅改时间/频率：{{"action":"retime","task_id":"要改的任务id","scheduled_time":"HH:MM","frequency":"daily|every_other_day（可选，用户说每天时用 daily）"}}
+3. 新增任务：{{"action":"add","task":{{"title":"任务名","category":"exercise|diet|monitoring|sleep|mental","description":"做法","scheduled_time":"HH:MM","frequency":"daily|every_other_day","duration_minutes":30,"completion_criteria":"完成标准","checkin_type":"boolean"}}}}
+4. 删除任务：{{"action":"remove","task_id":"要删的任务id"}}
+5. 不改：{{"action":"none","reason":"说明为什么"}}
 
 规则（按顺序判断，前一条优先）：
-1. 用户只说某件事的时间，就只改那件事，其他任务一律不动。
-2. **已有同类任务时只能改时间，绝对不能新增**。用户说「去健身」，而列表里已有
-   「快走二十分钟」这类 category=exercise 的任务，就必须对它做 retime。
-   再 add 一条就变成了两个运动任务，用户会看到重复安排。
-3. 只有列表里完全没有同类任务时，才允许 add。
-4. 用户说「每天」而原任务是 every_other_day 时，要同时把 frequency 改成 daily。
-5. 不要因为调整就重新生成三餐，三餐由别的流程处理。
-6. 只输出 JSON，不要解释。"""
+1. 用户说「把某任务改成另一件事」（例如「19:00的快走改成健身」），必须用 update，精准定位那个 task_id 并同时更新 title、description 和 completion_criteria（完成标准必须与新任务匹配，不能残留旧任务做法），绝对不能改其他无关任务。
+2. 用户只说某件事的时间，就只改那件事，其他任务一律不动。
+3. **已有同类任务时只能用 update 或 retime，绝对不能新增**。例如列表里已有「快走二十分钟」(category=exercise)，用户说「改成健身」就用 update，说「改到晚上7点」就用 retime。
+4. 只有列表里完全没有同类任务时，才允许 add。
+5. 用户说「每天」而原任务是 every_other_day 时，要同时把 frequency 改成 daily。
+6. 不要因为调整就重新生成三餐，三餐由别的流程处理。
+7. 只输出 JSON，不要解释。"""
 
 
 def parse_adjust_response(raw: str) -> dict[str, Any] | None:
@@ -243,8 +349,23 @@ def parse_adjust_response(raw: str) -> dict[str, Any] | None:
     if not isinstance(parsed, dict):
         return None
     action = parsed.get("action")
-    if action not in ("retime", "add", "remove", "none"):
+    if action not in ("update", "retime", "add", "remove", "none"):
         return None
+    if action == "update":
+        if not parsed.get("task_id"):
+            return None
+        if parsed.get("scheduled_time"):
+            fixed = parse_time_text(str(parsed.get("scheduled_time") or ""))
+            if fixed:
+                parsed["scheduled_time"] = fixed
+            else:
+                parsed.pop("scheduled_time", None)
+        has_change = any(
+            parsed.get(field)
+            for field in ("title", "description", "completion_criteria", "duration_minutes", "scheduled_time", "frequency")
+        )
+        if not has_change:
+            return None
     if action == "retime":
         if not parsed.get("task_id"):
             return None
@@ -263,6 +384,32 @@ def parse_adjust_response(raw: str) -> dict[str, Any] | None:
         if fixed:
             task["scheduled_time"] = fixed
     return parsed
+
+
+def _resolve_target_title(
+    tasks: list[dict[str, Any]],
+    target_id: str,
+    explicit_title: str | None = None,
+) -> str | None:
+    if explicit_title:
+        return explicit_title
+    if target_id.startswith("title:"):
+        return target_id[6:] or None
+    if not target_id:
+        return None
+    return next(
+        (task.get("title") for task in tasks if str(task.get("id") or "") == target_id),
+        None,
+    )
+
+
+def _matches_target(task: dict[str, Any], target_id: str, target_title: str | None) -> bool:
+    task_id = str(task.get("id") or "")
+    if target_id and not target_id.startswith("title:") and task_id and task_id == target_id:
+        return True
+    if target_title is not None and task.get("title") == target_title:
+        return True
+    return False
 
 
 def apply_adjustment(
@@ -284,27 +431,82 @@ def apply_adjustment(
     if action == "none":
         return updated, changed, removed
 
+    if action == "update":
+        target_id = str(adjustment.get("task_id") or "")
+        target_title = _resolve_target_title(updated, target_id, adjustment.get("target_title"))
+        new_title = str(adjustment.get("title") or "").strip() or None
+        new_desc = str(adjustment.get("description") or "").strip() or None
+        new_criteria = str(adjustment.get("completion_criteria") or "").strip() or None
+        new_duration = adjustment.get("duration_minutes")
+        new_time = adjustment.get("scheduled_time")
+        wanted_freq = adjustment.get("frequency")
+
+        for task in updated:
+            if not _matches_target(task, target_id, target_title):
+                continue
+            old_title = task.get("title")
+            old_time = task.get("scheduled_time")
+            old_frequency = task.get("frequency")
+
+            if new_title and new_title != old_title:
+                task["title"] = new_title
+                # 标题已换成新活动但未显式给新完成标准/做法时，同步更新，避免「健身」仍留着「连续快走不少于二十分钟」
+                if not new_criteria:
+                    task["completion_criteria"] = f"完成当天的{new_title}安排"
+                if not new_desc:
+                    task["description"] = f"按计划完成{new_title}，注意热身与节奏"
+                if not any(item.get("field") == "title" and item.get("from") == old_title for item in changed):
+                    changed.append(
+                        {
+                            "task_id": str(task.get("id") or ""),
+                            "title": new_title,
+                            "field": "title",
+                            "from": old_title,
+                            "to": new_title,
+                        }
+                    )
+            if new_desc:
+                task["description"] = new_desc
+            if new_criteria:
+                task["completion_criteria"] = new_criteria
+            if isinstance(new_duration, int) and 1 <= new_duration <= 240:
+                task["duration_minutes"] = new_duration
+            if new_time and new_time != old_time:
+                task["scheduled_time"] = new_time
+                if not any(item.get("field") == "scheduled_time" and item.get("title") == task.get("title") for item in changed):
+                    changed.append(
+                        {
+                            "task_id": str(task.get("id") or ""),
+                            "title": task.get("title"),
+                            "field": "scheduled_time",
+                            "from": old_time,
+                            "to": new_time,
+                        }
+                    )
+            if wanted_freq and wanted_freq != old_frequency:
+                task["frequency"] = wanted_freq
+                if not any(item.get("field") == "frequency" and item.get("title") == task.get("title") for item in changed):
+                    changed.append(
+                        {
+                            "task_id": str(task.get("id") or ""),
+                            "title": task.get("title"),
+                            "field": "frequency",
+                            "from": old_frequency,
+                            "to": wanted_freq,
+                        }
+                    )
+        return updated, changed, removed
+
     if action == "retime":
         target_id = str(adjustment.get("task_id") or "")
         new_time = adjustment.get("scheduled_time")
         # 匹配到的任务可能是「每天一条」铺开的多个实例，改就要全改。
         # 只改第一个的话，用户会看到第一天按新时间提醒、后面几天还是老时间。
         # 按标题识别同一批任务，而不是只认 id
-        target_title = next(
-            (task.get("title") for task in updated if str(task.get("id") or "") == target_id),
-            None,
-        )
-        seen_ids: set[str] = set()
+        target_title = _resolve_target_title(updated, target_id, adjustment.get("target_title"))
         for task in updated:
-            same_task = str(task.get("id") or "") == target_id or (
-                target_title is not None and task.get("title") == target_title
-            )
-            if not same_task:
+            if not _matches_target(task, target_id, target_title):
                 continue
-            if str(task.get("id") or "") in seen_ids:
-                continue
-            seen_ids.add(str(task.get("id") or ""))
-            # 时间改了，标题里若带时间说明也要跟着改，否则两处不一致
             old_time = task.get("scheduled_time")
             old_frequency = task.get("frequency")
             task["scheduled_time"] = new_time
@@ -342,10 +544,12 @@ def apply_adjustment(
 
     if action == "remove":
         target_id = str(adjustment.get("task_id") or "")
+        target_title = _resolve_target_title(updated, target_id, adjustment.get("target_title"))
         kept: list[dict[str, Any]] = []
         for task in updated:
-            if str(task.get("id") or "") == target_id:
-                removed.append({"task_id": target_id, "title": task.get("title")})
+            if _matches_target(task, target_id, target_title):
+                if not any(item.get("title") == task.get("title") for item in removed):
+                    removed.append({"task_id": str(task.get("id") or target_id), "title": task.get("title")})
             else:
                 kept.append(task)
         return kept, changed, removed

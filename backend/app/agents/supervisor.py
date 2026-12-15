@@ -1,6 +1,12 @@
+import asyncio
+import json
 import re
+from typing import Any
 
 from app.agents import data_collector
+from app.core.logging import get_logger
+
+log = get_logger(__name__)
 
 KEYWORDS = {
     # 从零生成计划：用户说「做一份计划」「增肌计划」这类，没有现成计划可调整
@@ -8,7 +14,32 @@ KEYWORDS = {
     # 上面这些是连续短语，实际口语几乎不会一字不差地说出来。
     # 「帮我生成一个7天的计划」「做份7天计划」这类中间插了周期的表达全漏，
     # 被当成咨询回答，用户自然觉得「说了做计划却没做」。这里补一层组合判定
-    "plan_create_verbs": ("生成", "做", "制定", "安排", "定制", "创建", "想要", "要一", "来个", "来一份", "来一个", "来份", "做份", "做个", "出个"),
+    "plan_create_verbs": (
+        "生成",
+        "做",
+        "制定",
+        "安排",
+        "定制",
+        "创建",
+        "想要",
+        "要一",
+        "来个",
+        "来一份",
+        "来一个",
+        "来份",
+        "做份",
+        "做个",
+        "出个",
+        "出一",
+        "出份",
+        "排个",
+        "排一",
+        "排份",
+        "写个",
+        "写一",
+        "写份",
+        "规划",
+    ),
     # 「加点辣」「这个菜太咸」这类是对菜单的具体要求，属于改计划而不是咨询。
     # 不加这一层，「菜品加点辣」会落到 consult，回一句「资料里没有加辣说明」
     # 就结束了，用户说了等于没说
@@ -213,6 +244,66 @@ def detect(text: str) -> str:
     if _is_greeting(text):
         return "small_talk"
     return "consult"
+
+
+_INTENT_SYSTEM = (
+    "你是健康管理平台的意图路由分类器。根据用户的中文输入，准确判断用户意图并只输出 JSON，不要解释。\n"
+    '输出格式：{"intent":"意图键","duration_days":null或7到30之间的整数,"goal":"简短目标词或空字符串"}\n'
+    "intent 必须是以下 8 个之一：\n"
+    "- plan_create：用户想从零生成、制定、安排、出一个健康/增肌/减脂/控糖/控压/饮食/运动计划或方案（无论措辞如何，只要在要计划就选它）\n"
+    "- plan_adjust：用户想修改或调整已有计划的菜品、口味、运动时间、任务量或周期\n"
+    "- assessment：用户要求做健康/风险评估、体检分析，或直接提供了一组身体指标/病史数据\n"
+    "- tracking：用户查询今日任务、打卡情况或执行进度\n"
+    "- report：用户查询历史评估报告或历史记录\n"
+    "- profile_update：用户单纯陈述要更新个人档案或过敏原（不是在提问「怎么办」）\n"
+    "- small_talk：纯打招呼、道谢、询问助手身份或用法，不含具体健康诉求\n"
+    "- consult：一般健康知识咨询或原理问答（没有要求生成或修改计划）\n"
+    "duration_days：用户明确提到几天或几周时换算为天数（7-30），没提就填 null。\n"
+    "goal：用户提到的计划目标（如 增肌、减脂、控糖、控压 等），没提就填 \"\"。"
+)
+
+
+def _parse_intent_json(raw: str) -> tuple[str | None, int | None, str]:
+    cleaned = (raw or "").strip()
+    cleaned = re.sub(r"^```(?:json)?", "", cleaned).strip()
+    cleaned = re.sub(r"```$", "", cleaned).strip()
+    try:
+        data = json.loads(cleaned)
+    except json.JSONDecodeError:
+        return None, None, ""
+    if not isinstance(data, dict):
+        return None, None, ""
+    intent = str(data.get("intent") or "").strip()
+    if intent not in INTENT_STAGE:
+        return None, None, ""
+    duration_raw = data.get("duration_days")
+    duration: int | None = None
+    if isinstance(duration_raw, (int, float)) and not isinstance(duration_raw, bool):
+        val = int(duration_raw)
+        if 7 <= val <= 30:
+            duration = val
+    goal = str(data.get("goal") or "").strip()[:30]
+    return intent, duration, goal
+
+
+async def detect_with_llm(text: str, llm: Any = None, history_context: str = "") -> tuple[str, int | None, str]:
+    """优先由大模型识别用户意图（结合近期对话上下文，同时抽取周期与目标）；模型未配置或异常时降级到兜底规则。"""
+    raw = (text or "").strip()
+    if not raw:
+        return "consult", None, ""
+    if llm is not None and getattr(llm, "ready", False):
+        prompt = f"近期对话上下文：\n{history_context}\n\n当前用户输入：{raw}" if history_context else raw
+        try:
+            reply = await asyncio.wait_for(
+                llm.complete(_INTENT_SYSTEM, prompt, temperature=0, agent="supervisor"),
+                timeout=8,
+            )
+            intent, duration, goal = _parse_intent_json(reply)
+            if intent is not None:
+                return intent, duration, goal
+        except Exception as exc:  # noqa: BLE001  模型不可用或超时时平滑回落
+            log.warning("supervisor llm intent failed, falling back: %s", exc)
+    return detect(raw), None, ""
 
 
 def describe(intent: str) -> str:
