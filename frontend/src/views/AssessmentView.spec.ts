@@ -127,6 +127,24 @@ describe('评估页首屏', () => {
     expect(wrapper.text()).toContain('还没有可用的评估')
     expect(useToastStore(pinia).items).toHaveLength(0)
   })
+
+  it('维度说明里的加粗标记渲染为 strong，页面不残留星号', async () => {
+    mocks.latest.mockResolvedValue({
+      ...assessment,
+      dimensions: [
+        {
+          ...assessment.dimensions[0],
+          explanation: '**心血管维度风险较低**：当前已提供数据未触发重点风险项。',
+        },
+      ],
+    })
+    const { wrapper } = mountAssessment()
+    await flushPromises()
+
+    const explanation = wrapper.find('.dim-explanation-text')
+    expect(explanation.find('strong').text()).toBe('心血管维度风险较低')
+    expect(explanation.text()).not.toContain('**')
+  })
 })
 
 describe('评估页历史条目', () => {

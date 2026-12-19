@@ -8,6 +8,7 @@ import EmptyState from '@/components/EmptyState.vue'
 import RiskBadge from '@/components/RiskBadge.vue'
 import { useReminderStore } from '@/stores/reminders'
 import { useToastStore } from '@/stores/toast'
+import { parseChatSegments } from '@/utils/chatFormat'
 import { useToday } from '@/utils/today'
 import { pickActivePlan } from '@/views/planLogic'
 
@@ -60,11 +61,14 @@ function ringVisualOf(level: string): RingVisual {
 const ringDimensions = computed(() =>
   (assessment.value?.dimensions ?? []).map((item) => {
     const visual = ringVisualOf(item.level)
+    const detail = item.risk_factors[0]?.message || item.explanation || ''
     return {
       key: item.dimension,
       label: dimensionNames[item.dimension] || item.dimension,
       level: item.level,
-      detail: item.risk_factors[0]?.message || item.explanation || '',
+      detail,
+      // title 提示不需要 markdown 星号
+      detailPlain: detail.replace(/\*\*/g, ''),
       ...visual,
       dashOffset: visual.dashed ? 0 : RING_CIRCUMFERENCE * (1 - visual.ratio),
     }
@@ -245,7 +249,7 @@ onMounted(load)
               to="/assessment"
               class="ring-card"
               :class="index < 3 ? 'sm:col-span-2' : 'sm:col-span-3'"
-              :title="item.detail || item.label"
+              :title="item.detailPlain || item.label"
             >
               <div class="ring-wrap">
                 <svg class="ring-svg" viewBox="0 0 88 88" role="img" :aria-label="`${item.label}：${item.shortText}`">
@@ -263,7 +267,12 @@ onMounted(load)
                 <span class="ring-center" :style="{ color: item.color }">{{ item.shortText }}</span>
               </div>
               <span class="ring-label">{{ item.label }}</span>
-              <p v-if="item.detail" class="ring-detail">{{ item.detail }}</p>
+              <p v-if="item.detail" class="ring-detail">
+                <template v-for="(seg, segIndex) in parseChatSegments(item.detail)" :key="segIndex">
+                  <strong v-if="seg.bold" class="font-semibold">{{ seg.text }}</strong>
+                  <template v-else>{{ seg.text }}</template>
+                </template>
+              </p>
             </RouterLink>
           </div>
         </div>
@@ -372,7 +381,7 @@ onMounted(load)
       <EmptyState
         v-if="!plan"
         title="还没有生效的计划"
-        description="完成评估后可以生成一份 7 到 30 天的计划"
+        description="完成评估后可以按周、月或年定制一份计划"
         action="去生成"
         @action="$router.push('/plans')"
       />
