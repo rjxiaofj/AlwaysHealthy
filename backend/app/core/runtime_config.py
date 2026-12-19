@@ -19,14 +19,20 @@
 几条边界：
 - `models` 是用户添加的模型卡片，`active_model_id` 指向当前用的那一张。
 - 每条模型的 `embedding_backend` 跟着模型走，切模型时检索通道一起切；两套索引不能混用。
-- 密钥只服务内部读取，`snapshot()` 不回传明文，只回 `api_key_configured` 布尔。
+- 密钥只服务内部读取，管理端快照会回显原始密钥供核对，但不得写进日志或审计。
 - Agent 覆盖仍是独立一层，只覆盖填了的字段，空字段回退当前激活模型。
 """
 
 import importlib.util
+import ipaddress
 import json
+import os
+import re
+import socket
+import tempfile
 import threading
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from app.core.config import get_settings
 from app.core.logging import get_logger
@@ -40,10 +46,20 @@ MODEL_FIELDS = ("label", "model", "base_url", "api_key", "embedding_backend", "t
 # 单个 Agent 可独立覆盖的字段。空字段一律回退当前激活模型。
 AGENT_OVERRIDE_FIELDS = ("base_url", "model", "api_key", "temperature", "timeout")
 
+MODEL_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]+$")
+MODEL_ID_MAX_LENGTH = 64
+
 _EMBEDDING_BACKENDS = ("keyword", "bge", "vector")
+# 云元数据地址即使开了私网开关也不允许访问
+_METADATA_ADDRESSES = {
+    ipaddress.ip_address("169.254.169.254"),
+    ipaddress.ip_address("100.100.100.200"),
+    ipaddress.ip_address("fd00:ec2::254"),
+}
 
 _RUNTIME_FILE = Path(__file__).resolve().parents[2] / "runtime_config.json"
-_lock = threading.Lock()
+# 可重入锁：_persist 自身也加锁，load_overrides 等在持锁上下文里调用不会自锁
+_lock = threading.RLock()
 # {"models": [...], "active_model_id": str, "agents": {name: {field: str}}}
 _overrides: dict = {}
 
@@ -57,10 +73,31 @@ def vector_deps_available() -> bool:
 
 
 def _persist(snapshot: dict) -> None:
-    try:
-        _RUNTIME_FILE.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8")
-    except OSError as exc:
-        log.warning("runtime_config.json 写不了，当前进程内仍生效: %s", exc)
+    """原子持久化：先写同目录临时文件再 os.replace，避免并发/中断留下半截 JSON。"""
+    payload = json.dumps(snapshot, ensure_ascii=False, indent=2)
+    temporary: Path | None = None
+    with _lock:
+        try:
+            fd, name = tempfile.mkstemp(
+                dir=str(_RUNTIME_FILE.parent), prefix=f".{_RUNTIME_FILE.stem}.", suffix=".tmp"
+            )
+            temporary = Path(name)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(payload)
+            if os.name == "posix":
+                try:
+                    os.chmod(temporary, 0o600)
+                except OSError as exc:
+                    log.warning("runtime_config.json 权限设置失败: %s", exc)
+            os.replace(temporary, _RUNTIME_FILE)
+            temporary = None
+        except OSError as exc:
+            log.warning("runtime_config.json 写不了，当前进程内仍生效: %s", exc)
+            if temporary is not None:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
 
 def _default_model() -> dict[str, str]:
@@ -194,6 +231,97 @@ def active_model_id() -> str:
     return active_model()["id"]
 
 
+def _allow_private_base_url() -> bool:
+    return os.environ.get("ALLOW_PRIVATE_LLM_BASE_URL", "").strip().lower() == "true"
+
+
+def _check_ip_address(ip: ipaddress.IPv4Address | ipaddress.IPv6Address, *, allow_private: bool) -> None:
+    candidates = [ip]
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        candidates.append(ip.ipv4_mapped)
+    for candidate in candidates:
+        if candidate in _METADATA_ADDRESSES:
+            raise ValueError("base_url 不能指向云元数据地址")
+        if candidate.is_unspecified or candidate.is_multicast or candidate.is_reserved:
+            raise ValueError("base_url 不能指向保留或组播地址")
+        if (
+            candidate.is_loopback
+            or candidate.is_link_local
+            or candidate.is_private
+            or not candidate.is_global
+        ) and not allow_private:
+            raise ValueError("base_url 不能指向本机或内网地址")
+
+
+def _validate_base_url(url: str) -> str:
+    """限制模型端点协议与目标地址，挡住内网探测与云元数据 SSRF。"""
+    text = str(url or "").strip()
+    if not text.lower().startswith(("http://", "https://")):
+        raise ValueError("base_url 必须以 http:// 或 https:// 开头")
+    if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7f for ch in text):
+        raise ValueError("base_url 不能包含空白或控制字符")
+    try:
+        parts = urlsplit(text)
+    except ValueError as exc:
+        raise ValueError("base_url 格式不合法") from exc
+    if parts.scheme.lower() not in ("http", "https") or not parts.netloc:
+        raise ValueError("base_url 必须以 http:// 或 https:// 开头并包含主机名")
+    if parts.username is not None or parts.password is not None or "@" in parts.netloc:
+        raise ValueError("base_url 不能包含用户信息")
+    host = (parts.hostname or "").strip().rstrip(".").lower()
+    if not host:
+        raise ValueError("base_url 缺少主机名")
+
+    allow_private = _allow_private_base_url()
+    raw_host = host.split("%")[0]
+    try:
+        literal = ipaddress.ip_address(raw_host)
+    except ValueError:
+        literal = None
+    if literal is not None:
+        _check_ip_address(literal, allow_private=allow_private)
+        return text
+
+    if (
+        re.fullmatch(r"(?:0x[0-9a-f]+|[0-9]+)", host)
+        or host.replace(".", "").isdigit()
+    ):
+        raise ValueError("base_url 主机名格式不合法")
+    if host == "localhost" or host.endswith(".localhost") or host.endswith(".local") or host.endswith(".internal"):
+        if not allow_private:
+            raise ValueError("base_url 不能指向本机或内网域名")
+        return text
+
+    # 域名解析出的每个地址同样要过安全检查，防止 public 域名解析到回环或内网
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except OSError:
+        infos = []
+    seen: set[ipaddress.IPv4Address | ipaddress.IPv6Address] = set()
+    for info in infos:
+        sockaddr = info[4]
+        if not sockaddr:
+            continue
+        try:
+            resolved = ipaddress.ip_address(str(sockaddr[0]).split("%")[0])
+        except ValueError:
+            continue
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        _check_ip_address(resolved, allow_private=allow_private)
+    return text
+
+
+def _validate_model_id(model_id: str) -> str:
+    text = str(model_id or "").strip()
+    if not text:
+        raise ValueError("模型 id 不能为空")
+    if len(text) > MODEL_ID_MAX_LENGTH or not MODEL_ID_PATTERN.fullmatch(text) or text in (".", ".."):
+        raise ValueError("模型 id 只能由字母、数字、点、下划线、短横线组成，1 到 64 位")
+    return text
+
+
 def validate_model_patch(patch: dict) -> dict[str, str]:
     """校验并清洗一张模型卡片。
 
@@ -233,9 +361,7 @@ def validate_model_patch(patch: dict) -> dict[str, str]:
                 raise ValueError("timeout 必须大于 0")
             clean[field] = str(timeout)
         elif field == "base_url":
-            if not (text.startswith("http://") or text.startswith("https://")):
-                raise ValueError("base_url 必须以 http:// 或 https:// 开头")
-            clean[field] = text.rstrip("/")
+            clean[field] = _validate_base_url(text).rstrip("/")
         elif field == "embedding_backend":
             if text not in _EMBEDDING_BACKENDS:
                 raise ValueError("embedding_backend 只能是 keyword / bge / vector")
@@ -256,22 +382,24 @@ def create_model(patch: dict) -> dict[str, str]:
         raise ValueError("模型名不能为空")
     with _lock:
         models = list(_overrides.get("models") or [_default_model()])
-        wanted = str(patch.get("id") or "").strip()
-        if wanted and any(item["id"] == wanted for item in models):
-            raise ValueError(f"模型 {wanted} 已存在")
-        model_id = wanted or _next_model_id(models)
+        if "id" in patch and patch.get("id") is not None:
+            model_id = _validate_model_id(str(patch["id"]))
+            if any(item["id"] == model_id for item in models):
+                raise ValueError(f"模型 {model_id} 已存在")
+        else:
+            model_id = _next_model_id(models)
         clean["id"] = model_id
         models.append(clean)
         _overrides["models"] = models
         if not _overrides.get("active_model_id"):
             _overrides["active_model_id"] = model_id
-        snapshot = dict(_overrides)
-    _persist(snapshot)
+        _persist(dict(_overrides))
     return clean
 
 
 def update_model(model_id: str, patch: dict) -> dict[str, str]:
     """改一张模型卡片。只覆盖传了的字段，不整卡替换。"""
+    model_id = _validate_model_id(model_id)
     clean = validate_model_patch(patch)
     with _lock:
         models = [_default_model()] if not _overrides.get("models") else list(_overrides["models"])
@@ -280,8 +408,7 @@ def update_model(model_id: str, patch: dict) -> dict[str, str]:
             raise ValueError("模型不存在")
         target.update(clean)
         _overrides["models"] = models
-        snapshot = dict(_overrides)
-    _persist(snapshot)
+        _persist(dict(_overrides))
     return target
 
 
@@ -296,8 +423,7 @@ def delete_model(model_id: str) -> str:
         _overrides["models"] = models
         if _overrides.get("active_model_id") == model_id:
             _overrides["active_model_id"] = models[0]["id"] if models else ""
-        snapshot = dict(_overrides)
-    _persist(snapshot)
+        _persist(dict(_overrides))
     return model_id
 
 
@@ -309,8 +435,7 @@ def activate_model(model_id: str) -> dict[str, str]:
         if target is None:
             raise ValueError("模型不存在")
         _overrides["active_model_id"] = model_id
-        snapshot = dict(_overrides)
-    _persist(snapshot)
+        _persist(dict(_overrides))
     return target
 
 
@@ -441,9 +566,7 @@ def validate_agent_patch(patch: dict) -> dict[str, str]:
                 raise ValueError("timeout 必须大于 0")
             clean[field] = str(timeout)
         elif field == "base_url":
-            if not (text.startswith("http://") or text.startswith("https://")):
-                raise ValueError("base_url 必须以 http:// 或 https:// 开头")
-            clean[field] = text
+            clean[field] = _validate_base_url(text).rstrip("/")
         else:  # model / api_key
             clean[field] = text
     return clean
@@ -462,6 +585,5 @@ def set_agent(name: str, patch: dict) -> dict[str, str]:
         else:
             agents.pop(name, None)
         _overrides["agents"] = agents
-        snapshot = dict(_overrides)
-    _persist(snapshot)
+        _persist(dict(_overrides))
     return clean

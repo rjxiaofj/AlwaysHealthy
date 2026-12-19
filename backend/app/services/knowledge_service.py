@@ -20,12 +20,30 @@ log = get_logger(__name__)
 # 后台写入的 source_id 就是文件名主干，也是台账主键。只允许字母开头的字母数字下划线，
 # 杜绝 `../`、空格、点号这些能跳出 knowledge 目录的写法
 SOURCE_ID = re.compile(r"^[A-Za-z][A-Za-z0-9_]{2,63}$")
+# Windows 上这些名字会被当成设备名而不是普通文件，即使带扩展名也会被系统解析成设备
+WINDOWS_RESERVED_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+)
+CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
+URL_SCHEME = re.compile(r"^(https?)://", re.I)
 DOCUMENT_TYPES = ("guideline", "technical_guideline", "consensus", "standard", "review")
 EFFECTIVE_STATUS = ("active", "archived")
 # 档案维度受规则引擎约束，写错维度等于让资料永远检索不到
 DIMENSIONS = ("cardiovascular", "metabolic", "sleep", "mental", "lifestyle", "common")
 
 MIN_BODY = 40
+MAX_APPLICABLE_POPULATION = 64
+
+
+def _validate_source_id(source_id: str) -> str:
+    """source_id 是文件名主干，必须同时满足格式与平台设备名约束。"""
+    text = str(source_id or "").strip()
+    if not SOURCE_ID.fullmatch(text):
+        raise InvalidHealthData("资料编号只能由字母、数字、下划线组成，字母开头，3 到 64 位")
+    # 忽略大小写，带点/扩展名同样会被 Windows 当设备名
+    if text.split(".")[0].upper() in WINDOWS_RESERVED_NAMES:
+        raise InvalidHealthData("资料编号不能使用系统保留设备名")
+    return text
 
 
 async def sync_sources(session: AsyncSession) -> int:
@@ -42,7 +60,7 @@ async def sync_sources(session: AsyncSession) -> int:
     for path in sorted(directory.glob("*.md")):
         try:
             meta = read_metadata(path)
-        except ValueError as exc:
+        except (ValueError, yaml.YAMLError) as exc:
             # 后台写坏的文件不能拖垮整次启动，跳过并留日志
             log.warning("knowledge source skipped file=%s err=%s", path.name, exc)
             continue
@@ -99,16 +117,22 @@ def _find_path(source_id: str) -> Path | None:
     直接拿 source_id 拼路径会让后台打开任何历史资料都报「资料不存在」。
     这里先试同名文件，再扫描文件头匹配；14 份资料的量级，扫描成本可以忽略。
     """
-    direct = _path_of(source_id)
-    if direct.is_file():
-        return direct
     directory = _directory()
+    direct = _path_of(source_id)
+    # 入口已校验过 source_id，这里再按真实路径确认一遍，任何目录逃逸都不认
+    try:
+        directory_resolved = directory.resolve()
+        direct_resolved = direct.resolve()
+    except OSError:
+        return None
+    if directory_resolved in direct_resolved.parents and direct_resolved.is_file():
+        return direct
     if not directory.exists():
         return None
     for path in sorted(directory.glob("*.md")):
         try:
             meta = read_metadata(path)
-        except ValueError:
+        except (ValueError, yaml.YAMLError):
             continue
         if meta.get("source_id") == source_id:
             return path
@@ -116,22 +140,50 @@ def _find_path(source_id: str) -> Path | None:
 
 
 def _reject_breaks(value: str, field: str) -> str:
-    """文件头靠 `---` 分隔，元数据里出现这个串会把正文切走。"""
-    text = (value or "").strip()
+    """文件头靠 `---` 分隔，元数据里出现这个串会把正文切走。
+
+    换行与控制符一律剥离，避免把额外 YAML 行注入文件头。
+    """
+    text = CONTROL_CHARS.sub("", value or "").strip()
     if "---" in text:
         raise InvalidHealthData(f"{field} 不能包含连续三个短横线")
     return text
 
 
+def _normalize_url(value: str) -> str | None:
+    """原文链接只放行 http/https，拒绝 javascript:、data:、空白与控制字符。"""
+    text = str(value).strip()
+    if not text:
+        return None
+    if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7f for ch in text):
+        raise InvalidHealthData("原文链接不能包含空白或控制字符")
+    if "---" in text:
+        raise InvalidHealthData("original_url 不能包含连续三个短横线")
+    match = URL_SCHEME.match(text)
+    if match is None:
+        raise InvalidHealthData("原文链接必须以 http:// 或 https:// 开头")
+    rest = text[match.end():]
+    if not rest or rest.startswith("/"):
+        raise InvalidHealthData("原文链接缺少有效主机名")
+    return f"{match.group(1).lower()}://{rest}"
+
+
 def _normalize(payload: dict[str, Any], *, partial: bool = False) -> dict[str, Any]:
     meta: dict[str, Any] = {}
-    for field in ("title", "issuing_org", "version", "license_note", "original_url"):
+    for field in ("title", "issuing_org", "version", "license_note"):
         value = payload.get(field)
         if value is None:
             if not partial:
                 meta[field] = None
             continue
         meta[field] = _reject_breaks(str(value), field) or None
+
+    if not partial or "original_url" in payload:
+        raw_url = payload.get("original_url")
+        if raw_url is None or str(raw_url).strip() == "":
+            meta["original_url"] = None
+        else:
+            meta["original_url"] = _normalize_url(str(raw_url))
 
     if not partial or "document_type" in payload:
         document_type = payload.get("document_type") or "guideline"
@@ -146,7 +198,10 @@ def _normalize(payload: dict[str, Any], *, partial: bool = False) -> dict[str, A
         meta["effective_status"] = status
 
     if not partial or "applicable_population" in payload:
-        meta["applicable_population"] = str(payload.get("applicable_population") or "adult")
+        population = _reject_breaks(str(payload.get("applicable_population") or "adult"), "applicable_population")
+        if len(population) > MAX_APPLICABLE_POPULATION:
+            raise InvalidHealthData(f"适用人群不能超过 {MAX_APPLICABLE_POPULATION} 个字符")
+        meta["applicable_population"] = population or "adult"
 
     if not partial or "publish_date" in payload:
         raw = payload.get("publish_date")
@@ -221,6 +276,7 @@ def _split_body(raw_body: str) -> list[dict[str, str]]:
 
 
 def detail_of(source_id: str) -> dict[str, Any]:
+    source_id = _validate_source_id(source_id)
     path = _find_path(source_id)
     if path is None:
         raise NotFound("资料不存在")
@@ -281,17 +337,16 @@ def _split_front_matter(text: str) -> tuple[dict[str, Any], str]:
 def _derive_source_id(filename: str, meta: dict[str, Any]) -> str:
     raw = str(meta.get("source_id") or "").strip()
     if raw:
-        if not SOURCE_ID.match(raw):
-            raise InvalidHealthData("文件头里的 source_id 不合法，只能字母开头、字母数字下划线、3 到 64 位")
-        return raw
+        return _validate_source_id(raw)
     stem = Path(filename or "import").stem
     candidate = re.sub(r"[^A-Za-z0-9_]", "_", stem)
     if not candidate or not candidate[0].isalpha():
         candidate = f"KB_{candidate}"
     candidate = candidate[:64]
-    if not SOURCE_ID.match(candidate):
-        candidate = f"KB_IMPORT_{secrets.token_hex(4).upper()}"
-    return candidate
+    try:
+        return _validate_source_id(candidate)
+    except InvalidHealthData:
+        return f"KB_IMPORT_{secrets.token_hex(4).upper()}"
 
 
 async def import_source(session: AsyncSession, filename: str, content: bytes) -> dict[str, Any]:
@@ -330,9 +385,7 @@ async def import_source(session: AsyncSession, filename: str, content: bytes) ->
 
 
 async def create_source(session: AsyncSession, payload: dict[str, Any]) -> dict[str, Any]:
-    source_id = str(payload.get("source_id") or "").strip()
-    if not SOURCE_ID.match(source_id):
-        raise InvalidHealthData("资料编号只能由字母、数字、下划线组成，字母开头，3 到 64 位")
+    source_id = _validate_source_id(str(payload.get("source_id") or ""))
     path = _path_of(source_id)
     if _find_path(source_id) is not None or await knowledge_repo.source_of(session, source_id) is not None:
         raise Conflict("这个资料编号已经存在")
@@ -353,6 +406,7 @@ async def create_source(session: AsyncSession, payload: dict[str, Any]) -> dict[
 
 
 async def update_source(session: AsyncSession, source_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    source_id = _validate_source_id(source_id)
     path = _find_path(source_id)
     if path is None:
         raise NotFound("资料不存在")
@@ -381,11 +435,22 @@ async def update_source(session: AsyncSession, source_id: str, payload: dict[str
     if payload.get("body") is not None:
         body = _validate_body(payload["body"])
 
+    original_text = path.read_text(encoding="utf-8")
     _write_atomic(path, _render(source_id, merged, body))
-    return await _sync_one(session, source_id)
+    try:
+        return await _sync_one(session, source_id)
+    except Exception:
+        # 写盘成功但回读/同步失败（元数据坏或台账写失败）时立即原子恢复原文件，
+        # 不让一份读不回来的坏资料留在磁盘上拖垮后续启动同步
+        try:
+            _write_atomic(path, original_text)
+        except OSError as exc:
+            log.warning("knowledge source rollback failed path=%s err=%s", path, exc)
+        raise
 
 
 async def delete_source(session: AsyncSession, source_id: str) -> None:
+    source_id = _validate_source_id(source_id)
     path = _find_path(source_id)
     removed_row = await knowledge_repo.drop(session, source_id)
     existed = path is not None and path.is_file()

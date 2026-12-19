@@ -18,8 +18,9 @@ BASE_CAUTIONS = [
 
 def build(risk_result: dict[str, Any]) -> list[dict[str, Any]]:
     recommendations: list[dict[str, Any]] = []
+    dimensions = risk_result.get("dimensions", {}) or {}
 
-    for dimension, data in risk_result["dimensions"].items():
+    for dimension, data in dimensions.items():
         level = data["level"]
         if level not in ("中", "高"):
             continue
@@ -44,7 +45,14 @@ def build(risk_result: dict[str, Any]) -> list[dict[str, Any]]:
             }
         )
 
+    # 数据不足就是信息不足：五维都没有中高风险且整体处于信息不足时，
+    # 不能兜底生成「保持当前习惯」与可执行任务，否则等于拿默认值顶替数据。
+    all_insufficient = bool(dimensions) and all(
+        data.get("level") == "信息不足" for data in dimensions.values()
+    )
     if not recommendations:
+        if risk_result.get("overall_level") == "信息不足" or all_insufficient:
+            return []
         recommendations.append(
             {
                 "dimension": "lifestyle",

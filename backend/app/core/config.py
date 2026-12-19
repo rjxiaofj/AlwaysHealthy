@@ -1,14 +1,20 @@
 from functools import lru_cache
+from urllib.parse import urlsplit
 
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEV_JWT_SECRET = "dev-secret-change-before-demo"
+_DEFAULT_PLACEHOLDER_SECRETS = (DEV_JWT_SECRET, "change-this-before-demo")
+_PLACEHOLDER_SECRET_PREFIXES = ("dev-secret", "change-this")
+_PUBLIC_ADMIN_CODE = "alwayshealthy-admin"
 
 
 class Settings(BaseSettings):
     app_name: str = "AlwaysHealthy"
     env: str = "dev"
+    # 兼容部分部署脚本只写了 APP_ENV 的情况；ENV 显式给出时仍以 ENV 为准
+    app_env: str | None = None
     api_prefix: str = "/api/v1"
     # 同源部署不需要 CORS；前端独立部署时在这里列明它的源，不能用 * 代替白名单。
     # 本地开发 5175/5176，Docker 部署 8087/8088，均放行
@@ -111,12 +117,61 @@ class Settings(BaseSettings):
     def xiaomi_configured(self) -> bool:
         return bool(self.xiaomi_client_id and self.xiaomi_client_secret and self.xiaomi_api_base)
 
+    @property
+    def normalized_env(self) -> str:
+        # ENV 显式配置时优先；否则回落到 APP_ENV，再统一成小写去空白
+        if "env" in self.model_fields_set and (self.env or "").strip():
+            raw = self.env
+        elif "app_env" in self.model_fields_set and self.app_env:
+            raw = self.app_env
+        else:
+            raw = self.env
+        return (raw or "").strip().lower()
+
+    @property
+    def is_production(self) -> bool:
+        return self.normalized_env in ("prod", "production")
+
     @model_validator(mode="after")
-    def _reject_dev_secret_in_prod(self) -> "Settings":
-        # 默认密钥是公开的，prod 下留着等于谁都能签出合法令牌
-        if self.env == "prod" and self.jwt_secret == DEV_JWT_SECRET:
-            raise ValueError("env=prod 时必须显式设置 JWT_SECRET")
+    def _validate_security_settings(self) -> "Settings":
+        self._validate_cors_origins()
+        self._enforce_prod_security()
         return self
+
+    def _validate_cors_origins(self) -> None:
+        # 允许列表里混进 * 等于对全网放开跨域；非法来源在启动时就拒绝，别等到运行期
+        for origin in self.cors_origin_list:
+            if "*" in origin:
+                raise ValueError("CORS_ORIGINS 不允许使用通配符 *")
+            parsed = urlsplit(origin)
+            if (
+                parsed.scheme not in ("http", "https")
+                or not parsed.netloc
+                or parsed.path not in ("", "/")
+                or parsed.query
+                or parsed.fragment
+                or parsed.username
+                or parsed.password
+            ):
+                raise ValueError(f"CORS_ORIGINS 含非法来源：{origin}")
+
+    def _enforce_prod_security(self) -> None:
+        # 默认密钥是公开的，prod 下留着等于谁都能签出合法令牌
+        if not self.is_production:
+            # 开发环境模板把 JWT_SECRET 留空时回落到内置开发密钥，避免空字符串签名
+            if not (self.jwt_secret or "").strip():
+                self.jwt_secret = DEV_JWT_SECRET
+            return
+        secret = (self.jwt_secret or "").strip()
+        if (
+            not secret
+            or secret in _DEFAULT_PLACEHOLDER_SECRETS
+            or secret.startswith(_PLACEHOLDER_SECRET_PREFIXES)
+            or len(secret.encode("utf-8")) < 32
+        ):
+            raise ValueError("env=prod 时必须显式设置至少 32 字节的随机 JWT_SECRET，禁止使用默认或占位密钥")
+        if (self.admin_registration_code or "").strip() == _PUBLIC_ADMIN_CODE:
+            raise ValueError("env=prod 时禁止使用公开的管理员邀请码 alwayshealthy-admin")
 
     @property
     def cors_origin_list(self) -> list[str]:

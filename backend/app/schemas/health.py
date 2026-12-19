@@ -1,8 +1,12 @@
+import json
 from datetime import date, datetime
 from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+_MAX_JSON_KEYS = 16
+_MAX_JSON_BYTES = 8192
 
 
 class RegisterIn(BaseModel):
@@ -23,8 +27,8 @@ class CaptchaOut(BaseModel):
 
 
 class LoginIn(BaseModel):
-    username: str
-    password: str
+    username: str = Field(max_length=64)
+    password: str = Field(max_length=128)
     # 登录页选的选项卡。只用来挡「拿普通账号冒充管理员」，不参与令牌签发
     expected_role: Literal["user", "admin"] | None = None
 
@@ -73,8 +77,23 @@ class ProfilePatch(BaseModel):
     height_cm: float | None = Field(default=None, ge=80, le=250)
     weight_kg: float | None = Field(default=None, ge=25, le=300)
     waist_cm: float | None = Field(default=None, ge=40, le=200)
-    occupation: str | None = None
+    occupation: str | None = Field(default=None, max_length=64)
     lifestyle: dict[str, Any] | None = None
+
+    @field_validator("lifestyle")
+    @classmethod
+    def _bounded_lifestyle(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        if value is None:
+            return None
+        if len(value) > _MAX_JSON_KEYS:
+            raise ValueError("生活方式字段数量超出上限")
+        try:
+            raw = json.dumps(value, ensure_ascii=False, default=str)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("生活方式必须是可序列化的 JSON 对象") from exc
+        if len(raw.encode("utf-8")) > _MAX_JSON_BYTES:
+            raise ValueError("生活方式内容过大")
+        return value
 
 
 class MedicalHistoryIn(BaseModel):
@@ -84,7 +103,7 @@ class MedicalHistoryIn(BaseModel):
     condition_code: str = Field(min_length=1, max_length=64)
     # 自定义病症的展示名。预置编码留空即可，展示时查编码表
     condition_label: str | None = Field(default=None, max_length=64)
-    description: str | None = None
+    description: str | None = Field(default=None, max_length=2000)
 
     @field_validator("condition_code")
     @classmethod

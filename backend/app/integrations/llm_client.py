@@ -96,7 +96,7 @@ class LLMClient:
         last_error: Exception | None = None
         for attempt in range(2):
             try:
-                async with httpx.AsyncClient(timeout=timeout) as client:
+                async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
                     resp = await client.post(f"{base_url}/chat/completions", json=payload, headers=headers)
                 if resp.status_code >= 500:
                     raise LLMUnavailable(f"模型服务返回 {resp.status_code}")

@@ -1,3 +1,4 @@
+import re
 from urllib.parse import urlencode
 from uuid import UUID
 
@@ -18,6 +19,16 @@ from app.tools.metrics import metric_label
 
 router = APIRouter(tags=["wearable"])
 log = get_logger(__name__)
+
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def _safe_error_text(raw: str | None) -> str | None:
+    """外部回传的错误描述不能带换行与控制字符进日志或回跳参数。"""
+    if raw is None:
+        return None
+    cleaned = _CONTROL_CHARS.sub("", raw).strip()
+    return cleaned[:200] if cleaned else None
 
 
 def _frontend_redirect(**params: str) -> RedirectResponse:
@@ -58,8 +69,9 @@ async def huawei_callback(
 ):
     """华为授权页回跳。浏览器不会带 Authorization，身份只从签名 state 里取。"""
     if error:
-        log.warning("huawei authorize denied: %s", error_description or error)
-        return _frontend_redirect(wearable="error", message=error_description or "华为授权被取消")
+        detail = _safe_error_text(error_description) or _safe_error_text(error) or "华为授权被取消"
+        log.warning("huawei authorize denied: %s", detail)
+        return _frontend_redirect(wearable="error", message=detail)
     if not get_settings().huawei_configured:
         return _frontend_redirect(wearable="error", message="华为健康服务未配置")
     try:

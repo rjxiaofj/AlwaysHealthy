@@ -17,8 +17,17 @@ from app.graph.deps import GraphDeps
 from app.graph.main_graph import build_main_graph
 from app.repositories import chat as chat_repo
 from app.repositories import plan as plan_repo
-from app.services import assessment_service, change_card_service, conversation_service, plan_service, profile_service, report_service
+from app.services import (
+    assessment_service,
+    change_card_service,
+    conversation_service,
+    plan_service,
+    profile_service,
+    report_service,
+    taste_service,
+)
 from app.agents import data_collector, supervisor
+from app.agents.emergency_response import render_emergency
 from app.integrations.vision_client import get_vision
 
 log = get_logger(__name__)
@@ -252,6 +261,8 @@ class GraphService:
             "image_metric_count": image_metric_count,
             "cancelled_approval_type": "interrupted_card" if superseded else "",
             "untrusted_input": False,
+            "pending_safety_text": "",
+            "pending_spice_feedback": "",
         }
         yield ("run_started", {"run_id": str(ctx.run_id), "conversation_id": str(conversation_id)})
         try:
@@ -261,7 +272,25 @@ class GraphService:
             if isolated_thread:
                 await self.drop_thread(isolated_thread)
 
+    @staticmethod
+    def _resume_mismatch(payload, meta: dict[str, Any]) -> str:
+        """确认载荷必须与挂起断点记录的确认类型、计划与版本一致。"""
+        expected_type = meta.get("approval_type")
+        if expected_type and payload.approval_type != expected_type:
+            return "这次确认与当前挂起的确认类型不一致，请刷新后重试"
+        if payload.business_id is not None and meta.get("plan_id"):
+            if str(payload.business_id) != str(meta["plan_id"]):
+                return "这次确认指向的计划与挂起记录不一致，请刷新后重试"
+        if payload.version_id is not None and meta.get("plan_version_id"):
+            if str(payload.version_id) != str(meta["plan_version_id"]):
+                return "这次确认指向的计划版本与挂起记录不一致，请刷新后重试"
+        return ""
+
     async def resume_run(self, user_id: UUID, run_id: UUID, payload):
+        ctx: RunContext | None = None
+        emergency_ctx: RunContext | None = None
+        emergency_reply = ""
+        emergency_update: dict[str, Any] = {}
         async with SessionLocal() as session:
             run = await chat_repo.run_of(session, user_id, run_id)
             if run is None:
@@ -285,8 +314,14 @@ class GraphService:
                     },
                 )
                 return
+            raw_feedback = payload.feedback or ""
+            feedback_hits = get_router().check(raw_feedback) if raw_feedback.strip() else []
             # 计划草稿确认卡没有 business_id：草稿还没落库，走 approve 时才生成
-            if payload.approval_type == "plan" and payload.decision == "approve":
+            if (
+                not feedback_hits
+                and payload.approval_type == "plan"
+                and payload.decision == "approve"
+            ):
                 if not payload.business_id or not payload.version_id:
                     yield (
                         "run_error",
@@ -309,45 +344,90 @@ class GraphService:
             # 抢占立刻落库，另一个标签的 claim 才不会也看到 waiting_user
             await session.commit()
 
-            try:
-                conversation = await conversation_service.get_conversation(session, user_id, run.conversation_id)
-                if payload.approval_type == "plan" and payload.decision == "approve":
-                    await plan_service.approve(session, user_id, payload.business_id, payload.version_id)
-                    # 确认后把对应的改动卡标成已生效，用户回看时才知道那一版最后怎么了。
-                    # 卡片是消息不是 run，这一步漏了会永远停在「等待确认」
-                    await change_card_service.update_plan_change_status(
-                        session, conversation.id, payload.version_id, "approved"
-                    )
-                elif payload.approval_type == "plan" and payload.decision == "reject":
-                    if payload.business_id and payload.version_id:
-                        await plan_service.reject_version(session, user_id, payload.business_id, payload.version_id)
-                        await change_card_service.update_plan_change_status(
-                            session, conversation.id, payload.version_id, "rejected"
-                        )
-            except Exception as exc:
-                # 抢占已落库，前置校验失败要把 run 收口，不能留一条没人跑的 running
-                log.warning("resume precheck failed run_id=%s err=%s", run_id, exc)
-                await session.rollback()
+            meta = dict(run.meta or {})
+            mismatch = self._resume_mismatch(payload, meta)
+            if mismatch:
+                # 已抢占的 run 必须收口，不能留成没人跑的 running
                 await chat_repo.cancel_run(session, run_id, "RESUME_PRECHECK_FAILED")
                 await session.commit()
                 yield (
                     "run_error",
-                    {
-                        "run_id": str(run_id),
-                        "code": "RUN_NOT_RESUMABLE",
-                        "message": "这次确认无法继续，请重新发起对话",
-                    },
+                    {"run_id": str(run_id), "code": "RUN_NOT_RESUMABLE", "message": mismatch},
                 )
                 return
-            meta = run.meta or {}
-            ctx = RunContext(
-                run_id=run.id,
-                conversation=conversation,
-                assessment_id=UUID(meta["assessment_id"]) if meta.get("assessment_id") else None,
-                plan_id=UUID(meta["plan_id"]) if meta.get("plan_id") else None,
-                plan_version_id=UUID(meta["plan_version_id"]) if meta.get("plan_version_id") else None,
-            )
-            await session.commit()
+
+            if feedback_hits:
+                # 确认卡补答里出现高危信号：不执行确认/修改，直接走紧急响应收口
+                conversation = await conversation_service.get_conversation(
+                    session, user_id, run.conversation_id
+                )
+                ctx = RunContext(
+                    run_id=run.id,
+                    conversation=conversation,
+                    assessment_id=UUID(meta["assessment_id"]) if meta.get("assessment_id") else None,
+                    plan_id=UUID(meta["plan_id"]) if meta.get("plan_id") else None,
+                    plan_version_id=UUID(meta["plan_version_id"]) if meta.get("plan_version_id") else None,
+                )
+                emergency_update = {
+                    "emergency_reason": get_router().trigger_reason(feedback_hits),
+                    "matched_rules": [hit.rule_id for hit in feedback_hits],
+                }
+                await self._save_emergency(session, ctx, emergency_update)
+                await session.commit()
+                emergency_ctx = ctx
+                emergency_reply = render_emergency(feedback_hits)
+            else:
+                try:
+                    conversation = await conversation_service.get_conversation(session, user_id, run.conversation_id)
+                    if payload.approval_type == "plan" and payload.decision == "approve":
+                        await plan_service.approve(session, user_id, payload.business_id, payload.version_id)
+                        # 确认后把对应的改动卡标成已生效，用户回看时才知道那一版最后怎么了。
+                        # 卡片是消息不是 run，这一步漏了会永远停在「等待确认」
+                        await change_card_service.update_plan_change_status(
+                            session, conversation.id, payload.version_id, "approved"
+                        )
+                    elif payload.approval_type == "plan" and payload.decision == "reject":
+                        if payload.business_id and payload.version_id:
+                            await plan_service.reject_version(session, user_id, payload.business_id, payload.version_id)
+                            await change_card_service.update_plan_change_status(
+                                session, conversation.id, payload.version_id, "rejected"
+                            )
+                except Exception as exc:
+                    # 抢占已落库，前置校验失败要把 run 收口，不能留一条没人跑的 running
+                    log.warning("resume precheck failed run_id=%s err=%s", run_id, exc)
+                    await session.rollback()
+                    await chat_repo.cancel_run(session, run_id, "RESUME_PRECHECK_FAILED")
+                    await session.commit()
+                    yield (
+                        "run_error",
+                        {
+                            "run_id": str(run_id),
+                            "code": "RUN_NOT_RESUMABLE",
+                            "message": "这次确认无法继续，请重新发起对话",
+                        },
+                    )
+                    return
+                ctx = RunContext(
+                    run_id=run.id,
+                    conversation=conversation,
+                    assessment_id=UUID(meta["assessment_id"]) if meta.get("assessment_id") else None,
+                    plan_id=UUID(meta["plan_id"]) if meta.get("plan_id") else None,
+                    plan_version_id=UUID(meta["plan_version_id"]) if meta.get("plan_version_id") else None,
+                )
+                await session.commit()
+
+        if emergency_ctx is not None:
+            yield ("run_started", {"run_id": str(run_id), "conversation_id": str(emergency_ctx.conversation.id)})
+            values = {
+                "workflow_status": "completed",
+                "emergency_triggered": True,
+                "current_stage": "emergency",
+                **emergency_update,
+            }
+            await self._finish(emergency_ctx, values, emergency_reply)
+            yield ("token", {"content": emergency_reply})
+            yield ("run_completed", {"run_id": str(run_id), "status": "completed"})
+            return
 
         decision = {
             "decision": payload.decision,
@@ -465,23 +545,24 @@ class GraphService:
                 await self._save_profile(session, ctx, update)
             elif node == "review_history":
                 await self._save_history(session, ctx, update)
-            elif node == "plan":
-                await self._save_plan(
-                    session,
-                    ctx,
-                    update.get("plan_draft") or {},
-                    update.get("adjust_target_plan_id") or "",
-                )
-            elif node == "plan_create":
-                await self._save_plan(
-                    session,
-                    ctx,
-                    update.get("plan_draft") or {},
-                    update.get("adjust_target_plan_id") or "",
-                )
+            elif node == "validate_plan":
+                # 草稿先留在 state，校验通过后再落库，避免拦截的脏草稿留在库里
+                if update.get("plan_validation", {}).get("ok") and update.get("plan_draft"):
+                    await self._save_plan(
+                        session,
+                        ctx,
+                        update.get("plan_draft") or {},
+                        update.get("adjust_target_plan_id") or "",
+                    )
             elif node == "report":
                 await self._save_report(session, ctx, update.get("report_payload") or {})
-            elif node == "safety" and update.get("emergency_triggered"):
+            elif node == "adjust":
+                spice_feedback = update.get("pending_spice_feedback") or ""
+                if spice_feedback:
+                    await taste_service.update_spice_preference(
+                        session, ctx.conversation.user_id, spice_feedback
+                    )
+            if update.get("emergency_triggered"):
                 await self._save_emergency(session, ctx, update)
             await session.commit()
 
@@ -695,6 +776,14 @@ class GraphService:
         ctx.report_id = report.id
 
     async def _save_emergency(self, session, ctx: RunContext, update: dict[str, Any]) -> None:
+        from sqlalchemy import select
+
+        if ctx.run_id is not None:
+            existing = await session.scalar(
+                select(EmergencyEvent.id).where(EmergencyEvent.run_id == ctx.run_id)
+            )
+            if existing is not None:
+                return
         session.add(
             EmergencyEvent(
                 user_id=ctx.conversation.user_id,
@@ -881,7 +970,12 @@ class GraphService:
                 run.status = "failed"
                 run.error_code = code
                 run.completed_at = datetime.now(UTC)
-                run.meta = {**(run.meta or {}), "error": message[:200]}
+                # 原始异常可能带内部路径或 SQL 片段，详细内容只进服务端日志
+                safe_message = {
+                    "WORKFLOW_TIMEOUT": "工作流执行超时，请稍后重试",
+                    "GRAPH_EXECUTION_ERROR": "工作流执行失败，请稍后重试",
+                }.get(code, "工作流执行失败，请稍后重试")
+                run.meta = {**(run.meta or {}), "error_code": code, "error": safe_message}
             await session.commit()
 
     async def _cancel(self, ctx: RunContext, code: str) -> None:

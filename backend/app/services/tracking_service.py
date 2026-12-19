@@ -13,7 +13,13 @@ from app.core.exceptions import Conflict, InvalidHealthData, NotFound
 from app.core.logging import get_logger
 from app.core.timeutil import as_utc
 from app.db.models import HealthFeedbackRecord, HealthMetricRecord, PlanTask, TrackingSummary
-from app.integrations.wearable import ALL_QUALITY_STATUSES, QUALITY_VALID
+from app.integrations.wearable import (
+    ALL_QUALITY_STATUSES,
+    QUALITY_USER_CONFIRMED,
+    QUALITY_VALID,
+    QUALITY_VERIFIED,
+    SOURCE_WEARABLE,
+)
 from app.repositories import chat as chat_repo
 from app.repositories import health as health_repo
 from app.repositories import plan as plan_repo
@@ -22,6 +28,39 @@ from app.services import report_service
 from app.tools.metrics import METRIC_DEFS
 
 log = get_logger(__name__)
+
+# 手动录入只能写 manual + valid，这些键是设备通道与确认流程的落库字段，
+# 请求体里传进来一律剥离，避免用户借手动接口伪造已核验/设备读数
+_RESERVED_CONTEXT_KEYS = {
+    "quality_status",
+    "source_type",
+    "provider",
+    "device_type",
+    "verified_by_user_id",
+    "verified_at",
+}
+
+
+def _manual_context(raw: dict[str, Any] | None) -> dict[str, Any]:
+    return {key: value for key, value in (raw or {}).items() if key not in _RESERVED_CONTEXT_KEYS}
+
+
+def _manual_quality_status(raw: dict[str, Any] | None) -> str:
+    quality = (raw or {}).get("quality_status")
+    if quality is None:
+        return QUALITY_VALID
+    if quality not in ALL_QUALITY_STATUSES:
+        raise InvalidHealthData("指标质量状态不合法")
+    if quality != QUALITY_VALID:
+        raise InvalidHealthData("手动录入只允许 valid 质量状态")
+    return QUALITY_VALID
+
+
+def _counts_for_tracking(row: HealthMetricRecord) -> bool:
+    """设备读数未确认前不参与趋势、总结与 Agent 叙述，避免估算值混进健康判断。"""
+    if row.source_type != SOURCE_WEARABLE:
+        return True
+    return row.quality_status in (QUALITY_VERIFIED, QUALITY_USER_CONFIRMED)
 
 
 async def add_metrics_batch(
@@ -40,9 +79,7 @@ async def add_metrics_batch(
     records: list[HealthMetricRecord] = []
     for code, item in deduped.items():
         definition = METRIC_DEFS[code]
-        quality = item.context.get("quality_status") or QUALITY_VALID
-        if quality not in ALL_QUALITY_STATUSES:
-            raise InvalidHealthData("指标质量状态不合法")
+        quality = _manual_quality_status(item.context)
         records.append(
             HealthMetricRecord(
                 user_id=user_id,
@@ -51,8 +88,8 @@ async def add_metrics_batch(
                 unit=definition.unit,
                 measured_at=payload.measured_at,
                 quality_status=quality,
-                measurement_context=item.context,
-                source_type=item.context.get("source_type", "manual"),
+                measurement_context=_manual_context(item.context),
+                source_type="manual",
             )
         )
     session.add_all(records)
@@ -63,10 +100,8 @@ async def add_metrics_batch(
 async def add_metric(session: AsyncSession, user_id: UUID, payload: MetricIn) -> HealthMetricRecord:
     # 时间有效性在 MetricIn 里校验，这里只负责落库
     definition = METRIC_DEFS[payload.metric_code]
-    quality = payload.context.get("quality_status") or QUALITY_VALID
-    # context 是请求体里能传的字段，不校验就等于允许往状态列写任意字符串
-    if quality not in ALL_QUALITY_STATUSES:
-        raise InvalidHealthData("指标质量状态不合法")
+    # 手动录入接口固定 manual + valid，不接受客户端借 context 指定设备来源或核验状态
+    quality = _manual_quality_status(payload.context)
     record = HealthMetricRecord(
         user_id=user_id,
         metric_code=payload.metric_code,
@@ -74,8 +109,8 @@ async def add_metric(session: AsyncSession, user_id: UUID, payload: MetricIn) ->
         unit=definition.unit,
         measured_at=payload.measured_at,
         quality_status=quality,
-        measurement_context=payload.context,
-        source_type=payload.context.get("source_type", "manual"),
+        measurement_context=_manual_context(payload.context),
+        source_type="manual",
     )
     session.add(record)
     await session.commit()
@@ -140,6 +175,10 @@ async def list_feedback(session: AsyncSession, user_id: UUID, days: int = 30) ->
 
 
 async def add_feedback(session: AsyncSession, user_id: UUID, payload) -> HealthFeedbackRecord:
+    if payload.plan_id is not None:
+        plan = await plan_repo.plan_of(session, user_id, payload.plan_id)
+        if plan is None:
+            raise NotFound("计划不存在")
     record = HealthFeedbackRecord(
         user_id=user_id,
         plan_id=payload.plan_id,
@@ -176,6 +215,8 @@ async def trends(session: AsyncSession, user_id: UUID, codes: list[str], days: i
     grouped: dict[str, list[tuple[datetime, float]]] = {code: [] for code in codes}
     for row in sorted(rows, key=lambda item: item.measured_at):
         if as_utc(row.measured_at) < since:
+            continue
+        if not _counts_for_tracking(row):
             continue
         grouped.setdefault(row.metric_code, []).append((as_utc(row.measured_at), float(row.value)))
     return [_aggregate(code, values) for code, values in grouped.items() if values]
@@ -320,5 +361,7 @@ async def latest_metric_map(session: AsyncSession, user_id: UUID) -> dict[str, f
     )
     latest: dict[str, float] = {}
     for row in rows:
+        if not _counts_for_tracking(row):
+            continue
         latest.setdefault(row.metric_code, float(row.value))
     return latest

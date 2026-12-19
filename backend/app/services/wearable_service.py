@@ -18,12 +18,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.crypto import decrypt_secret, encrypt_secret
-from app.core.exceptions import Conflict, NotFound
+from app.core.exceptions import Conflict, InvalidHealthData, NotFound
 from app.core.logging import get_logger
 from app.core.timeutil import as_utc
 from app.db.models import HealthMetricRecord, User, WearableBinding, WearableDevice, WearableOAuthState
 from app.integrations.huawei_health import HuaweiHealthClient, HuaweiHealthError, day_end_utc
-from app.integrations.wearable import QUALITY_PENDING, QUALITY_USER_CONFIRMED, SOURCE_WEARABLE
+from app.integrations.wearable import (
+    QUALITY_PENDING,
+    QUALITY_USER_CONFIRMED,
+    QUALITY_VERIFIED,
+    SOURCE_WEARABLE,
+)
 from app.repositories import wearable as wearable_repo
 from app.schemas.wearable import (
     WearableDeviceOut,
@@ -43,6 +48,8 @@ PROVIDER = PROVIDER_HUAWEI
 
 STATE_TTL_SECONDS = 600
 SYNC_METRIC = "steps"
+# 蓝牙只接三类标准 GATT 服务对应的指标：体重秤、心率带、血压计
+BLUETOOTH_METRICS = {"weight_kg", "heart_rate", "systolic_bp", "diastolic_bp"}
 
 # 设备状态：只表达台账里的设备处境，不用来表达医疗结论
 DEVICE_PENDING_AUTH = "pending_auth"
@@ -239,18 +246,22 @@ async def _upsert_metric(
     provider: str,
     device_type: str,
 ) -> bool:
-    """按 user + metric + source + measured_at 幂等写入。返回是否新增。
+    """按 user + metric + provider + measured_at 幂等写入。返回是否新增。
 
-    重复同步命中同一行并覆盖值，不新增重复记录；已经确认过的行不退回 pending，
-    否则用户确认过的数据会被下一次同步悄悄打回未确认。
+    重复同步命中同一行并覆盖值，不新增重复记录；不同 provider 同一时间戳各自成行，
+    不能互相覆盖。已确认过的行值变了要退回 pending 并清掉确认凭据，要求用户重新确认。
     """
-    existing = await session.scalar(
+    candidates = await session.scalars(
         select(HealthMetricRecord).where(
             HealthMetricRecord.user_id == user_id,
             HealthMetricRecord.metric_code == metric_code,
             HealthMetricRecord.source_type == SOURCE_WEARABLE,
             HealthMetricRecord.measured_at == measured_at,
         )
+    )
+    existing = next(
+        (row for row in candidates if (row.measurement_context or {}).get("provider") == provider),
+        None,
     )
     if existing is None:
         session.add(
@@ -266,9 +277,12 @@ async def _upsert_metric(
             )
         )
         return True
+    changed = float(existing.value) != float(value)
     existing.value = value
-    if existing.quality_status == QUALITY_PENDING:
+    if changed and existing.quality_status in (QUALITY_VERIFIED, QUALITY_USER_CONFIRMED):
         existing.quality_status = QUALITY_PENDING
+        existing.verified_by_user_id = None
+        existing.verified_at = None
     return False
 
 
@@ -335,6 +349,8 @@ async def ingest_bluetooth(session: AsyncSession, user_id: UUID, payload: Wearab
     配对不经后端，浏览器直接连设备；这里只做去重落库。蓝牙设备不需要令牌，
     因此不进 wearable_bindings，只进 wearable_devices。
     """
+    if payload.metric_code not in BLUETOOTH_METRICS:
+        raise InvalidHealthData("蓝牙设备只支持体重、心率与血压读数")
     external_id = (payload.external_id or "").strip()
     if not external_id:
         raise Conflict("蓝牙设备缺少本地标识")
@@ -427,12 +443,14 @@ async def delete_device(session: AsyncSession, user_id: UUID, device_id: UUID) -
 
 async def pending_metrics(session: AsyncSession, user_id: UUID, days: int = 30) -> list[HealthMetricRecord]:
     """待确认的设备读数。只列 pending，已确认的不再重复出现。"""
+    since = datetime.now(UTC) - timedelta(days=days)
     rows = await session.scalars(
         select(HealthMetricRecord)
         .where(
             HealthMetricRecord.user_id == user_id,
             HealthMetricRecord.source_type == SOURCE_WEARABLE,
             HealthMetricRecord.quality_status == QUALITY_PENDING,
+            HealthMetricRecord.measured_at >= since,
         )
         .order_by(HealthMetricRecord.measured_at.desc())
         .limit(days * 6)

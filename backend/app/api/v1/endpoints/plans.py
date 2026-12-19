@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.timeutil import business_today
 from app.agents import meal_plan, plan as plan_agent
 from app.api.deps import current_user, db_session
-from app.core.exceptions import Conflict, IllegalPlan
+from app.core.exceptions import Conflict, IllegalPlan, InvalidHealthData, NotFound
 from app.core.response import ok
 from app.db.models import User
 from app.schemas.plan import (
@@ -320,6 +320,8 @@ async def submit_taste_feedback(
     """
     try:
         result = await taste_service.record_feedback(session, user.id, task_id, payload.verdict, payload.note)
+    except NotFound:
+        raise
     except ValueError as exc:
         raise IllegalPlan(str(exc)) from exc
     return ok(request, result)
@@ -339,7 +341,10 @@ async def update_day_meals(
     """只替换某一天的三餐，不动其他日期。"""
     from datetime import date as date_cls
 
-    day = date_cls.fromisoformat(date)
+    try:
+        day = date_cls.fromisoformat(date)
+    except ValueError as exc:
+        raise InvalidHealthData("日期格式不正确") from exc
     plan = await plan_service.detail(session, user.id, plan_id)
     if plan["start_date"] > day or day > plan["end_date"]:
         raise IllegalPlan("日期不在计划周期内")

@@ -1,5 +1,6 @@
 import re
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 
 from pypdf import PdfReader
@@ -321,6 +322,14 @@ def _sanitize_profile(item: dict) -> ExtractedProfileField | None:
     elif key == "birth_date":
         if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
             return None
+        try:
+            parsed = date.fromisoformat(text)
+        except ValueError:
+            return None
+        if parsed > date.today() or parsed < date(1900, 1, 1):
+            return None
+    elif key == "occupation":
+        text = text[:64]
     elif low is not None and high is not None:
         try:
             number = float(text)

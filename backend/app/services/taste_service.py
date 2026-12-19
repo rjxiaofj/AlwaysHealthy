@@ -13,8 +13,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents import taste_memory
+from app.core.exceptions import NotFound
 from app.core.logging import get_logger
-from app.db.models import DishFeedback, PlanTask, TasteProfile
+from app.db.models import DishFeedback, TasteProfile
+from app.repositories import plan as plan_repo
 
 log = get_logger(__name__)
 
@@ -72,9 +74,11 @@ async def record_feedback(
     if verdict not in VALID_VERDICTS:
         raise ValueError(f"未知的反馈类型: {verdict}")
 
-    task = await session.get(PlanTask, task_id)
+    # 口味反馈挂在任务上，任务必须属于当前用户；跨用户与不存在返回同一个错误，
+    # 不把任务是否存在透给别的账号
+    task = await plan_repo.task_of(session, user_id, task_id)
     if task is None:
-        raise ValueError("任务不存在")
+        raise NotFound("任务不存在")
     if task.category != "meal":
         raise ValueError("只有三餐任务可以给口味反馈")
 

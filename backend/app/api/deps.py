@@ -29,7 +29,11 @@ async def current_user(
     user_id = payload.get("sub")
     if not user_id:
         raise Unauthorized("令牌缺少用户标识")
-    user = await repo.get_user(session, UUID(user_id))
+    try:
+        subject = UUID(str(user_id))
+    except (ValueError, TypeError) as exc:
+        raise Unauthorized("令牌无效或已过期") from exc
+    user = await repo.get_user(session, subject)
     if user is None or user.status != "active":
         raise Unauthorized("用户不存在或已停用")
     return user

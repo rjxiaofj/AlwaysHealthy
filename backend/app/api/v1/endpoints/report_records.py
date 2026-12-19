@@ -244,4 +244,5 @@ async def preview_file(
         media_type=asset.mime_type,
         filename=asset.original_filename,
         content_disposition_type="inline" if inline else "attachment",
+        headers={"X-Content-Type-Options": "nosniff"},
     )

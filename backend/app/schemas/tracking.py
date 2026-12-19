@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
 from uuid import UUID
@@ -6,12 +7,32 @@ from pydantic import BaseModel, Field, field_validator
 
 from app.tools.metrics import METRIC_DEFS
 
+_MAX_CONTEXT_KEYS = 16
+_MAX_CONTEXT_BYTES = 8192
+
+
+def _bounded_context(value: dict[str, Any]) -> dict[str, Any]:
+    if len(value) > _MAX_CONTEXT_KEYS:
+        raise ValueError("context 字段数量超出上限")
+    try:
+        raw = json.dumps(value, ensure_ascii=False, default=str)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("context 必须是可序列化的 JSON 对象") from exc
+    if len(raw.encode("utf-8")) > _MAX_CONTEXT_BYTES:
+        raise ValueError("context 大小超出上限")
+    return value
+
 
 class MetricIn(BaseModel):
     metric_code: str
     value: float
     measured_at: datetime
     context: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("context")
+    @classmethod
+    def bounded_context(cls, value: dict[str, Any]) -> dict[str, Any]:
+        return _bounded_context(value)
 
     @field_validator("metric_code")
     @classmethod
@@ -44,6 +65,11 @@ class MetricBatchItem(BaseModel):
     metric_code: str
     value: float
     context: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("context")
+    @classmethod
+    def bounded_context(cls, value: dict[str, Any]) -> dict[str, Any]:
+        return _bounded_context(value)
 
     @field_validator("metric_code")
     @classmethod

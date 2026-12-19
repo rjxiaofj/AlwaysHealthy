@@ -17,6 +17,7 @@ from app.db.models import (
     TaskCheckin,
 )
 from app.repositories import plan as repo
+from app.tools import plan_validator
 
 MAX_DURATION = 30
 MIN_DURATION = 7
@@ -93,11 +94,34 @@ async def approve(session: AsyncSession, user_id: UUID, plan_id: UUID, version_i
     plan = await repo.plan_of(session, user_id, plan_id)
     if plan is None:
         raise NotFound("计划不存在")
+    if plan.status not in ("pending_review", "active"):
+        raise Conflict("当前计划状态不允许确认")
     version = await repo.version_of(session, plan_id, version_id)
     if version is None:
         raise NotFound("计划版本不存在")
     if version.status not in ("draft", "pending_review"):
         raise Conflict("该版本已处理，不能重复确认")
+
+    # 确认是草稿生效的最后一道门：用已落库的任务重建结构重新校验，
+    # 防止绕过生成节点直接改库或残留的非法任务被放行
+    validation = plan_validator.validate(
+        {
+            "duration_days": plan.duration_days,
+            "start_date": plan.start_date,
+            "end_date": plan.end_date,
+            "tasks": [
+                {
+                    "title": task.title,
+                    "description": task.description or "",
+                    "completion_criteria": task.completion_criteria,
+                    "scheduled_date": task.scheduled_date,
+                }
+                for task in await repo.tasks_of(session, version.id)
+            ],
+        }
+    )
+    if not validation["ok"]:
+        raise IllegalPlan("；".join(validation["errors"]))
 
     others = await session.scalars(
         select(HealthPlan).where(
@@ -271,7 +295,7 @@ async def shift(
     plan = await repo.plan_of(session, user_id, plan_id)
     if plan is None:
         raise NotFound("计划不存在")
-    if plan.status not in ("active", "pending_review"):
+    if plan.status != "active":
         raise Conflict("当前计划状态不允许改期")
 
     today = business_today()
@@ -334,6 +358,7 @@ async def shift(
             new_version_id=version.id,
             adjustment_reason=note,
             approval_status="approved",
+            confirmed_at=datetime.now(UTC),
         )
     )
     await session.commit()
@@ -523,11 +548,18 @@ async def patch_task(session: AsyncSession, user_id: UUID, task_id: UUID, payloa
     if found is None:
         raise NotFound("任务不存在")
     task, plan, version = found
-    if payload.scheduled_date is not None and payload.scheduled_date != task.scheduled_date:
+    # 改时间、改提醒开关、改日期都是写操作，统一先校验是当前版本且计划可编辑；
+    # 只在改日期时校验会让历史任务/已取消计划还能被改时间和开关
+    if (
+        "scheduled_time" in payload.model_fields_set
+        or payload.reminder_enabled is not None
+        or payload.scheduled_date is not None
+    ):
         if plan.current_version_id != version.id:
             raise Conflict("旧版本任务不能再调整，请到当前版本操作")
         if plan.status not in ("active", "pending_review"):
             raise Conflict("当前计划状态不允许调整任务")
+    if payload.scheduled_date is not None and payload.scheduled_date != task.scheduled_date:
         if payload.scheduled_date < business_today():
             raise InvalidHealthData("不能把任务改到已经过去的日期")
         if not plan.start_date <= payload.scheduled_date <= plan.end_date:
@@ -562,6 +594,8 @@ async def replace_day_meals(
     plan = await repo.plan_of(session, user_id, plan_id)
     if plan is None:
         raise NotFound("计划不存在")
+    if plan.status != "active":
+        raise Conflict("当前计划状态不允许调整三餐")
     if not plan.start_date <= day <= plan.end_date:
         raise InvalidHealthData("日期不在计划周期内")
     version = await repo.version_of(session, plan.id, plan.current_version_id)
@@ -620,6 +654,21 @@ async def cancel(session: AsyncSession, user_id: UUID, plan_id: UUID) -> None:
         raise NotFound("计划不存在")
     if plan.status in ("completed", "superseded"):
         raise Conflict("该计划已结束")
+    # 计划取消后未决草稿与调整记录不能继续挂着 pending，
+    # 否则用户还能拿一份已取消计划的草稿点确认
+    now = datetime.now(UTC)
+    for version in await repo.versions_of(session, plan.id):
+        if version.status == "draft":
+            version.status = "cancelled"
+    pending = await session.scalars(
+        select(PlanAdjustmentRecord).where(
+            PlanAdjustmentRecord.plan_id == plan.id,
+            PlanAdjustmentRecord.approval_status == "pending",
+        )
+    )
+    for record in pending:
+        record.approval_status = "rejected"
+        record.confirmed_at = now
     plan.status = "cancelled"
     await session.commit()
 

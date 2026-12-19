@@ -1121,3 +1121,15 @@ CI 上一向是绿的、只要 25 秒，因为 `.env` 不入库、密钥为空�
   - 2026-12-16 咨询误弹病史卡三层防线（`data_collector.py` 子句级科普/讲解动词过滤、`supervisor.py` 补漏不覆盖 L3 `consult` 子句、`build_execution_plan` 将会弹病史确认卡的任务排在 Stage 2 只读/咨询之后）：`test_multi_intent.py` + `test_history_confirm.py` + `test_graph_invariants.py` + `test_intent_cascade.py` 全部通过。
   - 2026-12-16 方案 A（咨询中顺口提及家族史不弹阻塞卡、改为末尾温和中文提醒 + 补漏 `consult` 子句）与病史确认卡中文展示名修复（后端 `display_name` + 前端 `ChatView.vue` / `types.ts` 优先展示中文名及「家族病史/本人病史」）：后端 `test_multi_intent.py` + `test_history_confirm.py` + `test_frontend_types.py` 全部通过；前端 `npm test`（38 文件 429 passed）、`npm run type-check`、`npm run build` 全部通过。
   - 2026-12-16 家族史后置句式与确认卡本人/家族切换修复（`data_collector.py` `_history_type_of` 前后文同分句扫描 + `_history_extend` 遇归档动作词停止；确认卡支持点击标签直接切换「本人病史 / 家族病史」并经 `HistoryChoiceIn.history_type` 落库）：后端 `test_multi_intent.py` + `test_history_confirm.py` + `test_frontend_types.py` 全部通过；前端 `npm test`（429 passed）、`npm run type-check`、`npm run build` 全部通过。
+
+## 2026-12-19 全栈红队测试与四轨道并行安全加固
+
+| 编号 | 输入 | 期望 | 实际 | 失败位置 |
+|---|---|---|---|---|
+| RT-AUTH | 并发刷新令牌、无 `exp`/畸形 `sub` JWT、prod 弱/空/占位密钥、`CORS_ORIGINS=*`、连续 10 次失败登录、SQLite 硬删除级联 | 并发刷新仅 1 次成功，畸形令牌 401，弱配置拒启动，10 次失败锁定，删用户级联清理 | 符合，`test_redteam_auth.py` 与认证关联集 230 passed；开启 SQLite 外键后补齐 `test_wearable.py` 3 处合成用户夹具后全过 | 无 |
+| RT-ADMIN | 知识库 `..%5C` 路径遍历、`applicable_population` 含 `---`、内网/元数据 `base_url` SSRF、模型卡片审计、CSV 公式注入、Office 压缩炸弹、聊天图片释放 | 全部越界与恶意载荷被拒，模型 CRUD 进入后台审计，聊天流结束释放临时图片 | 符合，`test_redteam_admin_kb_files.py` 37 passed，后台关联回归 701 passed | 无 |
+| RT-CLINICAL | 拆字/口语/零宽字符急症与心理危机、血压 210/130、血糖 2.1/28.5、血氧 82%、确认卡补答高危、五维信息不足、过敏原/中文剂量/断食计划、`excluded_conditions`、LLM 确诊/药品注入 | 高危与危急数值全部熔断，血糖 2.1 判高危，全信息不足不生 14 天计划，医疗红线后置护栏全链路拦截，`adjust_node` 不再节点内写库 | 符合，`test_redteam_clinical_safety.py` 与临床/工作流/E2E 回归 392 passed | 无 |
+| RT-BIZ | 跨用户口味反馈 IDOR、手动录入伪造 `wearable+user_confirmed`、已取消计划复活、脏草稿 `approve`、已确认读数改值、`pending` 进报告、前端 `safeRedirect` `/\evil.com` 与控制字符 | 越权与伪造全部拦截，脏草稿与已取消计划不可激活，`pending` 不进报告，`safeRedirect` 全部回落 `/` | 符合，`test_redteam_biz_isolation.py` 与业务关联集 236 passed，Node 实测 `safeRedirect` 14 项全过 | 无 |
+| RT-FULL | 合并 4 条修复分支后全量后端 `pytest` + 契约 + 四份新增红队套件 + `test_e2e.py` | 全部新增/契约/关联/E2E 用例通过，无跨轨道冲突 | 合并后契约+红队+可穿戴+E2E 专项 286 passed（全量 1399 passed / 1 既有失败）；既有失败 `test_change_card.py::test_counts_exclude_meals` 位于本轮未触碰的 `plan_diff` 计数口径 | `tests/regression/test_change_card.py::test_counts_exclude_meals`（既有未触碰模块） |
+| RT-DIFF | `test_plan_diff.py` + `test_change_card.py`（补修 `diff_tasks` 合并计数） | `counts.changed + added + removed == structural` 且时间改动/多日删除按合并行数计数 | 符合，18 passed，全量后端 1,400/1,400 全部通过 | 无 |
+| RT-FE | 前端 `npm test` / `npm run type-check` / `npm run build`（含 `redirect.spec.ts` 新增绕过载荷） | 全部测试、类型检查与生产构建通过 | 符合，38 文件 431 项单测全过，`vue-tsc` 0 错，`vite build` 3.42s 通过 | 无 |

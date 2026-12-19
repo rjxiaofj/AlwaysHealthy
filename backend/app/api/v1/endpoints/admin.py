@@ -1,3 +1,4 @@
+import re
 from datetime import UTC, date, datetime, time as dtime
 from uuid import UUID
 from fastapi import APIRouter, Depends, File, Query, Request, UploadFile
@@ -5,6 +6,7 @@ from fastapi.responses import Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import admin_user, db_session, request_id
+from app.core.exceptions import InvalidHealthData
 from app.core.response import ok, paged
 from app.core.timeutil import BUSINESS_TZ
 from app.db.models import User
@@ -34,10 +36,12 @@ def _parse_day(value: str | None, *, end: bool) -> datetime | None:
     """
     if not value:
         return None
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        raise InvalidHealthData("日期格式需为 YYYY-MM-DD")
     try:
         day = date.fromisoformat(value)
-    except ValueError:
-        return None
+    except ValueError as exc:
+        raise InvalidHealthData("日期格式需为 YYYY-MM-DD") from exc
     boundary = datetime.combine(day, dtime.max if end else dtime.min, tzinfo=BUSINESS_TZ)
     return boundary.astimezone(UTC)
 

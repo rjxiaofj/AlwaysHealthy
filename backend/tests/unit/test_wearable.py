@@ -5,7 +5,7 @@ import pytest
 from sqlalchemy import select
 
 from app.core.exceptions import InvalidHealthData
-from app.db.models import HealthMetricRecord
+from app.db.models import HealthMetricRecord, User
 from app.integrations.wearable import (
     QUALITY_PENDING,
     QUALITY_VALID,
@@ -116,8 +116,15 @@ def test_context_quality_alone_does_not_count():
     assert _counting_for_assessment(row) is False
 
 
+async def _seed_user(session):
+    user = User(username=f"wear_{uuid4().hex[:10]}", password_hash="x", role="user")
+    session.add(user)
+    await session.flush()
+    return user.id
+
+
 async def test_ingest_skips_repeated_readings(session):
-    user_id = uuid4()
+    user_id = await _seed_user(session)
     adapter = FixedAdapter([reading(metric_code="heart_rate", value=68, unit="bpm")])
 
     first = await ingest(session, user_id, adapter)
@@ -129,7 +136,7 @@ async def test_ingest_skips_repeated_readings(session):
 
 
 async def test_ingest_writes_quality_column(session):
-    user_id = uuid4()
+    user_id = await _seed_user(session)
     await ingest(session, user_id, FixedAdapter([reading(quality_status=QUALITY_VERIFIED)]))
 
     row = await session.scalar(select(HealthMetricRecord).where(HealthMetricRecord.user_id == user_id))
@@ -139,7 +146,7 @@ async def test_ingest_writes_quality_column(session):
 
 
 async def test_manual_metric_defaults_to_valid(session):
-    user_id = uuid4()
+    user_id = await _seed_user(session)
     payload = MetricIn(
         metric_code="heart_rate",
         value=70,

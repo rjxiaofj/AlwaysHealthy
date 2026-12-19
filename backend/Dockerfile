@@ -35,7 +35,10 @@ RUN if [ "$INSTALL_VECTOR" = "true" ]; then \
 
 COPY backend/ ./
 
-RUN mkdir -p /srv/storage/uploads /srv/storage/reports /srv/model_cache /srv/storage/chroma
+RUN groupadd --system appuser \
+    && useradd --system --gid appuser --uid 10001 --home-dir /srv/backend --shell /usr/sbin/nologin appuser \
+    && mkdir -p /srv/storage/uploads /srv/storage/reports /srv/model_cache /srv/storage/chroma \
+    && chown -R appuser:appuser /srv/backend /srv/storage /srv/model_cache
 
 # BGE-M3 权重与 HF 缓存落在挂载卷 /srv/model_cache（宿主机在 E 盘），不写容器可写层，
 # 镜像重建不重新下载；HF_ENDPOINT 指向国内镜像避免 huggingface.co 直连超时。
@@ -43,6 +46,9 @@ ENV HF_HOME=/srv/model_cache \
     TRANSFORMERS_CACHE=/srv/model_cache \
     SENTENCE_TRANSFORMERS_HOME=/srv/model_cache \
     HF_ENDPOINT=https://hf-mirror.com
+
+# 以非 root 用户运行，降低容器内进程被攻破后的影响面
+USER appuser
 
 EXPOSE 8080
 CMD ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8080"]

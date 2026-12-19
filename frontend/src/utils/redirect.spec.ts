@@ -14,6 +14,19 @@ describe('登录后的回跳地址', () => {
     expect(safeRedirect('')).toBe('/')
   })
 
+  it('反斜杠与控制字符变形一律退回首页', () => {
+    expect(safeRedirect('/\\evil.com')).toBe('/')
+    expect(safeRedirect('/\t/evil.com')).toBe('/')
+    expect(safeRedirect('/\n/evil.com')).toBe('/')
+    expect(safeRedirect('/\\/evil.com')).toBe('/')
+    expect(safeRedirect('/plans\r\nHost: evil.com')).toBe('/')
+    expect(safeRedirect('/\x7fevil.com')).toBe('/')
+  })
+
+  it('保留了查询串与锚点', () => {
+    expect(safeRedirect('/plans?tab=1#top')).toBe('/plans?tab=1#top')
+  })
+
   it('协议相对的地址当成站外，不跳', () => {
     // '//evil.com' 在浏览器里等价于 'https://evil.com'
     expect(safeRedirect('//evil.com')).toBe('/')

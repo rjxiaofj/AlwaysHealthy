@@ -138,6 +138,31 @@ async def _build_user_context(deps: GraphDeps, user_id_raw: str) -> str:
     return "\n".join(parts)
 
 
+def _append_pending(state: HealthState, text: str) -> str:
+    text = (text or "").strip()
+    existing = (state.get("pending_safety_text") or "").strip()
+    if not text:
+        return existing
+    if text in existing:
+        return existing
+    return f"{existing}\n{text}".strip() if existing else text
+
+
+def _emergency_update(hits) -> dict[str, Any]:
+    router = get_router()
+    return {
+        "emergency_triggered": True,
+        "emergency_reason": router.trigger_reason(hits),
+        "matched_rules": [hit.rule_id for hit in hits],
+        "urgency": "紧急",
+        "workflow_status": "completed",
+        "current_stage": "emergency",
+        "reply": render_emergency(hits),
+        "human_feedback": "",
+        "pending_safety_text": "",
+    }
+
+
 async def safety_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
     hits = get_router().check(_last_text(state))
     if hits:
@@ -454,6 +479,11 @@ async def collect_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
     raw_input = _active_text(state)
     extracted = data_collector.extract(f"{raw_input}\n{image_context}" if image_context else raw_input)
     supplement = state.get("human_feedback") or ""
+    if supplement.strip():
+        supplement_hits = get_router().check(supplement)
+        if supplement_hits:
+            return _emergency_update(supplement_hits)
+    pending_text = _append_pending(state, supplement)
     corrected: dict[str, Any] = {}
     corrections: list[dict[str, Any]] = []
     if supplement:
@@ -537,6 +567,7 @@ async def collect_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
             # 维护轮里说了病史也要过确认卡，不因为是维护轮就直接落库
             "history_updates": history_updates,
             "ambiguous_history": ambiguous_history,
+            "pending_safety_text": pending_text,
             "reply": reply,
             "current_stage": "data_collector",
         }
@@ -585,6 +616,7 @@ async def collect_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
         "allergy_updates": allergy_updates,
         "history_updates": history_updates,
         "ambiguous_history": ambiguous_history,
+        "pending_safety_text": pending_text,
         "reply": reply,
         "current_stage": "data_collector",
     }
@@ -789,22 +821,29 @@ async def review_profile_node(state: HealthState, deps: GraphDeps) -> dict[str, 
         }
     )
     payload = decision if isinstance(decision, dict) else {"decision": "approve"}
+    feedback = (payload.get("feedback") or "").strip()
+    if feedback:
+        feedback_hits = get_router().check(feedback)
+        if feedback_hits:
+            return _emergency_update(feedback_hits)
+    pending_text = _append_pending(state, feedback)
     action = payload.get("decision", "approve")
     if action == "reject":
         return {
             "approval_status": "reject",
             "workflow_status": "completed",
             "current_stage": "human_review",
+            "pending_safety_text": pending_text,
             "reply": "已取消本次评估，没有生成评估记录。你可以补充信息后重新发起。",
         }
     if action == "modify":
-        feedback = (payload.get("feedback") or "").strip()
         if not feedback:
             # 补充为空时留在原地重新弹确认，不能带着旧快照往下跑
             return {
                 "approval_status": "modify",
                 "human_feedback": "",
                 "current_stage": "human_review",
+                "pending_safety_text": pending_text,
                 "reply": "没有收到要补充的内容，请写出要修改的数值，例如「体重其实是92公斤」。",
             }
         # 回采集重抽：这条分支由 route_after_profile_review 送回 collect
@@ -812,11 +851,13 @@ async def review_profile_node(state: HealthState, deps: GraphDeps) -> dict[str, 
             "approval_status": "modify",
             "human_feedback": feedback,
             "current_stage": "human_review",
+            "pending_safety_text": pending_text,
         }
     return {
         "approval_status": action,
-        "human_feedback": payload.get("feedback", ""),
+        "human_feedback": feedback,
         "current_stage": "human_review",
+        "pending_safety_text": pending_text,
     }
 
 
@@ -844,9 +885,24 @@ async def intervene_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
 async def plan_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
     duration = int(state.get("plan_duration_days", 14))
     feedback = state.get("human_feedback") or ""
+    if feedback.strip():
+        feedback_hits = get_router().check(feedback)
+        if feedback_hits:
+            return _emergency_update(feedback_hits)
+    pending_text = _append_pending(state, feedback)
     reason = feedback or "首次生成"
     snapshot = state.get("profile_snapshot", {})
     recommendations = state.get("recommendations", [])
+    risk_result = state.get("risk_result") or {}
+    if risk_result.get("overall_level") == "信息不足" or not recommendations:
+        return {
+            "reply": "当前可用的健康信息不足，无法据此生成可靠计划。请先补充必要的健康指标并完成一次评估。",
+            "workflow_status": "completed",
+            "current_stage": "plan",
+            "plan_draft": {},
+            "human_feedback": "",
+            "pending_safety_text": pending_text,
+        }
 
     # 确认卡上点「要求修改」且已有草稿任务时，走增量修改：只改用户提到的项，
     # 保留原有三餐与其他每日活动，避免说「每晚7点半健身」把其余计划全部删掉。
@@ -878,7 +934,24 @@ async def plan_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
             "tasks": [*adjusted, *meal_tasks],
             "change_reason": feedback[:120],
         }
-        return {"plan_draft": merged_draft, "human_feedback": "", "current_stage": "plan"}
+        validation = plan_validator.validate(merged_draft, allergies=snapshot.get("allergies") or [])
+        if not validation["ok"]:
+            return {
+                "plan_validation": validation,
+                "workflow_status": "failed",
+                "error_code": "INVALID_PLAN",
+                "error_message": "；".join(validation["errors"]),
+                "reply": "计划没有通过校验，未生效：" + "；".join(validation["errors"]),
+                "human_feedback": "",
+                "current_stage": "plan",
+                "pending_safety_text": pending_text,
+            }
+        return {
+            "plan_draft": merged_draft,
+            "human_feedback": "",
+            "current_stage": "plan",
+            "pending_safety_text": pending_text,
+        }
 
     # 逐日三餐：按过敏源、风险维度与用户目标让模型给具体菜名，模型不可用回落到内置轮换。
     # goal 必须传下去：早先只写进计划卡，餐食生成完全不知道用户要增肌还是减脂
@@ -919,7 +992,12 @@ async def plan_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
         meal_tasks=meals,
     )
     # 反馈已被这一版消费，留着会被同一 thread 的下一次采集当成画像补充
-    return {"plan_draft": draft, "human_feedback": "", "current_stage": "plan"}
+    return {
+        "plan_draft": draft,
+        "human_feedback": "",
+        "current_stage": "plan",
+        "pending_safety_text": pending_text,
+    }
 
 
 async def plan_create_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
@@ -935,6 +1013,11 @@ async def plan_create_node(state: HealthState, deps: GraphDeps) -> dict[str, Any
     """
     duration = int(state.get("plan_duration_days", 14))
     feedback = state.get("human_feedback") or ""
+    if feedback.strip():
+        feedback_hits = get_router().check(feedback)
+        if feedback_hits:
+            return _emergency_update(feedback_hits)
+    pending_text = _append_pending(state, feedback)
     # 确认卡补答里说了新目标时用它覆盖原话目标
     goal_override = ""
     chosen_start = business_today()
@@ -975,6 +1058,10 @@ async def plan_create_node(state: HealthState, deps: GraphDeps) -> dict[str, Any
                 pass
         user_note = (payload.get("feedback") or "").strip()
         if user_note:
+            note_hits = get_router().check(user_note)
+            if note_hits:
+                return _emergency_update(note_hits)
+            pending_text = _append_pending({**state, "pending_safety_text": pending_text}, user_note)
             feedback = user_note
             # 卡上补的「7天」改的是周期，不是目标。duration 在进节点时就从
             # state 定死了，这里不重新解析的话，用户明明写了 7 天，生成的还是 14 天。
@@ -1008,6 +1095,7 @@ async def plan_create_node(state: HealthState, deps: GraphDeps) -> dict[str, Any
                 "reply": "还没有可用的评估结论。先完成一次健康评估，我再按你的风险维度生成计划。",
                 "workflow_status": "completed",
                 "current_stage": "plan_create",
+                "pending_safety_text": pending_text,
             }
 
     # 目标先算出来，餐食与计划卡用同一个口径。之前餐食这层完全收不到 goal：
@@ -1055,6 +1143,7 @@ async def plan_create_node(state: HealthState, deps: GraphDeps) -> dict[str, Any
         # 目标计划 id 自己查一次，不依赖 state 传递：supervisor 那次 rewrite
         # 受 route_intent 与 checkpoint 时序影响，实测拿不到，这里兜住才算数
         "adjust_target_plan_id": existing_plan,
+        "pending_safety_text": pending_text,
     }
 
 
@@ -1073,7 +1162,9 @@ async def _active_plan_id(state: HealthState, deps: GraphDeps) -> str:
 
 
 async def validate_plan_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
-    result = plan_validator.validate(state.get("plan_draft", {}))
+    draft = state.get("plan_draft", {})
+    allergies = (state.get("profile_snapshot") or {}).get("allergies") or []
+    result = plan_validator.validate(draft, allergies=allergies)
     if not result["ok"]:
         return {
             "plan_validation": result,
@@ -1083,7 +1174,12 @@ async def validate_plan_node(state: HealthState, deps: GraphDeps) -> dict[str, A
             "reply": "计划没有通过校验，未生效：" + "；".join(result["errors"]),
             "current_stage": "plan_validator",
         }
-    return {"plan_validation": result, "current_stage": "plan_validator"}
+    return {
+        "plan_validation": result,
+        "plan_draft": draft,
+        "adjust_target_plan_id": state.get("adjust_target_plan_id") or "",
+        "current_stage": "plan_validator",
+    }
 
 
 async def review_plan_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
@@ -1102,22 +1198,34 @@ async def review_plan_node(state: HealthState, deps: GraphDeps) -> dict[str, Any
         }
     )
     payload = decision if isinstance(decision, dict) else {"decision": "approve"}
+    feedback = (payload.get("feedback") or "").strip()
+    if feedback:
+        feedback_hits = get_router().check(feedback)
+        if feedback_hits:
+            return _emergency_update(feedback_hits)
+    pending_text = _append_pending(state, feedback)
     action = payload.get("decision", "approve")
     if action == "reject":
         return {
             "approval_status": "reject",
             "workflow_status": "completed",
             "current_stage": "human_review",
+            "pending_safety_text": pending_text,
             "reply": "已放弃这份计划，没有写入生效版本。",
         }
     if action == "modify":
         return {
             "approval_status": "modify",
-            "human_feedback": payload.get("feedback", "用户要求调整"),
+            "human_feedback": feedback or "用户要求调整",
             "retry_count": int(state.get("retry_count", 0)) + 1,
             "current_stage": "human_review",
+            "pending_safety_text": pending_text,
         }
-    return {"approval_status": "approve", "current_stage": "human_review"}
+    return {
+        "approval_status": "approve",
+        "current_stage": "human_review",
+        "pending_safety_text": pending_text,
+    }
 
 
 async def report_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
@@ -1367,6 +1475,11 @@ async def adjust_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
     """
     user_id = UUID(state["user_id"])
     feedback = _active_text(state)
+    if feedback.strip():
+        feedback_hits = get_router().check(feedback)
+        if feedback_hits:
+            return _emergency_update(feedback_hits)
+    pending_text = _append_pending(state, feedback)
     target_plan_id = state.get("adjust_target_plan_id")
 
     async with deps.session_factory() as session:
@@ -1381,8 +1494,7 @@ async def adjust_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
             await session.commit()
         allergies = await profile_service.allergy_names(session, user_id)
         taste_profile, kept_dishes = await taste_service.build_generation_inputs(session, user_id)
-        # 用户这次说「加点辣」要沉淀成档案
-        await taste_service.update_spice_preference(session, user_id, feedback)
+        # 口味反馈不在节点内直接写库，交给 GraphService._persist_node 统一落库
         # 读原计划的任务。增量修改必须基于原任务，否则无从判断「保留什么」
         existing = (
             await plan_service.detail(session, user_id, UUID(target_plan_id)) if target_plan_id else None
@@ -1675,6 +1787,18 @@ async def adjust_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
     # 用增量结果替换掉 plan.build 重新铺的那批任务。
     # plan.build 是按模板重建的，这里必须覆盖回去，否则模板任务会盖掉用户的改动
     draft["tasks"] = combined
+    validation = plan_validator.validate(draft, allergies=allergies)
+    if not validation["ok"]:
+        return {
+            "plan_validation": validation,
+            "workflow_status": "failed",
+            "error_code": "INVALID_PLAN",
+            "error_message": "；".join(validation["errors"]),
+            "reply": "计划没有通过校验，未生效：" + "；".join(validation["errors"]),
+            "current_stage": "plan_adjust",
+            "pending_spice_feedback": feedback,
+            "pending_safety_text": pending_text,
+        }
 
     out: dict[str, Any] = {
         "recommendations": recommendations,
@@ -1683,6 +1807,8 @@ async def adjust_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
         "adjust_removed": removed,
         "adjust_action": adjustment.get("action"),
         "workflow_status": "running",
+        "pending_spice_feedback": feedback,
+        "pending_safety_text": pending_text,
         "current_stage": "plan_adjust",
     }
     if pause_note:

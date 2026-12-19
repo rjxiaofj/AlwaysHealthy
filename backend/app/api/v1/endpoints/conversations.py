@@ -20,6 +20,7 @@ SSE_HEADERS = {
     "Connection": "keep-alive",
     "X-Accel-Buffering": "no",
 }
+MAX_CHAT_IMAGES = 4
 
 
 @router.post("/conversations")
@@ -149,15 +150,26 @@ async def stream_message_with_images(
     text = content.strip()
     if not text and not images:
         raise FileRejected("消息正文和图片不能都为空")
+    if len(images) > MAX_CHAT_IMAGES:
+        raise FileRejected(f"单条消息最多上传 {MAX_CHAT_IMAGES} 张图片")
 
     saved: list[tuple[str, str]] = []
-    for upload in images:
-        saved.append(await file_service.save_chat_image(upload))
+    try:
+        for upload in images:
+            saved.append(await file_service.save_chat_image(upload))
+    except Exception:
+        file_service.cleanup_chat_images([str(path) for path, _mime in saved])
+        raise
+    image_paths = [str(path) for path, _mime in saved]
 
     async def event_stream():
-        yield SSEEventMapper.heartbeat()
-        async for event, data in graph_service.start_run(user.id, conversation_id, text, saved):
-            yield SSEEventMapper.format(event, data)
+        try:
+            yield SSEEventMapper.heartbeat()
+            async for event, data in graph_service.start_run(user.id, conversation_id, text, saved):
+                yield SSEEventMapper.format(event, data)
+        finally:
+            # 无论成功、失败还是客户端断开，临时图片都只在这次请求生命周期内需要
+            file_service.cleanup_chat_images(image_paths)
 
     return StreamingResponse(event_stream(), media_type="text/event-stream", headers=SSE_HEADERS)
 
