@@ -1132,3 +1132,12 @@ CI 上一向是绿的、只要 25 秒，因为 `.env` 不入库、密钥为空�
 | FIX-PAGE-01 | 巡检发现首页/评估页原始 `**` 与首页「7 到 30 天」旧文案；档案页缺少睡眠心理与饮食行为字段；3 个月计划卡目标显示「健康」 | 加粗安全渲染为 `<strong>`、文案更新；档案页回填并保存 10 个缺失字段；泛化目标回落默认 | 符合：复验首页与评估页无 `**` 且 `<strong>` 正常；档案页 10 个字段回填值与数据库一致；3 个月确认卡目标为「综合健康管理」；新增前后端单测通过 | 无 |
 | VERIFY-FINAL-01 | 后端 `pytest tests/unit tests/contract tests/api -q`、前端 `npm test` / `type-check` / 删除 dist 后 `build` | 全部通过 | 符合：后端 991 passed，前端 40 文件 446 用例通过，type-check 与 build 通过 | 无 |
 | DOCKER-FINAL-01 | scratch compose 重建 backend/frontend 容器，执行 `alembic upgrade head` 与 `alembic current`，检查 8089/8087/8088 与 Postgres `users` | 迁移位于 `e8c4a1b9d2f6 (head)`，三端口 200，`users` 仅 admin 与 user，复验 0 错误 | 符合：迁移 head 一致，三端口 200，`users` 仅 admin/user，`health_plans` 仅 1 份 active 14 天计划，`conversations` 0，修改页复验零错误 | 无 |
+
+## 2026-12-19 国际权威健康资料补充（20 篇）
+
+| 编号 | 输入 | 期望 | 实际 | 失败位置 |
+|---|---|---|---|---|
+| KB-INTL-01 | 新增 AASM、NIH NHLBI、CDC NIOSH、WHO、USPSTF、AHA、ESC、ADA、KDIGO、NHS 共 20 份国际官方资料（睡眠 4、心理 3、心血管 3、代谢 3、运动饮食控酒 4、日常空白 3） | 每篇 original_url 实时可访问，机构、标题、发布日期与正文一致，YAML 头与 `## ` 分节合规，每篇 700 至 1300 汉字 | 符合：20 个链接 HTTP 200，`knowledge/*.md` 122→142，source_id 全库唯一，各篇 5 至 7 节、784 至 1161 汉字 | 无 |
+| KB-INTL-02 | 运行 `pytest tests/unit/test_knowledge_files.py tests/api/test_knowledge_sources.py tests/unit/test_keyword_retriever.py tests/unit/test_hybrid_retriever.py tests/unit/test_risk_engine.py tests/unit/test_consult_guard.py -q` | 全绿 | 符合：392 passed | 无 |
+| KB-INTL-03 | KeywordRetriever 检索新主题与既有核心查询 | 新主题可精准召回，既有高血压/饮水/痛风/补钙/失眠/盐摄入核心查询排序不被干扰 | 符合：OSA、CBT-I、代糖、DASH、生命八要素、烧烫伤、腹泻补液、肠易激、安全饮酒量、ESC 血压升高均入前列；核心查询首位仍为原中文资料 | 无 |
+| KB-INTL-04 | 重启 alwayshealthy-backend-1 触发 `knowledge_service.sync_sources` 与 Chroma 增量同步 | `knowledge_sources` 行数等于磁盘文件数，Chroma 切片增长，`users` 仅 admin 与 user，`/health/live` 200 | 符合：台账 142 行（新增 20），Chroma 967→1086 片段（新增 20 源 119 片段），容器 healthy，`users` 为 admin、user | 无 |
