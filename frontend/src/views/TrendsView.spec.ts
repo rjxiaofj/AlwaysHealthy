@@ -151,6 +151,42 @@ describe('指标趋势排版', () => {
     const calls = mocks.addMetricBatch.mock.calls
     expect(calls[calls.length - 1][1]).toHaveLength(1)
   })
+
+  it('步数独立成图展示，不混入多指标趋势图压扁其他指标', async () => {
+    mocks.trends.mockResolvedValue([
+      {
+        metric_code: 'systolic_bp',
+        label: '收缩压',
+        unit: 'mmHg',
+        latest: 132,
+        change: -4,
+        points: [
+          { measured_at: '2026-12-10T08:00:00Z', value: 136 },
+          { measured_at: '2026-12-12T08:00:00Z', value: 132 },
+        ],
+      },
+      {
+        metric_code: 'steps',
+        label: '步数',
+        unit: '步',
+        latest: 8600,
+        change: 1200,
+        points: [
+          { measured_at: '2026-12-10T20:00:00Z', value: 7400 },
+          { measured_at: '2026-12-12T20:00:00Z', value: 8600 },
+        ],
+      },
+    ])
+
+    const wrapper = await mountTrends()
+    const vitalSection = wrapper.get('[data-testid="vital-trends-section"]')
+    expect(vitalSection.text()).toContain('收缩压')
+    expect(vitalSection.text()).not.toContain('8600')
+
+    const stepsSection = wrapper.get('[data-testid="steps-trend-section"]')
+    expect(stepsSection.text()).toContain('步数趋势')
+    expect(stepsSection.text()).toContain('8600')
+  })
 })
 
 async function switchDevice(wrapper: ReturnType<typeof mount>, label: string) {

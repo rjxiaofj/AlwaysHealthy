@@ -13,6 +13,7 @@ import type {
   PendingRun,
   PlanPendingTask,
 } from '@/api/types'
+import AgentTracePanel from '@/components/AgentTracePanel.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import AppLogo from '@/components/AppLogo.vue'
 import ChangeCard, { type ChangeCardMeta } from '@/components/ChangeCard.vue'
@@ -21,6 +22,8 @@ import EmptyState from '@/components/EmptyState.vue'
 import UserAvatar from '@/components/UserAvatar.vue'
 import { useToastStore } from '@/stores/toast'
 import { isAbortError } from '@/utils/abort'
+import { type AgentTraceStep, applyNodeProgress, createInitialTrace, finalizeTrace } from '@/utils/agentTrace'
+import { parseChatSegments } from '@/utils/chatFormat'
 import { weekdayLabel } from '@/utils/datetime'
 import { shouldSubmitOnEnter } from '@/utils/keyboard'
 import { categoryLabel, tasteClass } from '@/views/planLogic'
@@ -103,7 +106,102 @@ function stopHintRotation() {
   hintIndex.value = 0
 }
 const streamingText = ref('')
+// 智能体协作轨迹：任务执行时自动展开并运行小圆圈加载动画，任务结束后自动折叠并停止动画。
+// 每轮完成的轨迹按对应助手消息 id 分别保存，避免新一轮覆盖上一轮的历史步骤。
+interface ArchivedTrace {
+  steps: AgentTraceStep[]
+  expanded: boolean
+  failed?: boolean
+  errorMessage?: string
+}
+const traceSteps = ref<AgentTraceStep[]>([])
+const traceExpanded = ref(false)
+const traceFailed = ref(false)
+const traceErrorMessage = ref('')
+const traceHistory = ref<Record<string, ArchivedTrace>>({})
+const traceAfterHistory = ref<Record<string, ArchivedTrace>>({})
+const unanchoredTrace = ref<ArchivedTrace | null>(null)
+const sourcesExpanded = ref<Record<string, boolean>>({})
 const confirmation = ref<ConfirmationPayload | null>(null)
+
+function resetTrace() {
+  traceSteps.value = []
+  traceExpanded.value = false
+  traceFailed.value = false
+  traceErrorMessage.value = ''
+  traceHistory.value = {}
+  traceAfterHistory.value = {}
+  unanchoredTrace.value = null
+  sourcesExpanded.value = {}
+}
+
+function toggleSources(messageId: string) {
+  sourcesExpanded.value = {
+    ...sourcesExpanded.value,
+    [messageId]: !sourcesExpanded.value[messageId],
+  }
+}
+
+function sourcesInlineText(item: ChatMessage): string {
+  return sourcesOf(item)
+    .map((title, idx) => `${title} [${idx + 1}]`)
+    .join('   ·   ')
+}
+
+function toggleActiveTrace() {
+  traceExpanded.value = !traceExpanded.value
+}
+
+function toggleHistoryTrace(messageId: string) {
+  const entry = traceHistory.value[messageId]
+  if (!entry) return
+  traceHistory.value = {
+    ...traceHistory.value,
+    [messageId]: { ...entry, expanded: !entry.expanded },
+  }
+}
+
+function toggleAfterHistoryTrace(messageId: string) {
+  const entry = traceAfterHistory.value[messageId]
+  if (!entry) return
+  traceAfterHistory.value = {
+    ...traceAfterHistory.value,
+    [messageId]: { ...entry, expanded: !entry.expanded },
+  }
+}
+
+function toggleUnanchoredTrace() {
+  if (!unanchoredTrace.value) return
+  unanchoredTrace.value = {
+    ...unanchoredTrace.value,
+    expanded: !unanchoredTrace.value.expanded,
+  }
+}
+
+function archiveCompletedTrace(finished: AgentTraceStep[], failed: boolean, errorMessage: string) {
+  if (!finished.length && !failed) return
+  const lastVisible = visibleMessages.value[visibleMessages.value.length - 1]
+  // 只有当本轮确实落库了新的可见助手消息（位于末尾）时才挂在助手消息上方；
+  // 否则（例如弹出确认卡或执行失败）挂在本轮用户消息下方，避免下一轮发新消息时被覆盖丢失
+  if (!failed && lastVisible?.role === 'assistant' && !traceHistory.value[lastVisible.id]) {
+    traceHistory.value = {
+      ...traceHistory.value,
+      [lastVisible.id]: { steps: finished, expanded: false, failed: false, errorMessage: '' },
+    }
+    unanchoredTrace.value = null
+    return
+  }
+  const lastUser = [...visibleMessages.value].reverse().find((item) => item.role === 'user')
+  if (lastUser?.id) {
+    traceAfterHistory.value = {
+      ...traceAfterHistory.value,
+      [lastUser.id]: { steps: finished, expanded: false, failed, errorMessage },
+    }
+    unanchoredTrace.value = null
+  } else {
+    unanchoredTrace.value = { steps: finished, expanded: false, failed, errorMessage }
+  }
+}
 // 既往史确认卡的逐条选择。key 是候选 id，value 是三选之一；
 // 卡片出现时按「有建议就先按建议、没建议就按原话」预填，用户不改也能直接提交
 const historyChoices = ref<Record<string, HistoryChoice>>({})
@@ -158,6 +256,7 @@ async function openConversation(id: string) {
   activeId.value = id
   confirmation.value = null
   resetPlanDetail()
+  resetTrace()
   conversationDrawer.value = false
   messages.value = await chatApi.messages(id)
   // 刷新页面后 SSE 里的确认卡片已经丢了。后端把 interrupt 的 approval_type/message/summary
@@ -288,6 +387,7 @@ async function newConversation(force = false) {
   messages.value = []
   confirmation.value = null
   resetPlanDetail()
+  resetTrace()
   conversationDrawer.value = false
   // 新建对话要把输入区的残留状态清干净：待发图片、输入草稿、进度与流式残留。
   // 之前不清，上一轮选好的图会跟着飘到新对话的发送窗口里。
@@ -313,6 +413,7 @@ async function deleteConversation(id: string) {
     messages.value = []
     confirmation.value = null
     resetPlanDetail()
+    resetTrace()
     clearImages()
     input.value = ''
   }
@@ -334,6 +435,7 @@ async function clearAllConversations() {
   messages.value = []
   confirmation.value = null
   resetPlanDetail()
+  resetTrace()
   clearImages()
   input.value = ''
   await loadConversations()
@@ -344,6 +446,7 @@ function handleEvent(event: string, data: Record<string, unknown>) {
   if (event === 'node_progress') {
     const message = String(data.message || '正在处理')
     progress.value = message
+    traceSteps.value = applyNodeProgress(traceSteps.value, data)
     if (message.includes('调整')) {
       startHintRotation('plan_modify')
     } else if (message.includes('制定') || message.includes('计划草稿') || message.includes('校验计划')) {
@@ -365,7 +468,10 @@ function handleEvent(event: string, data: Record<string, unknown>) {
     feedback.value = ''
     scrollToBottom()
   } else if (event === 'run_error') {
-    toast.error(String(data.message || '执行失败'))
+    const errMsg = String(data.message || '执行失败')
+    traceFailed.value = true
+    traceErrorMessage.value = errMsg
+    toast.error(errMsg)
     // 确认过期被拒、或执行本身失败，卡片都不能再留着让人反复点
     confirmation.value = null
     resetPlanDetail()
@@ -444,6 +550,11 @@ async function send() {
   loadingMode.value = 'chat'
   progress.value = '正在理解你的问题'
   streamingText.value = ''
+  unanchoredTrace.value = null
+  traceFailed.value = false
+  traceErrorMessage.value = ''
+  traceSteps.value = createInitialTrace('send')
+  traceExpanded.value = true
   messages.value.push({
     id: `local-${Date.now()}`,
     role: 'user',
@@ -466,17 +577,34 @@ async function send() {
   } catch (error) {
     // 主动取消（离开页面、又发了一条）不弹提示，那是用户自己的动作
     if (!isAbortError(error)) {
+      const errMsg = error instanceof Error ? error.message : '发送失败'
+      traceFailed.value = true
+      traceErrorMessage.value = errMsg
       // 先把这段描述放回输入框再提示：一次网络失败不该让用户重打整段健康信息
       if (!input.value.trim()) input.value = content
-      toast.error(error instanceof Error ? error.message : '发送失败')
+      toast.error(errMsg)
     }
   } finally {
     sending.value = false
     progress.value = ''
     streamingText.value = ''
+    const finished = finalizeTrace(traceSteps.value)
+    const failed = traceFailed.value
+    const errMsg = traceErrorMessage.value
+    // 先把已折叠的静态轨迹落到过渡位，避免 refreshMessages() 期间面板先消失再重现造成闪烁
+    if (finished.length || failed) {
+      unanchoredTrace.value = { steps: finished, expanded: false, failed, errorMessage: errMsg }
+    }
+    traceSteps.value = []
+    traceExpanded.value = false
+    traceFailed.value = false
+    traceErrorMessage.value = ''
     stopHintRotation()
     loadingMode.value = 'chat'
-    if (!destroyed) await refreshMessages()
+    if (!destroyed) {
+      await refreshMessages()
+      archiveCompletedTrace(finished, failed, errMsg)
+    }
   }
 }
 
@@ -517,6 +645,23 @@ async function resume(decision: 'approve' | 'modify' | 'reject') {
     loadingMode.value = 'confirm'
     progress.value = decision === 'reject' ? '正在取消本次操作' : '正在保存确认结果'
   }
+  // 确认卡恢复属于同一轮提问的延续：接管本轮已落盘在用户消息下方的轨迹并移除旧卡片，
+  // 保证一次提问即使经过多次确认卡中断，最终也只展示一张「已完成智能体协作」卡片。
+  const lastUser = [...visibleMessages.value].reverse().find((item) => item.role === 'user')
+  let priorSteps: AgentTraceStep[] = []
+  if (lastUser?.id && traceAfterHistory.value[lastUser.id]) {
+    priorSteps = traceAfterHistory.value[lastUser.id].steps
+    const nextAfter = { ...traceAfterHistory.value }
+    delete nextAfter[lastUser.id]
+    traceAfterHistory.value = nextAfter
+  } else if (unanchoredTrace.value?.steps.length) {
+    priorSteps = unanchoredTrace.value.steps
+  }
+  unanchoredTrace.value = null
+  traceFailed.value = false
+  traceErrorMessage.value = ''
+  traceSteps.value = createInitialTrace('resume', progress.value, priorSteps)
+  traceExpanded.value = true
   await scrollToBottom()
   // 历史确认卡只走 approve 一条路：逐条三选由 choices 表达，
   // 「不记」就是那条的 drop，不需要再用整卡的 modify/reject
@@ -546,21 +691,47 @@ async function resume(decision: 'approve' | 'modify' | 'reject') {
       resetPlanDetail()
     }
   } catch (error) {
-    if (!isAbortError(error)) toast.error(error instanceof Error ? error.message : '确认失败')
+    if (!isAbortError(error)) {
+      const errMsg = error instanceof Error ? error.message : '确认失败'
+      traceFailed.value = true
+      traceErrorMessage.value = errMsg
+      toast.error(errMsg)
+    }
   } finally {
     sending.value = false
     progress.value = ''
     streamingText.value = ''
+    const finished = finalizeTrace(traceSteps.value)
+    const failed = traceFailed.value
+    const errMsg = traceErrorMessage.value
+    if (finished.length || failed) {
+      unanchoredTrace.value = { steps: finished, expanded: false, failed, errorMessage: errMsg }
+    }
+    traceSteps.value = []
+    traceExpanded.value = false
+    traceFailed.value = false
+    traceErrorMessage.value = ''
     stopHintRotation()
     loadingMode.value = 'chat'
-    if (!destroyed) await refreshMessages()
+    if (!destroyed) {
+      await refreshMessages()
+      archiveCompletedTrace(finished, failed, errMsg)
+    }
   }
 }
 
 function sourcesOf(item: ChatMessage): string[] {
   const sources = item.meta?.sources
   if (!Array.isArray(sources)) return []
-  return sources.map((source) => String((source as Record<string, unknown>).title || '')).filter(Boolean)
+  const seen = new Set<string>()
+  const unique: string[] = []
+  for (const source of sources) {
+    const title = String((source as Record<string, unknown>).title || '').trim()
+    if (!title || seen.has(title)) continue
+    seen.add(title)
+    unique.push(title)
+  }
+  return unique
 }
 
 function imagesOf(item: ChatMessage): string[] {
@@ -729,6 +900,18 @@ function summaryLines(): string[] {
     if (missing.length) lines.push(`仍缺少 ${missing.join('、')}`)
     return lines
   }
+  if (confirmation.value?.approval_type === 'plan_draft') {
+    const durationText = summary.duration_label
+      ? `${summary.duration_label}（${summary.duration_days ?? ''} 天）`
+      : `${summary.duration_days ?? ''} 天`
+    const lines = [
+      `计划 ${summary.title ?? ''}`,
+      `周期 ${summary.duration_label && Number(summary.duration_days) > 30 ? durationText : `${summary.duration_days ?? ''} 天`}`,
+      `目标 ${summary.goal ?? ''}`,
+    ]
+    if (summary.duration_note) lines.push(String(summary.duration_note))
+    return lines
+  }
   return [
     `计划 ${summary.title ?? ''}`,
     `周期 ${summary.duration_days ?? ''} 天，共 ${summary.task_count ?? 0} 项任务`,
@@ -835,6 +1018,22 @@ onBeforeUnmount(() => {
             <span>{{ formatDividerTime(item.created_at) }}</span>
           </div>
 
+          <!-- 该轮任务结束后自动折叠的智能体协作摘要，贴在对应助手回复上方并按消息持久保留 -->
+          <div
+            v-if="traceHistory[item.id]"
+            class="flex items-start justify-start gap-2"
+          >
+            <div class="w-[28px] shrink-0" aria-hidden="true" />
+            <div class="min-w-0 max-w-[85%] flex-1 md:max-w-[50%]">
+              <AgentTracePanel
+                :steps="traceHistory[item.id].steps"
+                :active="false"
+                :expanded="traceHistory[item.id].expanded"
+                @toggle="toggleHistoryTrace(item.id)"
+              />
+            </div>
+          </div>
+
           <div
             class="flex items-start gap-2"
             :class="item.role === 'user' ? 'justify-end' : 'justify-start'"
@@ -888,7 +1087,13 @@ onBeforeUnmount(() => {
                   }
             "
           >
-            {{ item.content }}
+            <template v-if="item.role === 'user'">{{ item.content }}</template>
+            <template v-else>
+              <template v-for="(seg, segIndex) in parseChatSegments(item.content)" :key="segIndex">
+                <strong v-if="seg.bold" class="font-semibold">{{ seg.text }}</strong>
+                <template v-else>{{ seg.text }}</template>
+              </template>
+            </template>
             <div v-if="imagesOf(item).length" class="mt-2 flex flex-wrap gap-2">
               <img
                 v-for="(src, i) in imagesOf(item)"
@@ -898,13 +1103,78 @@ onBeforeUnmount(() => {
                 class="h-24 w-24 rounded-[8px] object-cover"
               />
             </div>
-            <div v-if="sourcesOf(item).length" class="mt-2 border-t pt-2 text-[11px]" :style="{ borderColor: 'var(--color-border)', color: 'var(--color-text-tertiary)' }">
-              依据：{{ sourcesOf(item).join('、') }}
+            <div
+              v-if="sourcesOf(item).length"
+              class="sources-box mt-2.5 border-t pt-2 text-[11px] leading-relaxed"
+              :class="{ 'is-expanded': !!sourcesExpanded[item.id] }"
+              data-testid="message-sources"
+              :style="{ borderColor: 'var(--color-border)', color: 'var(--color-text-tertiary)' }"
+            >
+              <button
+                class="sources-toggle flex w-full items-center justify-between gap-2 text-left"
+                type="button"
+                data-testid="sources-toggle"
+                :aria-expanded="!!sourcesExpanded[item.id]"
+                @click="toggleSources(item.id)"
+              >
+                <span class="font-medium" :style="{ color: 'var(--color-text-secondary)' }">
+                  依据 · {{ sourcesOf(item).length }} 条
+                </span>
+                <span class="flex shrink-0 items-center gap-0.5 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+                  {{ sourcesExpanded[item.id] ? '收起' : '展开' }}
+                  <AppIcon
+                    name="chevron-right"
+                    :size="14"
+                    class="transition-transform"
+                    :class="{ 'rotate-90': !!sourcesExpanded[item.id] }"
+                  />
+                </span>
+              </button>
+              <div
+                v-if="!sourcesExpanded[item.id]"
+                class="sources-marquee"
+                data-testid="sources-marquee"
+                :title="sourcesInlineText(item)"
+              >
+                <div class="sources-marquee-track">
+                  <span class="sources-marquee-text">{{ sourcesInlineText(item) }}</span>
+                  <span class="sources-marquee-text" aria-hidden="true">{{ sourcesInlineText(item) }}</span>
+                </div>
+              </div>
+              <ul v-else class="mt-1.5 flex flex-col gap-0.5" data-testid="sources-list">
+                <li
+                  v-for="(title, sIdx) in sourcesOf(item)"
+                  :key="`${title}-${sIdx}`"
+                  class="flex items-baseline gap-1.5"
+                  data-testid="message-source-item"
+                >
+                  <span>{{ title }}</span>
+                  <span class="shrink-0 font-mono text-[10px]" :style="{ color: 'var(--color-text-secondary)' }">[{{ sIdx + 1 }}]</span>
+                </li>
+              </ul>
             </div>
           </div>
           <div v-if="item.role === 'user'" class="mt-0.5 shrink-0">
             <UserAvatar :size="28" />
           </div>
+          </div>
+
+          <!-- 无可见助手回复（如弹出确认卡或执行中断）时，将该轮轨迹挂在用户消息下方持久保留 -->
+          <div
+            v-if="item.role === 'user' && traceAfterHistory[item.id]"
+            class="flex items-start justify-start gap-2"
+          >
+            <div class="w-[28px] shrink-0" aria-hidden="true" />
+            <div class="min-w-0 max-w-[85%] flex-1 md:max-w-[50%]">
+              <AgentTracePanel
+                :steps="traceAfterHistory[item.id].steps"
+                :active="false"
+                :expanded="traceAfterHistory[item.id].expanded"
+                :failed="traceAfterHistory[item.id].failed"
+                :error-message="traceAfterHistory[item.id].errorMessage"
+                @toggle="toggleAfterHistoryTrace(item.id)"
+              />
+            </div>
           </div>
         </template>
 
@@ -1131,32 +1401,42 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <!-- 流式输出与加载态始终位于对话流最底部（包括旧确认卡下方），符合时间先后逻辑 -->
-        <div v-if="streamingText || (sending && !streamingText)" class="flex items-start justify-start gap-2">
+        <!-- 流式输出与智能体执行动画列表始终位于对话流最底部，任务结束后自动折叠 -->
+        <div
+          v-if="sending || streamingText || (!sending && unanchoredTrace)"
+          class="flex items-start justify-start gap-2"
+        >
           <div class="mt-0.5 shrink-0">
             <AppLogo :size="28" />
           </div>
-          <div
-            v-if="streamingText"
-            class="min-w-0 max-w-[85%] flex-1 whitespace-pre-wrap rounded-[14px] border px-4 py-3 text-[13px] leading-relaxed md:max-w-[50%]"
-            :style="{ background: 'var(--color-bg-secondary)', borderColor: 'var(--color-border)' }"
-          >
-            {{ streamingText }}
-          </div>
-          <div
-            v-else
-            class="loader-card min-w-0 max-w-[85%] flex-1 rounded-[14px] border px-4 py-3 md:max-w-[50%]"
-            role="status"
-            aria-live="polite"
-            :aria-label="loaderTitle"
-          >
-            <div class="loader-head">
-              <span class="loader-pulse" aria-hidden="true" />
-              <span class="loader-title">{{ loaderTitle }}</span>
-            </div>
-            <p v-if="loaderHint" class="loader-hint">{{ loaderHint }}</p>
-            <div class="loader-track" aria-hidden="true">
-              <span class="loader-bar" />
+          <div class="flex min-w-0 max-w-[85%] flex-1 flex-col gap-2 md:max-w-[50%]">
+            <AgentTracePanel
+              v-if="sending && traceSteps.length"
+              :steps="traceSteps"
+              :active="true"
+              :expanded="traceExpanded"
+              :title="loaderTitle"
+              :hint="loaderHint"
+              @toggle="toggleActiveTrace"
+            />
+            <AgentTracePanel
+              v-else-if="!sending && unanchoredTrace"
+              :steps="unanchoredTrace.steps"
+              :active="false"
+              :expanded="unanchoredTrace.expanded"
+              :failed="unanchoredTrace.failed"
+              :error-message="unanchoredTrace.errorMessage"
+              @toggle="toggleUnanchoredTrace"
+            />
+            <div
+              v-if="streamingText"
+              class="whitespace-pre-wrap rounded-[14px] border px-4 py-3 text-[13px] leading-relaxed"
+              :style="{ background: 'var(--color-bg-secondary)', borderColor: 'var(--color-border)' }"
+            >
+              <template v-for="(seg, segIndex) in parseChatSegments(streamingText)" :key="segIndex">
+                <strong v-if="seg.bold" class="font-semibold">{{ seg.text }}</strong>
+                <template v-else>{{ seg.text }}</template>
+              </template>
             </div>
           </div>
         </div>
@@ -1524,5 +1804,63 @@ textarea.chat-input {
   min-height: 40px;
   padding: 10px 14px;
   line-height: 18px;
+}
+
+/* 依据折叠与悬停单行跑马灯预览：默认收起节省空间，鼠标悬停展开单行平滑滚动预览 */
+.sources-toggle {
+  cursor: pointer;
+}
+
+.sources-marquee {
+  max-height: 0;
+  opacity: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  pointer-events: none;
+  transition: max-height 180ms ease, opacity 180ms ease, margin-top 180ms ease;
+  mask-image: linear-gradient(90deg, transparent 0, #000 12px, #000 calc(100% - 12px), transparent 100%);
+  -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 12px, #000 calc(100% - 12px), transparent 100%);
+}
+
+.sources-box:not(.is-expanded):hover .sources-marquee,
+.sources-box:not(.is-expanded):focus-within .sources-marquee {
+  max-height: 24px;
+  opacity: 1;
+  margin-top: 4px;
+}
+
+.sources-marquee-track {
+  display: inline-flex;
+  align-items: center;
+  width: max-content;
+  gap: 28px;
+  animation: sources-marquee-scroll 14s linear infinite;
+  animation-play-state: paused;
+}
+
+.sources-box:not(.is-expanded):hover .sources-marquee-track,
+.sources-box:not(.is-expanded):focus-within .sources-marquee-track {
+  animation-play-state: running;
+}
+
+.sources-marquee-text {
+  display: inline-block;
+  font-size: 11px;
+  color: var(--color-text-secondary);
+}
+
+@keyframes sources-marquee-scroll {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sources-marquee-track {
+    animation: none;
+  }
 }
 </style>

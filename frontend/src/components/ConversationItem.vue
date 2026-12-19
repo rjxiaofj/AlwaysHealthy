@@ -13,6 +13,7 @@ const props = defineProps<{ conversation: Conversation; active: boolean }>()
 const emit = defineEmits<{ select: [id: string]; remove: [id: string] }>()
 
 const hasNew = computed(() => props.conversation.status === 'active' && !!props.conversation.last_message)
+const previewText = computed(() => (props.conversation.last_message || '').replace(/\*\*/g, '').trim() || '暂无消息')
 </script>
 
 <template>
@@ -35,7 +36,7 @@ const hasNew = computed(() => props.conversation.status === 'active' && !!props.
         />
       </span>
       <span class="mt-0.5 block truncate text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-        {{ conversation.last_message || '暂无消息' }}
+        {{ previewText }}
       </span>
     </span>
 
