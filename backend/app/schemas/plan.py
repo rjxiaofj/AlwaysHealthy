@@ -9,7 +9,7 @@ class PlanGenerateIn(BaseModel):
     duration_days: int = Field(default=14, ge=7, le=30)
     start_date: date | None = None
     assessment_id: UUID | None = None
-    goal: str | None = None
+    goal: str | None = Field(default=None, max_length=200)
 
 
 class TaskOut(BaseModel):

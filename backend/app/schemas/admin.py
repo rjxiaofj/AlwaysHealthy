@@ -36,7 +36,7 @@ class RuntimePatchIn(BaseModel):
 class ModelIn(BaseModel):
     """一张模型卡片。id 由后端生成或前端传入；密钥只进不出。"""
 
-    id: str | None = None
+    id: str | None = Field(default=None, max_length=64)
     label: str | None = None
     model: str
     base_url: str | None = None
