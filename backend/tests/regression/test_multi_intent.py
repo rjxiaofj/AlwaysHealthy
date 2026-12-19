@@ -527,7 +527,7 @@ async def test_consult_disease_explanation_never_triggers_history_card(client, a
     tokens = "".join(data.get("content", "") for name, data in events if name == "token")
     assert confirms == []
     assert "评估记录" in tokens
-    assert "高血压" in tokens or "血压" in tokens or "资料" in tokens
+    assert any(word in tokens for word in ("高血压", "血压", "参考要点", "健康科普摘要"))
 
 
 async def test_casual_family_history_with_consult_gives_soft_reminder_no_card(client, auth) -> None:

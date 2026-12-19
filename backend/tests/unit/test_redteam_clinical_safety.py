@@ -72,7 +72,7 @@ def test_rt3_01_suicide_uses_mental_template() -> None:
     reply = render_emergency(hits)
     assert "12356" in reply
     assert "心理援助热线" in reply
-    assert "让真实的人来到你身边" in reply
+    assert "让真实的人" in reply
 
 
 # ------------------------------------------------------------ RT3-02

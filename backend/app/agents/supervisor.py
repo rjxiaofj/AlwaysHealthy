@@ -1292,7 +1292,10 @@ def _parse_duration_token(token: str) -> int | None:
     return plan_validator.normalize_duration(value)
 
 
-_NON_PLAN_DURATION_RE = re.compile(r"(?:出差|休假|请假|旅游|旅行|休息)\s*(?:\d{1,2}|[一二两三四五六七八九十]{1,3})\s*(?:个)?\s*(?:天|周|星期|月)")
+_NON_PLAN_DURATION_RE = re.compile(
+    r"(?:出差|休假|请假|旅游|旅行|休息)\s*(?:\d{1,2}|[一二两三四五六七八九十]{1,3})\s*(?:个)?\s*(?:天|周|星期|月)"
+    r"|(?:每周|每星期|每月)\s*(?:运动|锻炼|健身|跑步|快走|活动)?\s*(?:\d{1,2}|[一二两三四五六七八九十]{1,3})\s*天"
+)
 
 
 def _strip_non_plan_durations(text: str) -> str:

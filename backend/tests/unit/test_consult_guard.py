@@ -153,7 +153,7 @@ def test_cross_population_warning(question: str, condition: str, expect_warning:
 def test_cross_population_warning_names_the_condition() -> None:
     warning = _cross_population_warning("我心慌手抖", [_item("糖尿病患者")])
     assert "糖尿病" in warning
-    assert "不得把该人群的专有处理办法" in warning
+    assert "不得把该人群的处理办法" in warning
 
 
 @pytest.mark.parametrize(

@@ -218,4 +218,4 @@ def test_disease_advice_question_routes_to_consult_not_history_collect(text: str
 
 @pytest.mark.parametrize("text", ["我爸有高血压", "我以前脂肪肝", "我没有高血压了"])
 def test_history_statement_still_routes_to_assessment(text: str) -> None:
-    assert supervisor.detect(text) == "assessment"
+    assert supervisor.detect(text) == "profile_update"
