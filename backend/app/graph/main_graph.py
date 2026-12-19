@@ -1,6 +1,7 @@
 from functools import partial
 from typing import Any
 
+from langchain_core.messages import HumanMessage
 from langgraph.graph import END, START, StateGraph
 
 from app.agents.emergency_response import render_emergency
@@ -10,11 +11,34 @@ from app.graph.deps import GraphDeps
 from app.graph.state import HealthState
 
 
-async def final_check_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
+class GraphState(HealthState, total=False):
+    # 本轮收集到的待安全复核文本：确认卡补答、画像补充、计划修改意见等
+    pending_safety_text: str
+    # adjust_node 不直接写库，把口味反馈交给 GraphService 统一落库
+    pending_spice_feedback: str
+
+
+async def final_check_node(state: GraphState, deps: GraphDeps) -> dict[str, Any]:
+    """输出前安全复核。
+
+    只扫描当前轮的 HumanMessage 与本轮收集到的补答文本；上一轮的 AIMessage
+    已经被确认过，再扫一遍会把历史里的急救模板误当成当前输入反复熔断。
+    """
+    texts: list[str] = []
     messages = state.get("messages") or []
-    text = " ".join(getattr(item, "content", "") for item in messages[-2:])
-    text += " " + (state.get("human_feedback") or "")
-    hits = get_router().check(text)
+    for item in reversed(messages):
+        role = getattr(item, "type", "") or getattr(item, "role", "")
+        if isinstance(item, HumanMessage) or role in ("human", "user"):
+            content = getattr(item, "content", "")
+            texts.append(content if isinstance(content, str) else str(content))
+            break
+    pending = (state.get("pending_safety_text") or "").strip()
+    if pending:
+        texts.append(pending)
+    feedback = (state.get("human_feedback") or "").strip()
+    if feedback and feedback not in pending:
+        texts.append(feedback)
+    hits = get_router().check("\n".join(texts))
     if hits:
         return {
             "emergency_triggered": True,
@@ -28,11 +52,11 @@ async def final_check_node(state: HealthState, deps: GraphDeps) -> dict[str, Any
     return {"current_stage": "final_safety_check"}
 
 
-def route_after_safety(state: HealthState) -> str:
+def route_after_safety(state: GraphState) -> str:
     return "emergency" if state.get("emergency_triggered") else "supervisor"
 
 
-def route_intent(state: HealthState) -> str:
+def route_intent(state: GraphState) -> str:
     intent = state.get("user_intent")
     mapping = {
         "health_assessment": "collect",
@@ -47,7 +71,9 @@ def route_intent(state: HealthState) -> str:
     return mapping.get(intent, "consult")
 
 
-def route_after_collect(state: HealthState) -> str:
+def route_after_collect(state: GraphState) -> str:
+    if state.get("emergency_triggered"):
+        return "emergency"
     # 抽到了既往史候选就先去确认卡：condition_code 参与风险判定，AI 不能代用户改口径。
     # 确认完再回到原来的下一步，所以这里只插入一个前置节点，不改主线。
     updates = state.get("history_updates") or {}
@@ -59,14 +85,14 @@ def route_after_collect(state: HealthState) -> str:
     return "validate"
 
 
-def route_after_history(state: HealthState) -> str:
+def route_after_history(state: GraphState) -> str:
     # 确认完回到原主线：维护轮直接收口，其余进校验
     if state.get("user_intent") == "profile_maintenance":
         return "end"
     return "validate"
 
 
-def route_after_validate(state: HealthState) -> str:
+def route_after_validate(state: GraphState) -> str:
     if state.get("workflow_status") == "waiting_user":
         return "blocked"
     if state.get("requires_confirmation"):
@@ -74,7 +100,9 @@ def route_after_validate(state: HealthState) -> str:
     return "assess"
 
 
-def route_after_profile_review(state: HealthState) -> str:
+def route_after_profile_review(state: GraphState) -> str:
+    if state.get("emergency_triggered"):
+        return "emergency"
     status = state.get("approval_status")
     if status == "reject":
         return "blocked"
@@ -84,20 +112,38 @@ def route_after_profile_review(state: HealthState) -> str:
     return "assess"
 
 
-def route_after_plan_create(state: HealthState) -> str:
+def route_after_plan(state: GraphState) -> str:
+    if state.get("emergency_triggered"):
+        return "emergency"
+    if state.get("workflow_status") == "failed":
+        return "blocked"
+    if state.get("plan_draft"):
+        return "validate_plan"
+    return "blocked"
+
+
+def route_after_plan_create(state: GraphState) -> str:
+    if state.get("emergency_triggered"):
+        return "emergency"
     # 第一轮只发确认卡，没有草稿就结束；拿到周期与目标后才有 plan_draft 往下走
     return "validate_plan" if state.get("plan_draft") else "blocked"
 
 
-def route_after_adjust(state: HealthState) -> str:
+def route_after_adjust(state: GraphState) -> str:
+    if state.get("emergency_triggered"):
+        return "emergency"
+    if state.get("workflow_status") == "failed":
+        return "blocked"
     return "validate_plan" if state.get("plan_draft") else "blocked"
 
 
-def route_after_plan_validation(state: HealthState) -> str:
+def route_after_plan_validation(state: GraphState) -> str:
     return "blocked" if state.get("workflow_status") == "failed" else "review_plan"
 
 
-def route_after_plan_review(state: HealthState) -> str:
+def route_after_plan_review(state: GraphState) -> str:
+    if state.get("emergency_triggered"):
+        return "emergency"
     status = state.get("approval_status")
     if status == "reject":
         return "blocked"
@@ -109,12 +155,12 @@ def route_after_plan_review(state: HealthState) -> str:
     return "final_check"
 
 
-def route_after_final_check(state: HealthState) -> str:
+def route_after_final_check(state: GraphState) -> str:
     return "emergency" if state.get("emergency_triggered") else "report"
 
 
 def build_main_graph(deps: GraphDeps, checkpointer=None):
-    graph = StateGraph(HealthState)
+    graph = StateGraph(GraphState)
 
     graph.add_node("safety", partial(nodes.safety_node, deps=deps))
     graph.add_node("supervisor", partial(nodes.supervisor_node, deps=deps))
@@ -156,7 +202,7 @@ def build_main_graph(deps: GraphDeps, checkpointer=None):
     graph.add_conditional_edges(
         "collect",
         route_after_collect,
-        {"end": END, "validate": "validate", "review_history": "review_history"},
+        {"end": END, "emergency": "emergency", "validate": "validate", "review_history": "review_history"},
     )
     graph.add_conditional_edges(
         "review_history",
@@ -171,11 +217,21 @@ def build_main_graph(deps: GraphDeps, checkpointer=None):
     graph.add_conditional_edges(
         "review_profile",
         route_after_profile_review,
-        {"blocked": END, "collect": "collect", "review_profile": "review_profile", "assess": "assess"},
+        {
+            "blocked": END,
+            "emergency": "emergency",
+            "collect": "collect",
+            "review_profile": "review_profile",
+            "assess": "assess",
+        },
     )
     graph.add_edge("assess", "intervene")
     graph.add_edge("intervene", "plan")
-    graph.add_edge("plan", "validate_plan")
+    graph.add_conditional_edges(
+        "plan",
+        route_after_plan,
+        {"blocked": END, "emergency": "emergency", "validate_plan": "validate_plan"},
+    )
     graph.add_conditional_edges(
         "validate_plan",
         route_after_plan_validation,
@@ -184,18 +240,28 @@ def build_main_graph(deps: GraphDeps, checkpointer=None):
     graph.add_conditional_edges(
         "review_plan",
         route_after_plan_review,
-        {"blocked": END, "plan": "plan", "final_check": "final_check", "finish_plan": "finish_plan"},
+        {
+            "blocked": END,
+            "emergency": "emergency",
+            "plan": "plan",
+            "final_check": "final_check",
+            "finish_plan": "finish_plan",
+        },
     )
     graph.add_conditional_edges(
         "final_check",
         route_after_final_check,
         {"emergency": "emergency", "report": "report"},
     )
-    graph.add_conditional_edges("plan_create", route_after_plan_create, {"validate_plan": "validate_plan", "blocked": END})
+    graph.add_conditional_edges(
+        "plan_create",
+        route_after_plan_create,
+        {"emergency": "emergency", "validate_plan": "validate_plan", "blocked": END},
+    )
     graph.add_conditional_edges(
         "adjust",
         route_after_adjust,
-        {"validate_plan": "validate_plan", "blocked": END},
+        {"emergency": "emergency", "validate_plan": "validate_plan", "blocked": END},
     )
     graph.add_edge("finish_plan", END)
     graph.add_edge("report", END)

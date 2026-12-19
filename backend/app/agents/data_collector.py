@@ -19,6 +19,14 @@ _RULES: list[tuple[str, re.Pattern[str], Any]] = [
     ("vegetable_servings", re.compile(r"蔬菜\s*(\d)\s*份"), int),
     ("phq9_score", re.compile(r"PHQ-?9\s*(?:得分|总分)?\s*(\d{1,2})", re.I), int),
     ("phq2_score", re.compile(r"PHQ-?2\s*(?:得分|总分)?\s*(\d{1,2})", re.I), int),
+    (
+        "spo2",
+        re.compile(
+            rf"(?:血氧饱和度|血氧|SpO2|SaO2|SPO2)\s*(?:是|为|:|：|=)?\s*(\d{{2,3}})\s*%?",
+            re.I,
+        ),
+        int,
+    ),
 ]
 
 _BP = re.compile(r"(?:血压|高压)\s*(\d{2,3})\s*[/／]\s*(\d{2,3})")

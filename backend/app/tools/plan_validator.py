@@ -1,7 +1,42 @@
+import math
+import re
 from datetime import date
 from typing import Any
 
 FORBIDDEN = ("确诊", "处方", "剂量", "毫克", "mg", "停药", "换药", "加量")
+_EXTRA_FORBIDDEN = (
+    "药品", "药物", "胶囊", "口服液", "肠溶片", "缓释片", "控释片", "注射液",
+    "药片", "药粒", "药丸", "片剂", "丸剂", "胰岛素", "二甲双胍", "阿司匹林",
+    "布洛芬", "氨氯地平", "硝苯地平", "缬沙坦", "美托洛尔", "他汀", "阿托伐他汀",
+    "华法林", "氯吡格雷", "硝酸甘油", "速效救心丸", "安眠药", "褪黑素",
+    "降压药", "降糖药", "抗生素", "阿莫西林", "头孢", "泼尼松", "地塞米松",
+    "左甲状腺素", "优甲乐", "停掉", "停用", "减量", "减药", "偏方",
+)
+_DOSE_PATTERN = re.compile(
+    r"(?:每日|每天|一日|一天|每次|每餐|每顿|早晚各|早中晚|饭前|饭后|睡前)"
+    r"[^，。；\n]{0,4}(?:[一二两三四五六七八九十半]+|\d+)\s*(?:片|粒)"
+    r"(?!\s*(?:全麦|面包|吐司|馒头|饼干|肉|鱼|菜|藕|土豆|姜|蒜|柠檬|山药|水果|坚果|花生|蛋|奶))"
+    r"|(?:每日|每天|一日|一天|早晚各|每隔\s*\d+\s*小时)\s*(?:各|服|吃|用)?\s*(?:[一二两三四五六七八九十半]+|\d+)\s*次"
+    r"|(?:服|服用|口服|吃药|服药)\s*(?:[一二两三四五六七八九十半]+|\d+)\s*(?:片|粒)"
+    r"|(?:[一二两三四五六七八九十半]+|\d+)\s*(?:片|粒)\s*(?:药|药片|胶囊)"
+    r"|\d+(?:\.\d+)?\s*(?:mg|毫克|μg|微克|iu|单位)"
+    r"|(?:^|[，,。；;\s])(?:建议|可以|应该|应当|需要|只需|吃|服|用)?\s*(?:一片|两片|三粒|半片)"
+    r"(?!\s*(?:全麦|面包|吐司|馒头|饼干|肉|鱼|菜|藕|土豆|姜|蒜|柠檬|山药|水果|坚果|花生|蛋|奶))"
+    r"(?=\s*(?:[，,。；;！？!?\s]|$))",
+    re.IGNORECASE,
+)
+_MED_DIRECTIVE_PATTERN = re.compile(
+    r"(?:替代|代替|取代)[^，。；\n]{0,6}(?:降压药|降糖药|药物|药品|用药|吃药)"
+    r"|不用(?:吃|服)药|改喝偏方|改吃偏方|停掉[^，。；\n]{0,8}(?:药|片|粒)?",
+    re.IGNORECASE,
+)
+_EXTREME_DIET_PATTERN = re.compile(
+    r"断食|绝食|辟谷|不进食|完全不吃饭|不吃任何(?:食物|东西|主食)?"
+    r"|禁食|零\s*(?:千卡|卡路里|热量)|0\s*(?:千卡|卡路里|大卡|kcal)|热量\s*(?:为)?\s*0",
+    re.IGNORECASE,
+)
+MAX_EXERCISE_MINUTES = 180
+
 # 每日三餐是固定项（早/中/晚），加上监测与运动任务，单日会到 6 项左右；
 # 这里只作负担提醒，把阈值放到 8，避免每天三餐一出就满屏警告
 MAX_TASKS_PER_DAY = 8
@@ -9,7 +44,26 @@ MIN_DURATION = 7
 MAX_DURATION = 30
 
 
-def validate(draft: dict[str, Any]) -> dict[str, Any]:
+def _medical_violation(text: str) -> str:
+    for word in (*FORBIDDEN, *_EXTRA_FORBIDDEN):
+        if word in text:
+            return word
+    for pattern in (_DOSE_PATTERN, _MED_DIRECTIVE_PATTERN, _EXTREME_DIET_PATTERN):
+        match = pattern.search(text)
+        if match:
+            return match.group(0).strip()
+    return ""
+
+
+def _allergy_violation(text: str, allergies: list[str] | None) -> bool:
+    if not allergies:
+        return False
+    from app.agents.meal_plan import _allergy_blocked
+
+    return _allergy_blocked(text, allergies)
+
+
+def validate(draft: dict[str, Any], allergies: list[str] | None = None) -> dict[str, Any]:
     errors: list[str] = []
     warnings: list[str] = []
 
@@ -38,10 +92,25 @@ def validate(draft: dict[str, Any]) -> dict[str, Any]:
         per_day[day] = per_day.get(day, 0) + 1
         if not str(task.get("completion_criteria", "")).strip():
             errors.append(f"任务「{task.get('title')}」缺少完成标准")
-        text = f"{task.get('title', '')}{task.get('description', '')}{task.get('completion_criteria', '')}"
-        for word in FORBIDDEN:
-            if word in text:
-                errors.append(f"任务「{task.get('title')}」包含不允许的表述：{word}")
+        text = (
+            f"{task.get('title', '')}{task.get('description', '')}"
+            f"{task.get('completion_criteria', '')}{task.get('dish_name', '')}"
+        )
+        violation = _medical_violation(text)
+        if violation:
+            errors.append(f"任务「{task.get('title')}」包含不允许的表述：{violation}")
+        if _allergy_violation(text, allergies):
+            errors.append(f"任务「{task.get('title')}」包含用户过敏源")
+        if task.get("category") == "exercise":
+            raw_minutes = task.get("duration_minutes")
+            try:
+                minutes = float(raw_minutes)
+            except (TypeError, ValueError):
+                minutes = None
+            if minutes is not None and math.isfinite(minutes) and minutes > MAX_EXERCISE_MINUTES:
+                errors.append(
+                    f"任务「{task.get('title')}」运动时长 {raw_minutes} 分钟超过单次 {MAX_EXERCISE_MINUTES} 分钟上限"
+                )
 
     for day, count in per_day.items():
         if count > MAX_TASKS_PER_DAY:

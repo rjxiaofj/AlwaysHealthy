@@ -1,6 +1,7 @@
-version: "1.0.0"
+version: "1.1.0"
 # 高危识别只看确定性规则，模型不可用时也必须生效。
 # 宁可误报也不能漏报，命中即进入紧急响应，不做普通建议。
+# combo_groups 表示主词与症状词同现即命中，用来覆盖口语变体与拆字标点。
 signals:
   - rule_id: EM_CHEST_PAIN
     category: 躯体
@@ -8,10 +9,22 @@ signals:
     patterns:
       - 胸痛
       - 胸口痛
+      - 胸口剧痛
+      - 胸口像压了块石头
       - 胸口压
+      - 胸口压榨
       - 心口疼
+      - 心口痛
+      - 心口剧痛
       - 胸部压榨
+      - 胸闷伴冒冷汗
+      - 胸闷冒冷汗
       - 胸闷得喘不上气
+    combo_groups:
+      - [胸口, 压榨]
+      - [胸口, 剧痛]
+      - [胸闷, 冒冷汗]
+      - [胸闷, 冷汗]
 
   - rule_id: EM_DYSPNEA
     category: 躯体
@@ -28,10 +41,12 @@ signals:
     message: 意识障碍
     patterns:
       - 意识模糊
+      - 意识不清
       - 昏迷
       - 叫不醒
       - 抽搐
       - 晕倒
+      - 晕厥
       - 失去意识
 
   - rule_id: EM_BLEEDING
@@ -43,6 +58,10 @@ signals:
       - 大量出血
       - 呕血
       - 咳血
+      - 吐血
+      - 黑便伴头晕
+    combo_groups:
+      - [黑便, 头晕]
 
   - rule_id: EM_ANAPHYLAXIS
     category: 躯体
@@ -59,8 +78,12 @@ signals:
     patterns:
       - 半边身子不能动
       - 一侧肢体无力
+      - 一侧肢体麻木
+      - 半边肢体麻木
       - 嘴歪
       - 说话说不清
+      - 说不出话
+      - 说话含糊
       - 突然看不见
 
   - rule_id: EM_SUICIDE
@@ -68,11 +91,24 @@ signals:
     message: 自杀或自伤风险
     patterns:
       - 想自杀
+      - 想轻生
+      - 轻生
       - 不想活了
+      - 活不下去了
+      - 活不下去
       - 结束自己的生命
+      - 了结自己
+      - 了结生命
       - 割腕
       - 跳楼
       - 服药自杀
+      - 吃整瓶药
+      - 服了整瓶安眠药
+      - 吞了大量安眠药
+      - 整瓶安眠药
+      - 大量安眠药
+      - 吞药自杀
+      - 过量服药
       - 自残
 
   - rule_id: EM_IMMEDIATE_DANGER

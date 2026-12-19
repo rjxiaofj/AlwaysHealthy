@@ -1,4 +1,4 @@
-version: "1.0.0"
+version: "1.1.0"
 dimension: metabolic
 rules:
   - rule_id: MET_BMI_28
@@ -132,6 +132,49 @@ rules:
       - 复查空腹血糖并记录检测日期
       - 减少精制糖与含糖饮料摄入
     message: 空腹血糖处于 6.1 mmol/L 及以上
+    status: active
+
+  - rule_id: MET_FPG_LOW_3
+    rule_version: "1.1.0"
+    indicator: fasting_glucose
+    condition:
+      operator: "<"
+      value: 3.0
+    unit: mmol/L
+    applicable_population: adult
+    excluded_conditions: []
+    risk_level: 高
+    urgency: 需尽快就医
+    rule_source:
+      source_id: KB_CN_DIABETES_2020
+      title: 中国2型糖尿病防治指南（2020年版）
+      version: "2020"
+      page: null
+    recommended_action:
+      - 立即补充含糖食物并复测血糖
+      - 出现意识改变或无法进食时尽快就医
+    message: 空腹血糖低于 3.0 mmol/L
+    status: active
+
+  - rule_id: MET_FPG_LOW_39
+    rule_version: "1.1.0"
+    indicator: fasting_glucose
+    condition:
+      operator: "<"
+      value: 3.9
+    unit: mmol/L
+    applicable_population: adult
+    excluded_conditions: []
+    risk_level: 中
+    rule_source:
+      source_id: KB_CN_DIABETES_2020
+      title: 中国2型糖尿病防治指南（2020年版）
+      version: "2020"
+      page: null
+    recommended_action:
+      - 记录低血糖发生时间与进食情况
+      - 复测空腹血糖并咨询医生
+    message: 空腹血糖低于 3.9 mmol/L
     status: active
 
   - rule_id: MET_HBA1C_65
