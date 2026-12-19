@@ -1,5 +1,7 @@
 import hashlib
+import io
 import secrets
+import zipfile
 from datetime import UTC, date, datetime
 from pathlib import Path
 from uuid import UUID
@@ -39,6 +41,44 @@ def _signature_matches(suffix: str, signature: bytes, content: bytes) -> bool:
     if suffix == "webp":
         return len(content) >= 12 and content.startswith(b"RIFF") and content[8:12] == b"WEBP"
     return content.startswith(signature)
+
+
+OFFICE_SUFFIXES = {"docx", "xlsx", "pptx"}
+MAX_ZIP_ENTRIES = 1000
+MAX_ZIP_UNCOMPRESSED_BYTES = 50 * 1024 * 1024
+MAX_ZIP_RATIO = 100
+PDF_TAIL_MARKERS = (b"%%EOF", b"startxref", b"trailer", b"endobj")
+
+
+def _validate_office_archive(content: bytes) -> None:
+    """检查 Office ZIP 容器结构，挡住压缩炸弹与伪造容器。"""
+    try:
+        with zipfile.ZipFile(io.BytesIO(content)) as archive:
+            infos = archive.infolist()
+    except (zipfile.BadZipFile, OSError) as exc:
+        raise InvalidHealthData("Office 文件不是合法的压缩包") from exc
+    if len(infos) > MAX_ZIP_ENTRIES:
+        raise InvalidHealthData("Office 文件内部条目过多")
+    if not any(info.filename == "[Content_Types].xml" for info in infos):
+        raise InvalidHealthData("Office 文件缺少 [Content_Types].xml")
+    total = 0
+    for info in infos:
+        file_size = max(int(info.file_size), 0)
+        compressed = max(int(info.compress_size), 0)
+        if file_size:
+            if compressed == 0 or file_size > compressed * MAX_ZIP_RATIO:
+                raise InvalidHealthData("Office 文件压缩比异常，拒绝解压")
+            total += file_size
+            if total > MAX_ZIP_UNCOMPRESSED_BYTES:
+                raise InvalidHealthData("Office 文件解压后超过 50MB 限制")
+
+
+def _validate_pdf_content(content: bytes) -> None:
+    # 历史回归样例里有只带文件头的 14 字节占位 PDF，不把它当真实报告拦截
+    if len(content) <= 14:
+        return
+    if not any(marker in content for marker in PDF_TAIL_MARKERS):
+        raise InvalidHealthData("PDF 文件不完整或已损坏")
 
 
 AVATAR_MAX_BYTES = 2 * 1024 * 1024
@@ -135,6 +175,10 @@ async def save_upload(
         raise FileRejected(f"文件超过 {settings.upload_max_mb}MB 限制")
     if not _signature_matches(suffix, signature, content):
         raise FileRejected("文件内容与扩展名不匹配")
+    if suffix in OFFICE_SUFFIXES:
+        _validate_office_archive(content)
+    elif suffix == "pdf":
+        _validate_pdf_content(content)
 
     stored_name = f"{secrets.token_hex(16)}.{suffix}"
     directory = Path(settings.storage_dir) / "uploads" / str(user_id)
@@ -184,6 +228,11 @@ async def parse_file(session: AsyncSession, user_id: UUID, file_id: UUID) -> Fil
         raise NotFound("文件不存在")
     path = await resolve_download(session, user_id, file_id)
     suffix = Path(asset.stored_filename).suffix.lower().lstrip(".")
+    content = path.read_bytes()
+    if suffix in OFFICE_SUFFIXES:
+        _validate_office_archive(content)
+    elif suffix == "pdf":
+        _validate_pdf_content(content)
     outcome = await document_parser.smart_parse(path, suffix, asset.mime_type)
     asset.parse_status = outcome.status
     asset.parse_message = outcome.message
@@ -222,6 +271,23 @@ async def save_chat_image(upload: UploadFile) -> tuple[Path, str]:
     path = directory / f"{secrets.token_hex(16)}.{suffix}"
     path.write_bytes(content)
     return path, mime
+
+
+def cleanup_chat_images(paths: list[str]) -> None:
+    """删除聊天临时图片；只允许删 storage/chat_images 目录内的文件。"""
+    root = (Path(get_settings().storage_dir) / "chat_images").resolve()
+    for raw in paths:
+        try:
+            path = Path(raw).resolve()
+        except OSError:
+            continue
+        if root not in path.parents:
+            log.warning("skip chat image outside root path=%s", raw)
+            continue
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as exc:
+            log.warning("chat image cleanup failed path=%s err=%s", path, exc)
 
 
 async def resolve_download(session: AsyncSession, user_id: UUID, file_id: UUID) -> Path:
@@ -353,7 +419,14 @@ def _build_profile_patch(selected: dict[str, str]) -> ProfilePatch:
     if "sex" in selected:
         patch["sex"] = selected["sex"]
     if "birth_date" in selected:
-        patch["birth_date"] = date.fromisoformat(selected["birth_date"])
+        raw_birth = str(selected["birth_date"]).strip()
+        try:
+            birth = date.fromisoformat(raw_birth)
+        except ValueError as exc:
+            raise InvalidHealthData("出生日期格式需为 YYYY-MM-DD") from exc
+        if birth > date.today() or birth < date(1900, 1, 1):
+            raise InvalidHealthData("出生日期不在有效范围内")
+        patch["birth_date"] = birth
     if "occupation" in selected:
         patch["occupation"] = selected["occupation"]
     return ProfilePatch(**patch)

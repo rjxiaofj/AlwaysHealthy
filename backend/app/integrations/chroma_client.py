@@ -27,36 +27,112 @@ class VectorRetriever:
         self._sync()
 
     def _sync(self) -> None:
-        """把磁盘上新增或改过的资料补进已有索引。
+        """把磁盘上的有效资料同步进已有索引。
 
         只在 `count() == 0` 时整表建，会让后来加进 knowledge 的文件永远进不了
-        向量库：容器重启时 collection 里已经有旧数据，判断直接跳过，
-        新资料只有关键词那一路能召回，向量那一路完全看不到。
-        这里按 source_id 比对，缺的补、有的跳过。
+        向量库；只补新增不删旧，又会让停用/删除/改写的资料继续留在 collection 里。
+        这里按 source_id 与 chunk 内容比对，缺的补、变的替换、不在磁盘有效集合里的删。
         """
         on_disk: dict[str, list[Evidence]] = {}
         for path in sorted(self.directory.glob("*.md")):
-            for chunk in _parse_document(path):
+            try:
+                chunks = _parse_document(path)
+            except Exception as exc:
+                log.warning("chroma skipped broken file=%s err=%s", path.name, exc)
+                continue
+            for chunk in chunks:
                 on_disk.setdefault(chunk.source_id, []).append(chunk)
 
         if not on_disk:
+            self._clear_collection()
             return
 
         if self.collection.count() == 0:
-            self._index()
+            self._add([chunk for chunks in on_disk.values() for chunk in chunks])
+            log.info("chroma indexed chunks=%s", sum(len(items) for items in on_disk.values()))
             return
 
-        indexed = {
-            meta.get("source_id")
-            for meta in (self.collection.get(include=["metadatas"]).get("metadatas") or [])
-            if isinstance(meta, dict)
-        }
-        missing = [chunks for source_id, chunks in on_disk.items() if source_id not in indexed]
-        if not missing:
+        raw = self.collection.get(include=["metadatas", "documents"])
+        metadatas = list(raw.get("metadatas") or [])
+        ids = list(raw.get("ids") or [])
+        documents = list(raw.get("documents") or [])
+
+        if not ids:
+            indexed = {
+                meta.get("source_id")
+                for meta in metadatas
+                if isinstance(meta, dict)
+            }
+            missing = [chunks for source_id, chunks in on_disk.items() if source_id not in indexed]
+            if not missing:
+                return
+            flat = [chunk for chunks in missing for chunk in chunks]
+            self._add(flat)
+            log.info("chroma synced new sources=%s chunks=%s", len(missing), len(flat))
             return
-        flat = [chunk for chunks in missing for chunk in chunks]
-        self._add(flat)
-        log.info("chroma synced new sources=%s chunks=%s", len(missing), len(flat))
+
+        indexed_by_source: dict[str, dict[str, str | None]] = {}
+        has_documents = len(documents) == len(ids)
+        for index, meta in enumerate(metadatas):
+            if index >= len(ids) or not isinstance(meta, dict):
+                continue
+            source_id = str(meta.get("source_id"))
+            document = documents[index] if has_documents else None
+            indexed_by_source.setdefault(source_id, {})[ids[index]] = document
+
+        to_delete: list[str] = []
+        for source_id, existing in indexed_by_source.items():
+            if source_id not in on_disk:
+                to_delete.extend(existing.keys())
+
+        to_add: list[Evidence] = []
+        for source_id, chunks in on_disk.items():
+            desired = {chunk.chunk_id: chunk.content for chunk in chunks}
+            existing = indexed_by_source.get(source_id)
+            if existing is not None:
+                if has_documents:
+                    if existing == desired:
+                        continue
+                elif set(existing.keys()) == set(desired.keys()):
+                    continue
+            if existing:
+                to_delete.extend(existing.keys())
+            to_add.extend(chunks)
+
+        unique_delete = list(dict.fromkeys(to_delete))
+        if unique_delete:
+            self._delete_ids(unique_delete)
+        if to_add:
+            self._add(to_add)
+            log.info("chroma synced sources=%s chunks=%s", len(on_disk), len(to_add))
+
+    def _delete_ids(self, ids: list[str]) -> None:
+        if not ids:
+            return
+        try:
+            self.collection.delete(ids=ids)
+        except Exception as exc:  # chroma 删除失败不能把检索器拖崩
+            log.warning("chroma delete stale chunks failed: %s", exc)
+
+    def _clear_collection(self) -> None:
+        """磁盘上没有有效资料时清空 collection，避免停用/删除后仍被检索到。"""
+        if self.collection.count() == 0:
+            return
+        raw = self.collection.get(include=["metadatas"])
+        ids = list(raw.get("ids") or [])
+        if ids:
+            self._delete_ids(ids)
+            return
+        client = getattr(self, "client", None)
+        if client is None:
+            return
+        try:
+            client.delete_collection(self.collection_name)
+        except Exception as exc:
+            log.info("chroma collection 无需删除: %s", exc)
+        self.collection = client.get_or_create_collection(
+            name=self.collection_name, metadata={"hnsw:space": "cosine"}
+        )
 
     def _encode(self, texts: list[str]) -> list[list[float]]:
         return self.model.encode(texts, normalize_embeddings=True).tolist()
@@ -64,7 +140,10 @@ class VectorRetriever:
     def _index(self) -> None:
         chunks: list[Evidence] = []
         for path in sorted(self.directory.glob("*.md")):
-            chunks.extend(_parse_document(path))
+            try:
+                chunks.extend(_parse_document(path))
+            except Exception as exc:
+                log.warning("chroma skipped broken file=%s err=%s", path.name, exc)
         if not chunks:
             return
         self._add(chunks)

@@ -7,9 +7,15 @@ from typing import Any
 import yaml
 
 from app.core.config import get_settings
+from app.core.logging import get_logger
+
+log = get_logger(__name__)
 
 CJK = re.compile(r"[\u4e00-\u9fa5]")
 ASCII_WORD = re.compile(r"[a-z0-9]+")
+# 文件头必须从首行 `---` 开始，到下一处独立成行的 `---` 结束；不能用 split("---", 2)，
+# 否则正文里的 `---` 分隔线或元数据值里的短横线会把正文切错位
+FRONT_MATTER = re.compile(r"\A---\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.S)
 
 # 虚词字集：由这些字组成的二元组（「是不」「不是」「都要」「什么」「是得」）
 # 在几乎每篇文档里都出现，命中它们不代表语义相关，反而会把无关文档顶上来。
@@ -87,13 +93,18 @@ def tokenize(text: str) -> list[str]:
 
 def load_document(path: Path) -> tuple[dict[str, Any], str]:
     raw = path.read_text(encoding="utf-8")
-    if not raw.startswith("---"):
+    match = FRONT_MATTER.match(raw)
+    if match is None:
         raise ValueError(f"{path.name} 缺少元数据头")
-    _, meta_block, body = raw.split("---", 2)
-    meta = yaml.safe_load(meta_block) or {}
+    try:
+        meta = yaml.safe_load(match.group(1)) or {}
+    except yaml.YAMLError as exc:
+        raise ValueError(f"{path.name} 的元数据 YAML 解析失败") from exc
+    if not isinstance(meta, dict):
+        raise ValueError(f"{path.name} 的元数据头必须是键值对")
     if not meta.get("source_id"):
         raise ValueError(f"{path.name} 缺少 source_id")
-    return meta, body
+    return meta, raw[match.end():]
 
 
 def read_metadata(path: Path) -> dict[str, Any]:
@@ -163,7 +174,11 @@ class KeywordRetriever:
         if not self.directory.exists():
             return
         for path in sorted(self.directory.glob("*.md")):
-            self._chunks.extend(_parse_document(path))
+            try:
+                self._chunks.extend(_parse_document(path))
+            except Exception as exc:
+                # 单份损坏资料只跳过自己，不能让整个检索器构造失败
+                log.warning("knowledge retriever skipped file=%s err=%s", path.name, exc)
         for chunk in self._chunks:
             tokens = tokenize(chunk.content + chunk.chapter)
             tf: dict[str, int] = {}

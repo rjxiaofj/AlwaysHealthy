@@ -2,7 +2,7 @@ from datetime import UTC, datetime, time as dtime, timedelta
 from typing import NoReturn
 from uuid import UUID
 
-from sqlalchemy import delete
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import runtime_config
@@ -72,7 +72,14 @@ AUDIT_CATEGORIES: dict[str, dict] = {
     "incident": {"label": "事件处置", "actions": ["resolve_incident"]},
     "runtime": {
         "label": "模型与 Agent",
-        "actions": ["update_runtime_config", "update_agent_config"],
+        "actions": [
+            "update_runtime_config",
+            "update_agent_config",
+            "create_model",
+            "update_model",
+            "delete_model",
+            "activate_model",
+        ],
     },
     "knowledge": {
         "label": "知识库",
@@ -94,6 +101,10 @@ AUDIT_ACTION_LABELS: dict[str, str] = {
     "resolve_incident": "处置安全事件",
     "update_runtime_config": "修改模型参数",
     "update_agent_config": "修改 Agent 配置",
+    "create_model": "新增模型",
+    "update_model": "修改模型",
+    "delete_model": "删除模型",
+    "activate_model": "切换当前模型",
     "import_knowledge_source": "导入知识库资料",
     "create_knowledge_source": "新建知识库资料",
     "update_knowledge_source": "修改知识库资料",
@@ -167,6 +178,16 @@ async def _reject(
     raise error
 
 
+def _active_admin_count():
+    """返回「启用中的管理员数」标量子查询，条件 UPDATE/DELETE 内原子求值。"""
+    return (
+        select(func.count())
+        .select_from(User)
+        .where(User.role == "admin", User.status == "active")
+        .scalar_subquery()
+    )
+
+
 async def set_role(
     session: AsyncSession,
     *,
@@ -185,11 +206,27 @@ async def set_role(
                       resource_id=resource_id, request_id=request_id, error=Conflict("不能修改自己的角色"))
     if target.role == role:
         return AdminUserOut.model_validate(target).model_dump(mode="json")
-    if target.role == "admin" and role == "user" and await admin_repo.count_admins(session) <= 1:
-        await _reject(session, actor=actor, action=action, resource_type=resource_type,
-                      resource_id=resource_id, request_id=request_id, error=Conflict("至少需要保留一个管理员"))
-
-    target.role = role
+    if target.role == "admin" and role == "user":
+        if await admin_repo.count_admins(session) <= 1:
+            await _reject(session, actor=actor, action=action, resource_type=resource_type,
+                          resource_id=resource_id, request_id=request_id, error=Conflict("至少需要保留一个管理员"))
+        active_admins = _active_admin_count()
+        result = await session.execute(
+            update(User)
+            .where(
+                User.id == target_id,
+                User.role == "admin",
+                or_(User.status != "active", active_admins > 1),
+            )
+            .values(role=role)
+            .execution_options(synchronize_session=False)
+        )
+        if result.rowcount == 0:
+            await _reject(session, actor=actor, action=action, resource_type=resource_type,
+                          resource_id=resource_id, request_id=request_id, error=Conflict("至少需要保留一个管理员"))
+        await session.refresh(target)
+    else:
+        target.role = role
     payload = AdminUserOut.model_validate(target).model_dump(mode="json")
     chat_repo.audit(
         session,
@@ -222,8 +259,26 @@ async def set_status(
                       resource_id=resource_id, request_id=request_id, error=Conflict("不能停用自己的账号"))
     if target.status == status:
         return AdminUserOut.model_validate(target).model_dump(mode="json")
+    if target.role == "admin" and target.status == "active" and status == "disabled":
+        active_admins = _active_admin_count()
+        result = await session.execute(
+            update(User)
+            .where(
+                User.id == target_id,
+                User.role == "admin",
+                User.status == "active",
+                active_admins > 1,
+            )
+            .values(status=status)
+            .execution_options(synchronize_session=False)
+        )
+        if result.rowcount == 0:
+            await _reject(session, actor=actor, action=action, resource_type=resource_type,
+                          resource_id=resource_id, request_id=request_id, error=Conflict("至少需要保留一个管理员"))
+        await session.refresh(target)
+    else:
+        target.status = status
 
-    target.status = status
     payload = AdminUserOut.model_validate(target).model_dump(mode="json")
     chat_repo.audit(
         session,
@@ -262,7 +317,22 @@ async def delete_user(
                       resource_id=resource_id, request_id=request_id, error=Conflict("确认用户名不匹配，未删除"))
 
     # 硬删除：级联删掉该用户所有数据（外键 ondelete=CASCADE 已在模型里定义）
-    await session.execute(delete(User).where(User.id == target_id))
+    if target.role == "admin":
+        # 条件删除把「至少保留一个启用中的管理员」和删除动作放进同一条 SQL，避免并发同时删光
+        active_admins = _active_admin_count()
+        result = await session.execute(
+            delete(User)
+            .where(
+                User.id == target_id,
+                or_(User.status != "active", active_admins > 1),
+            )
+            .execution_options(synchronize_session=False)
+        )
+        if result.rowcount == 0:
+            await _reject(session, actor=actor, action=action, resource_type=resource_type,
+                          resource_id=resource_id, request_id=request_id, error=Conflict("至少需要保留一个管理员"))
+    else:
+        await session.execute(delete(User).where(User.id == target_id))
     chat_repo.audit(
         session,
         actor_user_id=actor.id,
@@ -324,9 +394,11 @@ def audit_categories() -> list[dict]:
 
 def _csv_cell(value: object) -> str:
     text = "" if value is None else str(value)
-    # 逗号、引号、换行都要包起来；前置 = + - @ 的单元格加单引号，
+    # 逗号、引号、换行都要包起来；以 = + - @ 或制表符/换行开头，
+    # 以及去掉前导空白后以公式符号开头的单元格都加单引号，
     # 防止 Excel 把用户可控的字段当成公式执行
-    if text.startswith(("=", "+", "-", "@")):
+    stripped = text.lstrip(" \t\r\n")
+    if text.startswith(("=", "+", "-", "@", "\t", "\r", "\n")) or stripped.startswith(("=", "+", "-", "@")):
         text = "'" + text
     if any(token in text for token in (",", '"', "\n", "\r")):
         text = '"' + text.replace('"', '""') + '"'
