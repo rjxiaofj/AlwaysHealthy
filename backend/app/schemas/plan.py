@@ -2,14 +2,23 @@ from datetime import date, datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+from app.tools import plan_validator
 
 
 class PlanGenerateIn(BaseModel):
-    duration_days: int = Field(default=14, ge=7, le=30)
+    duration_days: int = Field(default=14, ge=7, le=1095)
     start_date: date | None = None
     assessment_id: UUID | None = None
     goal: str | None = None
+
+    @field_validator("duration_days")
+    @classmethod
+    def check_duration(cls, value: int) -> int:
+        if not plan_validator.is_valid_duration(value):
+            raise ValueError(plan_validator.DURATION_RULE_MSG)
+        return value
 
 
 class TaskOut(BaseModel):

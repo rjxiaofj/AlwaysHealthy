@@ -751,3 +751,78 @@ describe('补打卡', () => {
     expect(wrapper.findAll('button').some((b) => b.text() === '完成')).toBe(false)
   })
 })
+
+describe('超过一个月的长周期按月翻页视图', () => {
+  it('90 天计划在周期打卡区自动切换为按月视图，支持上下月翻页', async () => {
+    const longPlan = {
+      ...planDetail,
+      title: '3个月健康管理计划',
+      duration_days: 90,
+      start_date: '2026-11-01',
+      end_date: '2027-01-29',
+      tasks: [
+        {
+          id: 'tm1',
+          title: '11月任务',
+          category: 'monitoring',
+          description: null,
+          scheduled_date: '2026-11-01',
+          scheduled_time: '08:00',
+          frequency: 'daily',
+          duration_minutes: 5,
+          completion_criteria: '完成记录',
+          checkin_type: 'boolean',
+          reminder_enabled: true,
+          status: 'pending',
+          checkin_status: null,
+        },
+        {
+          id: 'tm2',
+          title: '12月任务',
+          category: 'exercise',
+          description: null,
+          scheduled_date: '2026-12-01',
+          scheduled_time: '19:00',
+          frequency: 'daily',
+          duration_minutes: 20,
+          completion_criteria: '快走20分钟',
+          checkin_type: 'boolean',
+          reminder_enabled: true,
+          status: 'pending',
+          checkin_status: null,
+        },
+      ],
+    }
+    mocks.list.mockResolvedValue([{ ...planSummary, title: longPlan.title, duration_days: 90, start_date: longPlan.start_date, end_date: longPlan.end_date }])
+    mocks.detail.mockResolvedValue(longPlan)
+
+    const { wrapper } = mountPlans()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="monthly-view-badge"]').exists()).toBe(true)
+    // 今天（2026-12）落在计划区间内，默认定位到当月（2026年12月，共 31 天）
+    expect(wrapper.find('[data-testid="month-label"]').text()).toBe('2026年12月')
+    const decDays = wrapper.findAll('[data-testid="plan-day"]')
+    expect(decDays).toHaveLength(31)
+    await decDays[0].trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('12月任务')
+
+    // 翻回上个月（2026年11月，共 30 天）
+    await wrapper.find('[data-testid="month-prev"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="month-label"]').text()).toBe('2026年11月')
+    expect(wrapper.findAll('[data-testid="plan-day"]')).toHaveLength(30)
+    expect((wrapper.find('[data-testid="month-prev"]').element as HTMLButtonElement).disabled).toBe(true)
+    expect(wrapper.text()).toContain('11月任务')
+
+    // 翻到下个月再翻到 2027年1月（只含 29 天）
+    await wrapper.find('[data-testid="month-next"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="month-next"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="month-label"]').text()).toBe('2027年1月')
+    expect(wrapper.findAll('[data-testid="plan-day"]')).toHaveLength(29)
+    expect((wrapper.find('[data-testid="month-next"]').element as HTMLButtonElement).disabled).toBe(true)
+  })
+})

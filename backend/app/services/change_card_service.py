@@ -225,14 +225,15 @@ def diff_tasks(old_tasks: list[PlanTask], new_tasks: list[PlanTask]) -> dict[str
     # 实际只是每天换了个菜
     # 计数按「合并后的行数」算，不按原始条数：同一条任务改 4 天，
     # 用户看到的是 1 处改动，文案却写「4 处结构调整」，点开只有一条，对不上
-    structural = len(_merge_similar(changed + added + removed + time_changed))
+    merged_counts = {
+        "changed": len(_merge_similar(changed)),
+        "added": len(_merge_similar(added)),
+        "removed": len(_merge_similar(removed)),
+    }
+    structural = len(items)
     meal_total = meal_changed + meal_added + meal_removed
     return {
-        "counts": {
-            "changed": len(changed),
-            "added": len(added),
-            "removed": len(removed),
-        },
+        "counts": merged_counts,
         "total": structural + meal_total,
         # 合并后实际要画几行。前端据此判断「还有几处」，不能用 total：
         # 隔天任务合并后行数会少很多，三餐也不进明细

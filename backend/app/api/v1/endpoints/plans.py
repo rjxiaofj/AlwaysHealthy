@@ -45,8 +45,8 @@ async def generate_plan(
     latest = await assessment_service.latest_full(session, user.id)
     if latest is None:
         raise Conflict("没有可用的评估记录，先完成一次评估")
-    if not 7 <= payload.duration_days <= 30:
-        raise IllegalPlan("计划周期必须在 7 到 30 天之间")
+    if not plan_validator.is_valid_duration(payload.duration_days):
+        raise IllegalPlan(plan_validator.DURATION_RULE_MSG)
 
     start = payload.start_date or business_today()
     allergies = await profile_service.allergy_names(session, user.id)

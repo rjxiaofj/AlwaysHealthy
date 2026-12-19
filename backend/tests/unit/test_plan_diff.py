@@ -113,3 +113,14 @@ def test_multi_day_time_change_counts_as_one():
     assert diff["structural"] == 1
     assert len(diff["items"]) == 1
     assert diff["items"][0]["day_count"] == 4
+
+
+def test_multi_day_removal_merges_counts_with_structural():
+    """连续多天删除同一任务，counts 也要按合并后的行数算，与 structural 对得上。"""
+    old = [_task("晨起称重", "07:00", "monitoring", day=day) for day in range(14, 21)]
+    new: list[PlanTask] = []
+
+    diff = diff_tasks(old, new)
+    assert diff["structural"] == 1
+    assert diff["counts"]["removed"] == 1
+    assert diff["counts"]["changed"] + diff["counts"]["added"] + diff["counts"]["removed"] == diff["structural"]

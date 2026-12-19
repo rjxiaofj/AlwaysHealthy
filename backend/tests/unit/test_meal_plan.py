@@ -1,4 +1,5 @@
-from datetime import date
+from datetime import date, timedelta
+import json
 
 import pytest
 
@@ -641,3 +642,30 @@ async def test_new_dish_quota_in_prompt():
     # 7 天 × 3 顿 = 21 顿，一半约 10 顿
     assert "约 10 顿" in prompt
     assert "新花样" in prompt
+
+
+@pytest.mark.asyncio
+async def test_long_duration_tiles_seven_day_llm_cycle():
+    """超过 14 天的长期计划只向模型请求 7 天核心菜谱再平铺至全周期，避免超时与截断。"""
+    seven_day_json = json.dumps(
+        {
+            "days": [
+                {
+                    "breakfast": {"name": f"早餐{i}", "detail": "均衡搭配", "taste": "清淡"},
+                    "lunch": {"name": f"午餐{i}", "detail": "杂粮配蔬菜", "taste": "咸鲜"},
+                    "dinner": {"name": f"晚餐{i}", "detail": "清淡少油", "taste": "清淡"},
+                }
+                for i in range(1, 8)
+            ]
+        },
+        ensure_ascii=False,
+    )
+    llm = CapturingLLM(seven_day_json)
+    start = date(2026, 12, 1)
+    tasks = await meal_plan.generate_meals(90, start, allergies=[], llm=llm)
+    assert len(tasks) == 90 * 3
+    assert "天数：7 天" in llm.prompts[0]
+    dates = sorted({item["scheduled_date"] for item in tasks})
+    assert len(dates) == 90
+    assert dates[0] == start
+    assert dates[-1] == start + timedelta(days=89)

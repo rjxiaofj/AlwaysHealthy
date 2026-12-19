@@ -255,7 +255,7 @@ class InterventionRecommendation(Base):
 
 class HealthPlan(Base, TimestampMixin):
     __tablename__ = "health_plans"
-    __table_args__ = (CheckConstraint("duration_days BETWEEN 7 AND 30", name="ck_plan_duration"),)
+    __table_args__ = (CheckConstraint("duration_days BETWEEN 7 AND 1095", name="ck_plan_duration"),)
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
     user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
