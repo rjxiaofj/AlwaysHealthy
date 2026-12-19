@@ -26,6 +26,10 @@ WORKDIR /app
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/dist-admin ./dist-admin
 
+# 静态产物以非 root 用户托管
+RUN addgroup -S appuser && adduser -S -G appuser appuser && chown -R appuser:appuser /app
+USER appuser
+
 # 8085 用户端，8086 管理员端（两个门户互相独立，各自 SPA 回退）
 EXPOSE 8085 8086
 # -s 开启 SPA 回退，前端路由刷新不会 404。

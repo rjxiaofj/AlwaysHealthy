@@ -1,5 +1,6 @@
 from collections.abc import AsyncIterator
 
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.core.config import get_settings
@@ -11,6 +12,15 @@ engine = create_async_engine(
     echo=_settings.db_echo,
     pool_pre_ping=True,
 )
+
+if _settings.database_url.startswith("sqlite"):
+    @event.listens_for(engine.sync_engine, "connect")
+    def _sqlite_enable_foreign_keys(dbapi_connection, connection_record) -> None:
+        # SQLite 默认不执行外键约束，硬删除账号后子表行会变成孤儿；与 Postgres 行为对齐
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
 
 SessionLocal = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False, autoflush=False)
 

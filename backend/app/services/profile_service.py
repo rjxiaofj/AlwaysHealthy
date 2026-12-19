@@ -3,6 +3,7 @@ from typing import Any
 from uuid import UUID
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import NotFound
@@ -43,7 +44,16 @@ async def ensure_profile(session: AsyncSession, user_id: UUID) -> HealthProfile:
         return profile
     profile = HealthProfile(user_id=user_id, lifestyle={})
     session.add(profile)
-    await session.flush()
+    try:
+        # 默认档案要立刻落库，否则请求结束事务回滚，每次 GET /profiles/me 都换一个 id
+        await session.commit()
+    except IntegrityError:
+        # 并发首次访问时另一个请求已经建好档案，回滚后直接复用那一行
+        await session.rollback()
+        existing = await repo.profile_of(session, user_id)
+        if existing is not None:
+            return existing
+        raise
     return profile
 
 
