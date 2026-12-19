@@ -220,18 +220,21 @@ def diff_tasks(old_tasks: list[PlanTask], new_tasks: list[PlanTask]) -> dict[str
     changed.sort(key=lambda item: (item["date"], item["slot"]))
     added.sort(key=lambda item: (item["date"], item["slot"]))
     removed.sort(key=lambda item: (item["date"], item["slot"]))
-    items = _merge_similar(changed + added + removed + time_changed)
+    merged_changed = _merge_similar(changed + time_changed)
+    merged_added = _merge_similar(added)
+    merged_removed = _merge_similar(removed)
+    items = merged_changed + merged_added + merged_removed
     # 计数只算非三餐。三餐单独汇总一行，混进来会让用户以为有十几处监测任务被改了，
     # 实际只是每天换了个菜
     # 计数按「合并后的行数」算，不按原始条数：同一条任务改 4 天，
     # 用户看到的是 1 处改动，文案却写「4 处结构调整」，点开只有一条，对不上
-    structural = len(_merge_similar(changed + added + removed + time_changed))
+    structural = len(items)
     meal_total = meal_changed + meal_added + meal_removed
     return {
         "counts": {
-            "changed": len(changed),
-            "added": len(added),
-            "removed": len(removed),
+            "changed": len(merged_changed),
+            "added": len(merged_added),
+            "removed": len(merged_removed),
         },
         "total": structural + meal_total,
         # 合并后实际要画几行。前端据此判断「还有几处」，不能用 total：
