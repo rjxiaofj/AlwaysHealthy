@@ -7,7 +7,7 @@ version: "2021"
 publish_date: 2021-12-01
 effective_status: active
 applicable_population: adult
-target_condition: "成人"
+target_condition: "身体活动与久坐管理"
 dimensions: [lifestyle]
 original_url: http://chinaepi.icdc.cn/zhlxbx/article/html/20220102
 license_note: 原文载《中华流行病学杂志》2022年第43卷第1期，国家卫生健康委疾控局指导，中国疾病预防控制中心与国家体育总局体育科学研究所牵头编制，2021年12月29日发布；仅摘录成年人活动建议

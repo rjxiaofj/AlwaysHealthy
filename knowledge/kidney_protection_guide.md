@@ -7,7 +7,7 @@ version: "1.0"
 publish_date: 2026-12-13
 effective_status: active
 applicable_population: adult
-target_condition: "慢性肾脏病"
+target_condition: "慢性肾脏病早期筛查与护肾"
 dimensions: [metabolic]
 original_url: https://www.nhc.gov.cn/
 license_note: 依据《中国慢性肾脏病营养治疗临床实践指南（2021版）》与慢性肾脏病筛查相关共识整理

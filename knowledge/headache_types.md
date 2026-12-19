@@ -6,7 +6,7 @@ document_type: guidance
 version: "1.0"
 applicable_population: adult
 effective_status: active
-target_condition: "头痛"
+target_condition: "头痛类型识别与就医"
 dimensions: [common]
 original_url: https://www.nhc.gov.cn/
 license_note: 依据头痛诊疗相关共识整理；具体诊断须由神经科医师完成

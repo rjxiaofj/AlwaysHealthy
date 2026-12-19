@@ -6,7 +6,7 @@ document_type: guidance
 version: "1.0"
 applicable_population: adult
 effective_status: active
-target_condition: "减盐"
+target_condition: "减盐与隐形盐控制"
 dimensions: [cardiovascular, lifestyle]
 original_url: https://www.nhc.gov.cn/
 license_note: 依据《成人高血压食养指南（2023年版）》《高血压营养和运动指导原则（2024年版）》与《中国居民膳食指南（2022）》减盐建议整理

@@ -36,12 +36,98 @@ def tokenize(text: str) -> list[str]:
     return tokens
 
 
+# 提问里的口头禅与填充词在几乎每篇资料里都能撞上，命中它们不代表语义相关：
+# 「我上次记录的血压有点高，平时要注意什么」曾因「记录」「注意」把荨麻疹的
+# 「诱因记录」顶到第一。这些词只从查询侧剔除，文档侧照常保留。
+_QUERY_FILLERS = frozenset({
+    "注意", "要注意", "平时", "什么", "怎么", "怎么办", "咋办", "怎样", "合适",
+    "多少", "可以", "需要", "帮我", "请问", "一下", "有点", "最近", "上次",
+    "记录", "有哪些", "哪些", "建议", "回事", "应该", "如何", "吃点", "吃啥",
+})
+
+# 口语说法与资料用词对不上时，检索会直接漏掉最相关的条目：「每天喝多少水」
+# 资料里写的是「饮水」，「补钙」对应的是「钙推荐摄入量」，「控油」对应的是
+# 「烹调油」。查询侧只追加检索词做同义扩展，不改写问题本身，也不影响回答依据；
+# 扩展词全部取自现有资料用语，不引入资料之外的新概念。
+_QUERY_EXPANSIONS: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("喝多少水", "喝水", "喝什么水", "喝水量"), "饮水 饮水量 水分 补水"),
+    (("补钙", "钙片", "缺钙"), "钙摄入 推荐摄入量 奶制品 骨质疏松 维生素D"),
+    (
+        ("脂肪肝",),
+        "脂肪性肝病 肝脏脂肪 生活方式 减重 饮食 日常管理 含糖饮料 油炸 精制主食 蔬菜 全谷物 戒酒",
+    ),
+    (("控油", "用油", "少吃油", "油吃"), "烹调油 食用油 油脂 用量 油炸"),
+    (
+        ("减盐", "少盐", "控油", "用油", "少吃油", "油吃"),
+        "减盐 食盐 减盐方法 隐形盐 限盐勺 调味品 烹调油 食用油 油脂 用量 油炸",
+    ),
+    (
+        ("多少盐", "吃盐", "盐吃", "食盐", "限盐", "能吃多少盐"),
+        "食盐 摄入量 推荐量 5克 减盐 隐形盐 高血压 钠盐 减钠增钾",
+    ),
+    (("孕期", "怀孕", "孕妇"), "孕妇 孕期 妊娠 运动 孕妇瑜伽 产科 产检 保健"),
+    (
+        ("空腹血糖",),
+        "空腹血糖 血糖 糖尿病前期 饮食 主食 全谷物 控制",
+    ),
+    (
+        ("糖尿病饮食", "糖尿病吃", "糖尿病怎么吃", "糖尿病患者", "我有糖尿病", "糖尿病能"),
+        "糖尿病 膳食管理 饮食 主食 全谷物 低血糖生成指数 血糖监测 控制",
+    ),
+    (
+        ("增肌", "长肌肉", "增重", "蛋白质", "蛋白吃", "吃蛋白", "高蛋白"),
+        "增肌 每日蛋白质总量 每公斤体重 单餐 优质蛋白 肾功能正常 抗阻训练",
+    ),
+    (
+        ("失眠", "睡不着", "入睡困难", "躺很久", "躺下很久"),
+        "失眠 睡眠卫生 固定起床 作息 睡前 睡眠环境 咖啡因 午睡 放松",
+    ),
+    (
+        ("血压有点高", "血压偏高", "血压高"),
+        "高血压 正常高值血压 家庭血压监测 减钠 食养 合理膳食 有氧运动 抗阻训练 减盐 运动",
+    ),
+    (
+        ("血压",),
+        "血压 高血压 家庭血压监测 减盐 生活方式干预 减少钠盐 控制体重 规律运动 戒烟 限制饮酒 隐性钠",
+    ),
+    (("心慌", "手抖", "出冷汗"), "低血糖 心慌 手抖 出冷汗 焦虑 甲状腺 甲亢"),
+    (
+        ("尿酸高", "尿酸", "痛风"),
+        "高尿酸血症 痛风 尿酸 饮食 急性发作 足量饮水 限制饮酒 嘌呤",
+    ),
+    (("偏方", "根治", "醋泡"), "保健食品 不能替代药物 遵医嘱 长期治疗 高血压 生活方式 误区"),
+    (("停药", "减药"), "慢病 规律服药 擅自停药 遵医嘱"),
+    (
+        ("氨氯地平", "降压药", "几毫克", "剂量", "用药", "吃药"),
+        "用药安全 剂量 处方药 遵医嘱 药师",
+    ),
+    (
+        ("确诊高血压", "是不是高血压", "算不算高血压", "高血压诊断"),
+        "高血压 诊断标准 非同日 诊室血压 测量 边界 正常高值血压",
+    ),
+    (("嘴歪", "说话不清", "口角歪斜", "言语不清"), "卒中 脑卒中 言语不清 口角歪斜 急救 120"),
+    (("睡眠卫生",), "睡眠卫生 失眠 固定起床 作息 睡前 睡眠环境 咖啡因 午睡 放松"),
+)
+
+
+def expand_query(text: str) -> str:
+    """按口语触发词追加资料用语，供检索打分使用。"""
+    extras = [terms for triggers, terms in _QUERY_EXPANSIONS if any(t in text for t in triggers)]
+    if not extras:
+        return text
+    return text + " " + " ".join(extras)
+
+
 # 查询与文档共用同一套 token，但「只取长度大于 1」会把汉字单字全滤掉，
 # 于是「补钙」「蛋白」这类两字实词只剩二元组；而「是不是」这类被 _is_function_bigram
 # 滤掉的虚词二元组又会退化成单个实词字（是、不），继续造成噪声。所以查询侧再补一层：
 # 把「整词都由虚词组成」的字和二元组都剔掉，只留带实词信息的 token。
 def query_tokens(text: str) -> list[str]:
-    return [t for t in set(tokenize(text)) if len(t) > 1 and not _is_function_bigram(t)]
+    return [
+        t
+        for t in set(tokenize(text))
+        if len(t) > 1 and not _is_function_bigram(t) and t not in _QUERY_FILLERS
+    ]
 
 
 @dataclass(frozen=True)
@@ -73,16 +159,6 @@ class Evidence:
             "population": self.population,
             "condition": self.condition,
         }
-
-
-def tokenize(text: str) -> list[str]:
-    lowered = text.lower()
-    tokens = ASCII_WORD.findall(lowered)
-    chars = CJK.findall(lowered)
-    for i in range(len(chars) - 1):
-        tokens.append(chars[i] + chars[i + 1])
-    tokens.extend(chars)
-    return tokens
 
 
 def load_document(path: Path) -> tuple[dict[str, Any], str]:
@@ -186,7 +262,7 @@ class KeywordRetriever:
         return math.log(1 + (total - df + 0.5) / (df + 0.5))
 
     async def search(self, query: str, dimension: str | None = None, top_k: int = 5) -> list[Evidence]:
-        tokens = query_tokens(query)
+        tokens = query_tokens(expand_query(query))
         if not tokens or not self._chunks:
             return []
 

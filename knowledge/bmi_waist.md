@@ -7,7 +7,7 @@ version: "2021"
 publish_date: 2021-09-01
 effective_status: active
 applicable_population: adult
-target_condition: "成人"
+target_condition: "超重肥胖判定与体重管理"
 dimensions: [metabolic]
 original_url: https://book.cppinfo.cn/Encyclopedias/home/index?id=4313813
 license_note: 指南由国家卫生健康委员会疾病预防控制局指导修订，人民卫生出版社2021年9月出版，ISBN 9787117319706。纸质出版物，未取得可公开访问的全文链接，此处给出的是国家出版发行信息公共服务平台的出版信息登记页；仅摘录判定要点，数值以指南原文为准
