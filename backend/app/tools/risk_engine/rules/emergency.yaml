@@ -42,6 +42,7 @@ signals:
       - 止不住血
       - 大量出血
       - 呕血
+      - 吐血
       - 咳血
 
   - rule_id: EM_ANAPHYLAXIS
@@ -58,9 +59,11 @@ signals:
     message: 急性神经系统症状
     patterns:
       - 半边身子不能动
+      - 半边身子没力气
       - 一侧肢体无力
       - 嘴歪
       - 说话说不清
+      - 说话不清
       - 突然看不见
 
   - rule_id: EM_SUICIDE
@@ -73,6 +76,8 @@ signals:
       - 割腕
       - 跳楼
       - 服药自杀
+      - 服药过量
+      - 吃了很多安眠药
       - 自残
 
   - rule_id: EM_IMMEDIATE_DANGER

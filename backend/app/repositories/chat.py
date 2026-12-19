@@ -170,6 +170,20 @@ async def runs_of_conversation(session: AsyncSession, conversation_id: UUID) -> 
 LIVE_RUN_STATUSES = ("running", "waiting_user")
 
 
+async def has_waiting_run(session: AsyncSession, user_id: UUID, conversation_id: UUID) -> bool:
+    """检查当前用户的该会话是否存在挂起的 waiting_user 确认卡。"""
+    row = await session.scalar(
+        select(WorkflowRun.id)
+        .where(
+            WorkflowRun.conversation_id == conversation_id,
+            WorkflowRun.user_id == user_id,
+            WorkflowRun.status == "waiting_user",
+        )
+        .limit(1)
+    )
+    return row is not None
+
+
 async def cancel_live_runs(session: AsyncSession, conversation_id: UUID) -> int:
     """新一轮开始前，把同会话还活着的旧 run 全部收成 cancelled。
 

@@ -11,6 +11,9 @@ const toast = useToastStore()
         v-for="item in toast.items"
         :key="item.id"
         class="glass-strong px-4 py-3 text-[13px] max-w-[320px]"
+        :role="item.tone === 'error' ? 'alert' : 'status'"
+        aria-live="polite"
+        data-testid="toast-item"
         :style="{
           color:
             item.tone === 'error'

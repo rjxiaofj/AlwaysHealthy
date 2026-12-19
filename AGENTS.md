@@ -26,10 +26,10 @@
 已确认不采用的方案，不要在执行时重新引入：
 
 - 不拆微服务，不引入 Kubernetes。
-- 前后端分离部署：前端是独立静态容器（`frontend/Dockerfile`，node serve 托管，一个镜像出两份产物），用户端门户在 8085、管理员独立门户在 8086，后端只提供接口（监听 8087），跨端口靠 `CORS_ORIGINS` 同时放行 8085 与 8086。前端地址由构建参数 `VITE_API_ORIGIN` 写进产物，端口/域名由构建参数 `VITE_PORTAL`（`auto`/`user`/`admin`）决定这份产物收录哪些路由。管理员门户是与用户端物理隔离的第二份静态产物（只含 `/admin` 与 `/login`），不是把入口藏起来。仍然不用 Nginx；不使用 FastAPI 托管前端产物。
+- 前后端分离部署：前端是独立静态容器（`frontend/Dockerfile`，node serve 托管，一个镜像出两份产物），Docker 部署为用户端门户 8087、管理员独立门户 8088、后端 8089（本地调试为用户端 5175、管理员端 5176、后端 5177），跨端口靠 `CORS_ORIGINS` 同时放行。前端地址由构建参数 `VITE_API_ORIGIN` 写进产物，端口/域名由构建参数 `VITE_PORTAL`（`auto`/`user`/`admin`）决定这份产物收录哪些路由。管理员门户是与用户端物理隔离的第二份静态产物（只含 `/admin` 与 `/login`），不是把入口藏起来。仍然不用 Nginx；不使用 FastAPI 托管前端产物。
 - 不用 WebSocket，实时内容走 SSE，前端 fetch + ReadableStream。
 - 不引入 APScheduler。提醒按用户访问时生成，备份交给宿主机计划任务。
-- 不部署独立 Embedding 服务，BGE-M3 在 Backend 进程内加载且只加载一次。
+- Embedding 优先走本地 Ollama 量化 BGE-M3（`http://127.0.0.1:11434/api/embed`）或在 Backend 进程内加载 BGE-M3（进程内加载时只加载一次），不额外引入远程第三方 Embedding 服务。
 - 可穿戴设备来源限四类，各走各的通道，互相不冒充：华为 Health Kit 官方授权通道（只读取用户授权的基础步数）；小米运动健康云接口（只留 `WearableDataAdapter` 实现与配置项，未配置时不出绑定按钮）；Web Bluetooth 标准设备（只接体重秤 `0x181D`、心率带 `0x180D`、血压计 `0x1810` 三类标准 GATT 服务，只在 Chrome/Edge 桌面与 Android Chrome 上提供，iOS、微信内置浏览器、Firefox 一律隐藏入口，不碰任何厂商私有蓝牙协议）；文件导入（厂商数据副本或导出包，按 measured_at 去重）。华为高階数据（心率、睡眠、血压、体重）需要企业资质，未获审批前不请求、不展示、不伪造。小米拉取的数据标记 `provider=xiaomi`，蓝牙直连标记 `provider=bluetooth`，不得标成 `huawei`；来源与设备台账写 `wearable_devices`，OAuth 令牌仍留 `wearable_bindings`。设备读数一律 `quality_status=pending`，不进入评估快照。华为令牌加密存储，不写日志、不进审计、不回前端；没有 `HUAWEI_CLIENT_ID/SECRET` 时接口返回“未配置”，不生成演示绑定或演示数据。
 
 「不引入 APScheduler」「无后台调度」只约束定时任务，说的是提醒按用户访问时生成、备份交给宿主机；它和「后台管理系统」是两件事，不要拿这条裁掉管理页或管理能力。

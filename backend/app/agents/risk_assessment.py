@@ -71,16 +71,33 @@ CHAT_FALLBACK = (
 )
 
 
-async def chat(text: str, llm: LLMClient | None = None) -> str:
-    """闲聊与能力询问。不检索，也不落任何业务数据。
+_CHAT_THANKS = (
+    "不客气。有新的身体指标、计划调整或健康问题，随时直接发给我。"
+)
+_CHAT_CLOSING = (
+    "好的，有需要随时告诉我。如果你想看今天的打卡任务或历史评估报告，直接说一声就行。"
+)
+_CHAT_IDENTITY = (
+    "我是 AlwaysHealthy 健康管理助手。你可以直接发身体指标做五维风险评估、"
+    "让我制定或调整七到三十天的健康计划、查今日打卡和历史报告，或者问健康知识。"
+)
 
-    模型不可用时用固定文案，保证这句话永远有回复——用户发「你好」收到
-    「知识库里没有检索到足够相关的资料」，是这套系统最伤人的一处。
-    """
-    if llm is None or not llm.ready:
-        return CHAT_FALLBACK
-    answer = await llm.try_complete(CHAT_PROMPT, f"用户说：{text[:200]}", temperature=0.6, agent="risk_assessment")
-    return answer or CHAT_FALLBACK
+
+async def chat(text: str, llm: LLMClient | None = None) -> str:
+    """闲聊、礼貌收尾与能力询问。全部走本地固定模板秒回，不调云模型，不检索。"""
+    cleaned = (text or "").strip().lower()
+    if any(word in cleaned for word in ("谢谢", "多谢", "感谢", "辛苦了")):
+        return _CHAT_THANKS
+    if any(word in cleaned for word in ("好的", "好哒", "知道了", "明白", "收到", "不用了", "没事了", "再见", "拜拜", "晚安")):
+        return _CHAT_CLOSING
+    if any(word in cleaned for word in ("你是谁", "你叫什么", "你能做什么", "你会什么", "怎么用", "如何使用")):
+        return _CHAT_IDENTITY
+    return CHAT_FALLBACK
+
+
+def check_output_guard(answer: str, question: str = "") -> str | None:
+    """对外暴露的统一输出安全闸门，拦截处方剂量、越界诊断与急症缺指引。"""
+    return _violates(answer, question)
 
 
 def _audience_label(item) -> str:
@@ -333,6 +350,14 @@ async def consult(
                 temperature=0.4,
                 agent="risk_assessment",
             )
+            if general:
+                reason = _violates(general, question)
+                if reason:
+                    log.warning("consult general answer blocked reason=%s", reason)
+                    general = (
+                        "这个问题涉及用药或急症判断，平台不能给出具体建议。"
+                        "请立即联系医生、药师或拨打 120，由专业人员处理。"
+                    )
         return {
             "answer": general
             or "知识库里没有检索到足够相关的资料，这个问题我不能给出可靠解释。可以换个更具体的描述，或直接咨询医生。",
@@ -426,7 +451,12 @@ async def assess(
             )
             refined = await llm.try_complete(SYSTEM_PROMPT, prompt, temperature=0.2, agent="risk_assessment")
             if refined:
-                explanation = refined.strip()
+                candidate = refined.strip()
+                reason = _violates(candidate, "")
+                if reason:
+                    log.warning("assess explanation blocked dimension=%s reason=%s", dimension, reason)
+                else:
+                    explanation = candidate
         data["explanation"] = explanation
 
     digest = hashlib.sha1("|".join(sorted(knowledge_parts)).encode()).hexdigest()[:12]

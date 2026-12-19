@@ -176,6 +176,11 @@ async function addHistory() {
     code = CUSTOM_PREFIX + spoken
     label = spoken
   }
+  const targetText = history.value.history_type === 'family' ? '家族' : '本人'
+  const condText = label || conditions.find((c) => c.code === code)?.label || code
+  if (!window.confirm(`确认将「${targetText} · ${condText}」写入既往史？既往史会直接影响后续健康风险评估。`)) {
+    return
+  }
   historyBusy.value = true
   try {
     await profileApi.addHistory({
@@ -421,7 +426,7 @@ onMounted(load)
           </li>
         </ul>
         <p class="mt-2 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-          授权与撤回都会留记录，撤回不影响历史报告的查阅
+          基础对话、评估与指标录入可在未单独留痕时直接使用；此处用于显式记录你的授权偏好与变更日志，撤回不影响历史报告的查阅
         </p>
         <details v-if="consents.length" class="mt-2">
           <summary class="cursor-pointer text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">

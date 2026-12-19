@@ -37,6 +37,8 @@ const reminders = useReminderStore()
 const router = useRouter()
 const route = useRoute()
 const plans = ref<PlanSummary[]>([])
+// 待确认与草稿计划单列展示，聊天里生成的待确认方案在健康管理页也能直接打开、确认或作废
+const pendingPlans = ref<PlanSummary[]>([])
 // 主列表只装还能执行的计划；已取消与已归档的落到 historyPlans，
 // 由「历史计划」折叠区单独展示，不占主列表的位置
 const historyPlans = ref<PlanSummary[]>([])
@@ -347,19 +349,20 @@ async function load(preferId?: string) {
     // 分两次请求而不是本地过滤，是因为后端默认就把隐藏状态滤掉了，
     // 拿回来再筛等于让列表接口白算一遍。
     const [main, history] = await Promise.all([planApi.list(), planApi.list(true)])
-    // 健康管理主列表只显示已生效（执行中）或已暂停的计划；待确认/草稿计划在智能助手里确认后再进入
+    // 健康管理主列表展示执行中与已暂停计划；待确认/草稿计划单列展示，方便直接确认或放弃
     plans.value = main.filter((item) => item.status === 'active' || item.status === 'paused')
+    pendingPlans.value = main.filter((item) => item.status === 'pending_review' || item.status === 'draft')
     historyPlans.value = history.filter((item) => ['completed', 'cancelled', 'superseded'].includes(item.status))
-    // 从提醒中心或聊天卡片带 plan 参数进来时优先选中；否则默认选中执行中/已暂停计划，其次历史计划
+    // 从提醒中心或聊天卡片带 plan 参数进来时优先选中；否则默认选中执行中/已暂停计划，其次待确认草稿，再其次历史计划
     const wanted = preferId || (typeof route.query.plan === 'string' ? route.query.plan : '')
-    const all = [...plans.value, ...historyPlans.value]
+    const all = [...plans.value, ...pendingPlans.value, ...historyPlans.value]
     const allRaw = [...main, ...history]
     const target =
       wanted && allRaw.some((item) => item.id === wanted)
         ? wanted
         : selected.value && all.some((item) => item.id === selected.value?.id)
           ? selected.value.id
-          : plans.value[0]?.id || historyPlans.value[0]?.id
+          : plans.value[0]?.id || pendingPlans.value[0]?.id || historyPlans.value[0]?.id
     selected.value = target ? await planApi.detail(target) : null
     shiftStart.value = selected.value?.start_date || ''
     shiftReason.value = ''
@@ -535,8 +538,9 @@ async function adjust() {
     await planApi.adjust(selected.value.id, adjustReason.value.trim())
     adjustReason.value = ''
     closeDialog()
-    toast.success('已生成新版本草稿')
+    toast.success('已生成调整版本草稿，请确认后生效')
     await load(selected.value.id)
+    if (selected.value?.pending_version) pendingOpen.value = true
   } catch (error) {
     toast.error(error instanceof Error ? error.message : '调整失败')
   } finally {
@@ -786,6 +790,7 @@ async function checkin(task: Task, status: 'completed' | 'partial' | 'skipped') 
     // 打卡地图上昨天仍是 0，今天平白多出一条，周期完成率也是错的
     await planApi.checkin(task.id, status, feedback, task.scheduled_date)
     feedbackTask.value = ''
+    toast.success(status === 'completed' ? '已完成打卡' : status === 'partial' ? '已记录为部分完成' : '已标记跳过')
     await load(selected.value?.id)
   } catch (error) {
     toast.error(error instanceof Error ? error.message : '打卡失败')
@@ -876,6 +881,33 @@ onUnmounted(() => {
               </p>
             </div>
           </div>
+        </div>
+      </div>
+    </section>
+
+    <section v-if="pendingPlans.length" class="glass card-pad-sm" data-testid="pending-plans-section">
+      <div class="mb-2 flex items-center justify-between gap-2">
+        <span class="text-[11px] font-medium" :style="{ color: 'var(--color-text-tertiary)' }">
+          待确认草稿（{{ pendingPlans.length }} 份 · 确认后生效）
+        </span>
+      </div>
+      <div class="plan-tabs scroll-thin flex gap-2.5 overflow-x-auto pb-0.5">
+        <div
+          v-for="item in pendingPlans"
+          :key="item.id"
+          class="plan-tab shrink-0 rounded-[14px] border px-3.5 py-2.5 transition-all"
+          :class="{ 'is-active': item.id === selected?.id }"
+        >
+          <button class="min-w-0 text-left" type="button" @click="load(item.id)">
+            <span class="flex items-center gap-2">
+              <span class="h-2 w-2 shrink-0 rounded-full" :style="{ background: 'var(--color-warning, #f59e0b)' }" />
+              <span class="max-w-[180px] truncate text-[13px] font-medium">{{ item.title }}</span>
+              <span class="chip chip-muted">{{ planStatusText(item.status) }}</span>
+            </span>
+            <span class="mt-1 block text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+              {{ item.duration_days }} 天 · {{ item.start_date }} 起
+            </span>
+          </button>
         </div>
       </div>
     </section>
@@ -1449,7 +1481,7 @@ onUnmounted(() => {
 
           <section v-if="summary" class="glass card-pad">
             <div class="card-head">
-              <h2 class="card-title">周期总结</h2>
+              <h2 class="card-title">周期累计总结（截至今日）</h2>
               <span class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
                 {{ summary.period_start }} 至 {{ summary.period_end }}
               </span>

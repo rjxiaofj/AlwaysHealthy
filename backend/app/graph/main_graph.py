@@ -32,7 +32,25 @@ def route_after_safety(state: HealthState) -> str:
     return "emergency" if state.get("emergency_triggered") else "supervisor"
 
 
+def route_dispatch(state: HealthState) -> str:
+    intent = state.get("user_intent")
+    mapping = {
+        "read_batch": "read_batch",
+        "health_assessment": "collect",
+        "profile_maintenance": "collect",
+        "consult": "consult",
+        "health_tracking": "track",
+        "report_query": "report_query",
+        "plan_create": "plan_create",
+        "plan_adjust": "adjust",
+        "small_talk": "chat",
+        "synthesize": "synthesizer",
+    }
+    return mapping.get(intent, "synthesizer")
+
+
 def route_intent(state: HealthState) -> str:
+    """兼容旧单测/外部引用：映射到具体执行节点名。"""
     intent = state.get("user_intent")
     mapping = {
         "health_assessment": "collect",
@@ -51,8 +69,11 @@ def route_after_collect(state: HealthState) -> str:
     # 抽到了既往史候选就先去确认卡：condition_code 参与风险判定，AI 不能代用户改口径。
     # 确认完再回到原来的下一步，所以这里只插入一个前置节点，不改主线。
     updates = state.get("history_updates") or {}
-    if updates.get("add") or updates.get("remove"):
+    if updates.get("add") or updates.get("remove") or state.get("ambiguous_history"):
         return "review_history"
+    # 采集阶段已拦截越界值（如 age=17、weight=250）时直接收口，不进 validate
+    if state.get("workflow_status") == "waiting_user":
+        return "end"
     # 档案维护轮（改过敏源、更正资料）落库后直接收口，不追问问卷也不进评估。
     if state.get("user_intent") == "profile_maintenance":
         return "end"
@@ -90,6 +111,8 @@ def route_after_plan_create(state: HealthState) -> str:
 
 
 def route_after_adjust(state: HealthState) -> str:
+    if state.get("workflow_status") == "completed":
+        return "blocked"
     return "validate_plan" if state.get("plan_draft") else "blocked"
 
 
@@ -118,6 +141,9 @@ def build_main_graph(deps: GraphDeps, checkpointer=None):
 
     graph.add_node("safety", partial(nodes.safety_node, deps=deps))
     graph.add_node("supervisor", partial(nodes.supervisor_node, deps=deps))
+    graph.add_node("dispatcher", partial(nodes.dispatcher_node, deps=deps))
+    graph.add_node("read_batch", partial(nodes.read_batch_node, deps=deps))
+    graph.add_node("synthesizer", partial(nodes.synthesizer_node, deps=deps))
     graph.add_node("emergency", partial(nodes.emergency_node, deps=deps))
     graph.add_node("collect", partial(nodes.collect_node, deps=deps))
     graph.add_node("review_history", partial(nodes.review_history_node, deps=deps))
@@ -140,10 +166,12 @@ def build_main_graph(deps: GraphDeps, checkpointer=None):
 
     graph.add_edge(START, "safety")
     graph.add_conditional_edges("safety", route_after_safety, {"emergency": "emergency", "supervisor": "supervisor"})
+    graph.add_edge("supervisor", "dispatcher")
     graph.add_conditional_edges(
-        "supervisor",
-        route_intent,
+        "dispatcher",
+        route_dispatch,
         {
+            "read_batch": "read_batch",
             "collect": "collect",
             "consult": "consult",
             "chat": "chat",
@@ -151,27 +179,29 @@ def build_main_graph(deps: GraphDeps, checkpointer=None):
             "report_query": "report_query",
             "adjust": "adjust",
             "plan_create": "plan_create",
+            "synthesizer": "synthesizer",
         },
     )
+    graph.add_edge("read_batch", "dispatcher")
     graph.add_conditional_edges(
         "collect",
         route_after_collect,
-        {"end": END, "validate": "validate", "review_history": "review_history"},
+        {"end": "dispatcher", "validate": "validate", "review_history": "review_history"},
     )
     graph.add_conditional_edges(
         "review_history",
         route_after_history,
-        {"end": END, "validate": "validate"},
+        {"end": "dispatcher", "validate": "validate"},
     )
     graph.add_conditional_edges(
         "validate",
         route_after_validate,
-        {"blocked": END, "review": "review_profile", "assess": "assess"},
+        {"blocked": "dispatcher", "review": "review_profile", "assess": "assess"},
     )
     graph.add_conditional_edges(
         "review_profile",
         route_after_profile_review,
-        {"blocked": END, "collect": "collect", "review_profile": "review_profile", "assess": "assess"},
+        {"blocked": "dispatcher", "collect": "collect", "review_profile": "review_profile", "assess": "assess"},
     )
     graph.add_edge("assess", "intervene")
     graph.add_edge("intervene", "plan")
@@ -179,30 +209,31 @@ def build_main_graph(deps: GraphDeps, checkpointer=None):
     graph.add_conditional_edges(
         "validate_plan",
         route_after_plan_validation,
-        {"blocked": END, "review_plan": "review_plan"},
+        {"blocked": "dispatcher", "review_plan": "review_plan"},
     )
     graph.add_conditional_edges(
         "review_plan",
         route_after_plan_review,
-        {"blocked": END, "plan": "plan", "final_check": "final_check", "finish_plan": "finish_plan"},
+        {"blocked": "dispatcher", "plan": "plan", "final_check": "final_check", "finish_plan": "finish_plan"},
     )
     graph.add_conditional_edges(
         "final_check",
         route_after_final_check,
         {"emergency": "emergency", "report": "report"},
     )
-    graph.add_conditional_edges("plan_create", route_after_plan_create, {"validate_plan": "validate_plan", "blocked": END})
+    graph.add_conditional_edges("plan_create", route_after_plan_create, {"validate_plan": "validate_plan", "blocked": "dispatcher"})
     graph.add_conditional_edges(
         "adjust",
         route_after_adjust,
-        {"validate_plan": "validate_plan", "blocked": END},
+        {"validate_plan": "validate_plan", "blocked": "dispatcher"},
     )
-    graph.add_edge("finish_plan", END)
-    graph.add_edge("report", END)
-    graph.add_edge("consult", END)
-    graph.add_edge("chat", END)
-    graph.add_edge("track", END)
-    graph.add_edge("report_query", END)
+    graph.add_edge("finish_plan", "dispatcher")
+    graph.add_edge("report", "dispatcher")
+    graph.add_edge("consult", "dispatcher")
+    graph.add_edge("chat", "dispatcher")
+    graph.add_edge("track", "dispatcher")
+    graph.add_edge("report_query", "dispatcher")
+    graph.add_edge("synthesizer", END)
     graph.add_edge("emergency", END)
 
     return graph.compile(checkpointer=checkpointer)

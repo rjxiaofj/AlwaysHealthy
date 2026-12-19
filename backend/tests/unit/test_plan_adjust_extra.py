@@ -22,7 +22,7 @@ def test_supervisor_does_not_overmatch_daily_life_questions():
 
     assert supervisor.detect("每天应该睡多久") == "consult"
     assert supervisor.detect("我每天都很累") == "consult"
-    assert supervisor.detect("高血压怎么办") == "assessment"
+    assert supervisor.detect("高血压怎么办") == "consult"
 
 
 def test_apply_adjustment_syncs_completion_criteria_when_title_changes() -> None:

@@ -41,6 +41,8 @@ def validate(snapshot: dict[str, Any], age_known: bool = True) -> dict[str, Any]
 
     if snapshot.get("fasting_glucose") is not None and not snapshot.get("glucose_fasting_confirmed"):
         warnings.append("血糖未标记为空腹，进食状态会明显影响结果解释")
+    if snapshot.get("weight_kg") is not None and float(snapshot["weight_kg"]) > 200:
+        warnings.append("体重超过 200 公斤，请确认单位是否为公斤而非斤")
 
     phq9 = snapshot.get("phq9_score")
     if phq9 is not None and not 0 <= phq9 <= 27:

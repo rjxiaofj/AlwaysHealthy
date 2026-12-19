@@ -1,7 +1,12 @@
+import asyncio
+import json
 import re
 from typing import Any
 
+from app.core.logging import get_logger
 from app.tools.risk_engine.engine import INDICATOR_LABELS
+
+log = get_logger(__name__)
 
 # 只抽取能落到结构化字段的表达，抽不到就问，不猜
 # 连接词容许口语插入：用户纠错时会说「体重其实是92」「身高其实178」「腰围是100」
@@ -22,6 +27,8 @@ _RULES: list[tuple[str, re.Pattern[str], Any]] = [
 ]
 
 _BP = re.compile(r"(?:血压|高压)\s*(\d{2,3})\s*[/／]\s*(\d{2,3})")
+_SBP = re.compile(r"(?:收缩压|高压)\s*(?:是|为|：|:)?\s*(\d{2,3})")
+_DBP = re.compile(r"(?:舒张压|低压)\s*(?:是|为|：|:)?\s*(\d{2,3})")
 _GLUCOSE = re.compile(r"(?:空腹血糖|血糖)\s*(\d{1,2}(?:\.\d)?)")
 
 # 没写「体重」二字时的兜底：「我92公斤」
@@ -61,6 +68,13 @@ def extract(text: str) -> dict[str, Any]:
     if bp:
         found["systolic_bp"] = int(bp.group(1))
         found["diastolic_bp"] = int(bp.group(2))
+    else:
+        sbp = _SBP.search(text)
+        dbp = _DBP.search(text)
+        if sbp:
+            found["systolic_bp"] = int(sbp.group(1))
+        if dbp:
+            found["diastolic_bp"] = int(dbp.group(1))
 
     glucose = _GLUCOSE.search(text)
     if glucose:
@@ -142,12 +156,24 @@ def follow_up_questions(snapshot: dict[str, Any], limit: int = 3) -> list[str]:
     return asked
 
 
+_PROFILE_FIELD_LABELS = {
+    "age": "年龄",
+    "sex": "性别",
+    "height_cm": "身高",
+    "weight_kg": "体重",
+    "waist_cm": "腰围",
+    "sleep_hours": "睡眠时长",
+    "exercise_days": "每周运动天数",
+    "sedentary_hours": "每日久坐时长",
+}
+
+
 def describe_captured(extracted: dict[str, Any]) -> str:
     if not extracted:
         return "这一轮没有提取到可结构化的健康数据。"
     parts = []
     for key, value in extracted.items():
-        label = INDICATOR_LABELS.get(key, key)
+        label = INDICATOR_LABELS.get(key) or _PROFILE_FIELD_LABELS.get(key) or key
         if isinstance(value, bool):
             value = "是" if value else "否"
         parts.append(f"{label} {value}")
@@ -305,25 +331,47 @@ _HISTORY_BREAK = set(" \t\n\u3000，,。.；;、！!？?的了是在有和与及
 _SELF_MARKS = ("本人", "我自己", "我本人")
 
 
+# 病名往右延展时遇到动作/归档词也立即停，防止「高血压记进家族史」「糖尿病写入档案」把动作词吞进病名
+_HISTORY_TAIL_STOP = (
+    "记进", "记到", "记录", "记入", "写入", "写进", "加到", "加入",
+    "存到", "存入", "放到", "放入", "移出", "移除", "删掉", "删除",
+    "去掉", "取消", "档案", "家族", "病史", "帮我", "给我", "请",
+)
+
+# 病名之后同一分句内的家族去向词（「帮我把高血压记进家族史」）
+_FAMILY_AFTER_MARKS = ("家族", "家庭", "父母", "家里", "直系")
+
+
 # 分句符。家族线索只在同一个分句内有效：「我家族里有糖尿病，我脂肪肝」里的
 # 「家族」不能管到后半句的「脂肪肝」
 _CLAUSE_BREAK = re.compile(r"[，,。.；;！!？?\n]")
 
 
-def _history_type_of(text: str, start: int) -> str:
-    """看命中的病名之前有没有家族线索，区分本人还是家族。
+def _history_type_of(text: str, start: int, end: int | None = None) -> str:
+    """看命中的病名同分句前后有没有家族线索，区分本人还是家族。
 
-    只看同一个分句内的前文，且不超过 14 个字符。跨分句往后找会把
-    「我爸有高血压，我前段时间查出脂肪肝」里的脂肪肝也判成家族项。
+    只看同一个分句内前后各 14 个字符：
+    - 「我爸有高血压」→ 前文命中「爸」→ family；
+    - 「帮我把高血压记进家族史」→ 后文命中「家族」→ family；
+    - 跨分句不穿透：「我爸有高血压，我前段时间查出脂肪肝」里的脂肪肝仍判 personal。
     """
-    window = text[max(0, start - 14) : start]
-    pieces = _CLAUSE_BREAK.split(window)
-    window = pieces[-1] if pieces else window
+    before_raw = text[max(0, start - 14) : start]
+    before_pieces = _CLAUSE_BREAK.split(before_raw)
+    before = before_pieces[-1] if before_pieces else before_raw
+
+    after_start = start if end is None else end
+    after_raw = text[after_start : after_start + 14]
+    after_pieces = _CLAUSE_BREAK.split(after_raw)
+    after = after_pieces[0] if after_pieces else after_raw
+
     for mark in _SELF_MARKS:
-        if mark in window:
+        if mark in before or mark in after:
             return "personal"
     for mark in _FAMILY_MARKS:
-        if mark in window:
+        if mark in before:
+            return "family"
+    for mark in _FAMILY_AFTER_MARKS:
+        if mark in after:
             return "family"
     return "personal"
 
@@ -336,8 +384,10 @@ def _history_extend(text: str, end: int) -> int:
     """
     index = end
     while index < len(text) and "\u4e00" <= text[index] <= "\u9fa5" and text[index] not in _HISTORY_BREAK:
-        # 痊愈词是句子层面的，不属于病名：「脂肪肝好了」不能延展成「脂肪肝好」
+        # 痊愈词与归档动作词是句子层面的，不属于病名：「脂肪肝好了」「高血压记进家族史」到此为止
         if any(text.startswith(word, index) for word in _HISTORY_CURE):
+            break
+        if any(text.startswith(word, index) for word in _HISTORY_TAIL_STOP):
             break
         index += 1
     return index
@@ -381,11 +431,20 @@ def extract_histories(text: str) -> dict[str, list[dict[str, str]]]:
     condition_code 是直接可落库的值：规范名落标准编码，其余落 custom:<原话>；
     condition_label 只在自定义条目上有值，就是用户说的那个病名。
     """
-    from app.tools.histories import CUSTOM_PREFIX, HISTORY_ALIASES, HISTORY_CODES
+    from app.tools.histories import CUSTOM_PREFIX, HISTORY_ALIASES, HISTORY_CODES, suggest_normalize
 
     found: dict[str, list[dict[str, str]]] = {"add": [], "remove": []}
     if not (text or "").strip():
         return found
+
+    # 按子句切分并剔除疑问/科普/讲解型子句：
+    # 1. 「不用看今天任务，帮我查报告，再给我讲讲高血压」中「再给我讲讲高血压」被跳过，不误弹病史卡；
+    # 2. 「我爸有高血压，另外说说糖尿病的危害」中前者正常抽取、后者跳过，互不误伤。
+    clauses = [c.strip() for c in re.split(r"[，,。！？!?;；\n]+", text) if c.strip()]
+    eligible_clauses = [c for c in clauses if not _HISTORY_QUESTION.search(c)]
+    if not eligible_clauses:
+        return found
+    text = "，".join(eligible_clauses)
 
     table = _history_name_table()
     spans: list[tuple[int, int, str]] = []
@@ -408,17 +467,21 @@ def extract_histories(text: str) -> dict[str, list[dict[str, str]]]:
 
     for start, hit_end, end, name in sorted(taken, key=lambda item: item[0]):
         spoken = text[start:end].strip()
-        history_type = _history_type_of(text, start)
+        history_type = _history_type_of(text, start, end)
 
-        standard = table.get(name)
-        if standard and spoken == name:
-            code, label, suggested = standard, "", ""
+        # 手术史（如「肾结石手术」）不归成当前患病，也不附带疾病规范名建议
+        if spoken.endswith("手术"):
+            code, label, suggested = CUSTOM_PREFIX + spoken, spoken, ""
         else:
-            # 表里有规范名，用户说的是另一种说法：原话落 custom，另给建议
-            code = CUSTOM_PREFIX + spoken
-            label = spoken
-            alias_code = HISTORY_ALIASES.get(name) or standard or ""
-            suggested = alias_code
+            standard = table.get(name)
+            if standard and spoken == name:
+                code, label, suggested = standard, "", ""
+            else:
+                # 表里有规范名，用户说的是另一种说法：原话落 custom，另给建议
+                code = CUSTOM_PREFIX + spoken
+                label = spoken
+                alias_code = HISTORY_ALIASES.get(name) or standard or ""
+                suggested = alias_code
         item = {
             "history_type": history_type,
             "condition_code": code,
@@ -436,5 +499,217 @@ def extract_histories(text: str) -> dict[str, list[dict[str, str]]]:
     found["add"] = [
         item for item in found["add"] if f"{item['history_type']}:{item['condition_code']}" not in removed
     ]
+
+    # 二级抽取：表外常见病句式规则（0 成本）。只补未被预置表覆盖到的片段，
+    # 排除疑问句与一过性小症状，落 custom:<原话> 并经确认卡确认。
+    if not _HISTORY_QUESTION.search(text):
+        covered = [(start, end) for start, _, end, _ in taken]
+        existing_codes = {
+            f"{item['history_type']}:{item['condition_code']}"
+            for bucket in (found["add"], found["remove"])
+            for item in bucket
+        }
+        for match in _OOT_HISTORY_PATTERN.finditer(text):
+            raw_name = match.group(1).strip()
+            name_start = match.start(1)
+            name_end = match.end(1)
+            if any(name_start < c_end and name_end > c_start for c_start, c_end in covered):
+                continue
+            cleaned = _clean_oot_disease(raw_name)
+            if not cleaned:
+                continue
+            history_type = _history_type_of(text, name_start, name_end)
+            code = CUSTOM_PREFIX + cleaned
+            key = f"{history_type}:{code}"
+            if key in existing_codes:
+                continue
+            existing_codes.add(key)
+            # 手术史（如「肾结石手术」）不给疾病规范名建议，避免把手术史误记成「目前患病」
+            suggestion = None if cleaned.endswith("手术") else suggest_normalize(cleaned)
+            item = {
+                "history_type": history_type,
+                "condition_code": code,
+                "condition_label": cleaned,
+                "suggested_code": suggestion["code"] if suggestion else "",
+                "suggested_label": suggestion["label"] if suggestion else "",
+            }
+            if _history_removed(text, name_start, name_end):
+                found["remove"].append(item)
+            else:
+                found["add"].append(item)
+
     return found
+
+
+_HISTORY_QUESTION = re.compile(
+    r"(?:讲讲|说说|聊聊|谈谈|讲一下|说一下|聊一下|介绍|科普|解释|说明|查一下|查查|想知道|想了解|了解一下|"
+    r"注意事项|危害|原因|症状|预防|"
+    r"怎么办|怎么治|怎么吃|怎么看|如何|能不能|可以吗|是不是|正常吗|严重吗|是什么|吃什么|不能吃|能吃|什么|"
+    r"诊断证明|开个证明|吗|呢|？|\?)"
+)
+_OOT_DISEASE_SUFFIXES = (
+    "炎", "病", "症", "结石", "息肉", "囊肿", "增生", "结节", "溃疡",
+    "疹", "瘤", "癌", "突出", "梗", "衰", "亢", "减", "藓", "积水", "反流", "糜烂", "痛", "手术",
+)
+_OOT_TRANSIENT = {
+    "感冒", "发烧", "发热", "咳嗽", "流鼻涕", "上火", "拉肚子", "腹泻",
+    "着凉", "嗓子疼", "喉咙痛", "头痛", "头疼", "肚子疼", "胃疼", "牙疼", "失眠",
+}
+_OOT_HISTORY_PATTERN = re.compile(
+    r"(?:得了|患了|患有|查出|确诊了?|诊断为|体检发现|检查出|做过)\s*(?:了|有)?\s*([\u4e00-\u9fa5]{2,12})"
+)
+_HISTORY_LLM_CUES = ("得了", "患了", "患有", "确诊", "查出", "诊断", "病史", "医生说", "医院说", "体检发现", "做过", "手术")
+
+_HISTORY_LLM_SYSTEM = (
+    "你是健康档案病史抽取器。只从用户原话中提取明确陈述的本人或家族疾病或手术史名称，输出 JSON 数组，不要解释。\n"
+    '格式：[{"history_type":"personal或family","name":"原话中的病名或手术名","action":"add或remove"}]\n'
+    "规则：\n"
+    "1. name 必须是用户原话中逐字出现的子串（2到16个字），严禁改写或脑补。\n"
+    "2. 排除一过性小症状（如感冒、发烧、咳嗽、拉肚子）和纯提问。\n"
+    "3. 没有明确病史或手术史陈述时返回 []。"
+)
+
+
+def _clean_oot_disease(raw: str) -> str:
+    name = (raw or "").strip()
+    for sep in _HISTORY_BREAK:
+        if sep in name:
+            name = name.split(sep, 1)[0]
+    for cure in _HISTORY_CURE:
+        if name.endswith(cure):
+            name = name[: -len(cure)]
+    name = name.strip()
+    if len(name) < 2 or len(name) > 12:
+        return ""
+    if name in _OOT_TRANSIENT or name in _AMBIGUOUS_ORGAN_TERMS:
+        return ""
+    if not any(name.endswith(sfx) for sfx in _OOT_DISEASE_SUFFIXES):
+        return ""
+    return name
+
+
+_AMBIGUOUS_ORGAN_TERMS: dict[str, str] = {
+    "结石": "例如：肾结石、胆结石、输尿管结石",
+    "结节": "例如：甲状腺结节、肺结节、乳腺结节",
+    "息肉": "例如：胆囊息肉、胃息肉、肠息肉",
+    "囊肿": "例如：肝囊肿、肾囊肿、卵巢囊肿",
+    "增生": "例如：乳腺增生、前列腺增生",
+    "溃疡": "例如：胃溃疡、十二指肠溃疡、口腔溃疡",
+}
+_ORGAN_PREFIX_CHARS = set("肾胆肝肺胃肠脑心鼻咽喉耳眼口舌牙皮骨腰颈胸乳子宫卵巢前列腺膀胱尿输尿管甲状腺胰脾食管")
+
+
+def detect_ambiguous_history(text: str) -> dict[str, str] | None:
+    """识别无部位限定的歧义病名（如「我得了结石」「体检有结节」），用于弹补齐确认卡而非盲猜。"""
+    raw = (text or "").strip().rstrip("。！？!?，,；; ")
+    if not raw or _HISTORY_QUESTION.search(raw):
+        return None
+    if extract_histories(raw)["add"] or extract_histories(raw)["remove"]:
+        return None
+    for term, examples in _AMBIGUOUS_ORGAN_TERMS.items():
+        idx = raw.find(term)
+        if idx == -1:
+            continue
+        prefix = raw[max(0, idx - 3) : idx]
+        if any(ch in _ORGAN_PREFIX_CHARS for ch in prefix):
+            continue
+        return {
+            "term": term,
+            "placeholder": examples,
+            "message": f"你提到有「{term}」，请问具体是哪个部位的{term}？补充后会为你准确记录到档案",
+        }
+    return None
+
+
+def _clean_l2_spoken(raw: str) -> str:
+    text = re.sub(r"[。！？!?，,；;\s]+", "", raw or "").strip()
+    for prefix in ("我最近", "最近", "我以前", "以前", "我查出", "查出", "我得了", "得了", "我有", "我"):
+        if text.startswith(prefix) and len(text) > len(prefix) + 1:
+            text = text[len(prefix) :]
+            break
+    return text.rstrip("了呀呢吧")[:16] or (raw or "").strip()[:16]
+
+
+async def extract_histories_with_llm(
+    text: str, llm: Any = None, *, force_llm: bool = False
+) -> dict[str, list[dict[str, str]]]:
+    """三级病史抽取：先走预置表与句式规则，未命中且有线索（或已确认是档案维护轮）时按需调轻量 LLM。"""
+    from app.tools.histories import CUSTOM_PREFIX, suggest_normalize
+
+    base = extract_histories(text)
+    if base["add"] or base["remove"]:
+        return base
+    raw = (text or "").strip().rstrip("。！？!?，,；; ")
+    if not raw or _HISTORY_QUESTION.search(raw):
+        return base
+    # 无部位限定的歧义病名（如「我得了结石」）直接弃权，交由补齐确认卡让用户明确部位
+    if detect_ambiguous_history(raw) is not None:
+        return base
+    # 过敏陈述走独立过敏源通道，不进病史 LLM 抽取，避免「对花生过敏」重复落成 personal 病史
+    allergens = extract_allergens(raw)
+    if (allergens["add"] or allergens["remove"]) and not any(cue in raw for cue in _HISTORY_LLM_CUES):
+        return base
+    # L2 语义召回：BGE-M3 病名概念库近邻匹配（如「肾里有石头」「腰子长结石」），
+    # 设相似度下限与间隔门槛；命中后仍落 custom:<原话> + suggested_code，由用户确认卡决定。
+    if "手术" not in raw:
+        try:
+            from app.tools.disease_semantic import recall_disease_concept
+
+            hit = await recall_disease_concept(raw)
+        except Exception:  # noqa: BLE001
+            hit = None
+        if hit is not None:
+            history_type = _history_type_of(raw, len(raw) // 2)
+            action = "remove" if _history_removed(raw, 0, len(raw)) else "add"
+            spoken = _clean_l2_spoken(raw)
+            base[action].append(
+                {
+                    "history_type": history_type,
+                    "condition_code": CUSTOM_PREFIX + spoken,
+                    "condition_label": spoken,
+                    "suggested_code": hit["code"],
+                    "suggested_label": hit["label"],
+                }
+            )
+            return base
+
+    if not force_llm and not any(cue in raw for cue in _HISTORY_LLM_CUES):
+        return base
+    if llm is None or not getattr(llm, "ready", False):
+        return base
+
+    try:
+        reply = await asyncio.wait_for(
+            llm.complete(_HISTORY_LLM_SYSTEM, raw[:400], temperature=0, agent="data_collector"),
+            timeout=6,
+        )
+        cleaned = re.sub(r"^```(?:json)?", "", (reply or "").strip()).strip()
+        cleaned = re.sub(r"```$", "", cleaned).strip()
+        parsed = json.loads(cleaned)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("history llm extract failed: %s", exc)
+        return base
+
+    if not isinstance(parsed, list):
+        return base
+
+    for entry in parsed[:5]:
+        if not isinstance(entry, dict):
+            continue
+        name = str(entry.get("name") or "").strip()
+        # 硬护栏：必须是用户原话精确子串，防模型脑补或被注入改写
+        if not name or len(name) < 2 or len(name) > 16 or name not in raw or name in _OOT_TRANSIENT:
+            continue
+        history_type = "family" if entry.get("history_type") == "family" else "personal"
+        action = "remove" if entry.get("action") == "remove" else "add"
+        suggestion = suggest_normalize(name)
+        item = {
+            "history_type": history_type,
+            "condition_code": CUSTOM_PREFIX + name,
+            "condition_label": name,
+            "suggested_code": suggestion["code"] if suggestion else "",
+            "suggested_label": suggestion["label"] if suggestion else "",
+        }
+        base[action].append(item)
+    return base
 

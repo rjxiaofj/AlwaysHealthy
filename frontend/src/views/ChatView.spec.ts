@@ -1128,3 +1128,194 @@ describe('两张卡片宽度一致', () => {
     expect(confirmCard.className).toContain('flex-1')
   })
 })
+
+describe('智能体执行动画列表', () => {
+  it('任务执行中展开并显示小圆圈加载动画与参与智能体，任务结束后自动折叠并停止动画', async () => {
+    const gate = deferred()
+    mocks.streamMessage.mockImplementation(
+      async (_id: string, _content: string, onEvent: (event: string, data: Record<string, unknown>) => void) => {
+        onEvent('node_progress', { node: 'safety', message: '正在进行安全检查' })
+        onEvent('node_progress', { node: 'supervisor', message: '正在识别你的意图' })
+        await gate.promise
+        onEvent('node_progress', { node: 'consult', message: '正在检索健康资料' })
+      },
+    )
+    mocks.messages.mockResolvedValue([
+      { id: 'm1', role: 'user', content: '糖尿病有什么危害', message_type: 'text', meta: {}, created_at: '' },
+      { id: 'm2', role: 'assistant', content: '长期血糖控制不佳会增加并发症风险。', message_type: 'text', meta: {}, created_at: '' },
+    ])
+
+    const { wrapper } = await mountChat()
+    await sendMessage(wrapper, '糖尿病有什么危害')
+
+    // 执行过程中自动展开，展示参与的智能体与小圆圈加载动画
+    expect(wrapper.find('[data-testid="agent-trace-panel"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="agent-trace-list"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="agent-trace-spinner"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="agent-trace-step-spinner"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('安全与急症智能体')
+    expect(wrapper.text()).toContain('总调度智能体')
+
+    // 任务结束后自动折叠，所有加载动画停止
+    gate.resolve()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agent-trace-panel"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="agent-trace-list"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="agent-trace-spinner"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="agent-trace-step-spinner"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('3 个智能体参与')
+
+    // 用户手动点击可展开查看已完成的静态列表，依然不出现加载动画
+    await wrapper.find('[data-testid="agent-trace-toggle"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agent-trace-list"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="agent-trace-spinner"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('健康咨询与干预智能体')
+  })
+
+  it('多轮对话各自保留已完成的折叠轨迹，不被新一轮覆盖', async () => {
+    mocks.streamMessage.mockImplementationOnce(
+      async (_id: string, _content: string, onEvent: (event: string, data: Record<string, unknown>) => void) => {
+        onEvent('node_progress', { node: 'safety' })
+        onEvent('node_progress', { node: 'consult' })
+      },
+    )
+    mocks.messages.mockResolvedValueOnce([]).mockResolvedValueOnce([
+      { id: 'u1', role: 'user', content: '第一问', message_type: 'text', meta: {}, created_at: '' },
+      { id: 'a1', role: 'assistant', content: '第一答', message_type: 'text', meta: {}, created_at: '' },
+    ])
+
+    const { wrapper } = await mountChat()
+    await sendMessage(wrapper, '第一问')
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid="agent-trace-panel"]')).toHaveLength(1)
+
+    mocks.streamMessage.mockImplementationOnce(
+      async (_id: string, _content: string, onEvent: (event: string, data: Record<string, unknown>) => void) => {
+        onEvent('node_progress', { node: 'safety' })
+        onEvent('node_progress', { node: 'supervisor' })
+        onEvent('node_progress', { node: 'chat' })
+      },
+    )
+    mocks.messages.mockResolvedValueOnce([
+      { id: 'u1', role: 'user', content: '第一问', message_type: 'text', meta: {}, created_at: '' },
+      { id: 'a1', role: 'assistant', content: '第一答', message_type: 'text', meta: {}, created_at: '' },
+      { id: 'u2', role: 'user', content: '第二问', message_type: 'text', meta: {}, created_at: '' },
+      { id: 'a2', role: 'assistant', content: '第二答', message_type: 'text', meta: {}, created_at: '' },
+    ])
+
+    await sendMessage(wrapper, '第二问')
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid="agent-trace-panel"]')).toHaveLength(2)
+  })
+
+  it('run_error 时轨迹面板显示执行中断而非已完成协作', async () => {
+    mocks.streamMessage.mockImplementation(
+      async (_id: string, _content: string, onEvent: (event: string, data: Record<string, unknown>) => void) => {
+        onEvent('node_progress', { node: 'safety' })
+        onEvent('run_error', { code: 'GRAPH_EXECUTION_ERROR', message: '工作流执行失败，请稍后重试' })
+      },
+    )
+
+    const { wrapper } = await mountChat()
+    await sendMessage(wrapper, '查询健康追踪')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="agent-trace-fail-badge"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('智能体执行中断')
+    expect(wrapper.text()).toContain('工作流执行失败，请稍后重试')
+    expect(wrapper.text()).not.toContain('已完成智能体协作')
+  })
+
+  it('首轮仅弹出确认卡无可见助手消息时，发送下一轮后首轮轨迹仍保留', async () => {
+    mocks.streamMessage.mockImplementationOnce(
+      async (_id: string, _content: string, onEvent: (event: string, data: Record<string, unknown>) => void) => {
+        onEvent('node_progress', { node: 'safety' })
+        onEvent('node_progress', { node: 'collect' })
+        onEvent('confirmation_required', {
+          run_id: 'r1',
+          approval_type: 'profile',
+          message: '请确认以上健康信息是否准确',
+          summary: { age: 35, sex: 'male', systolic_bp: 120, diastolic_bp: null },
+        })
+      },
+    )
+    mocks.messages.mockResolvedValueOnce([]).mockResolvedValueOnce([
+      { id: 'u1', role: 'user', content: '帮我看看健康评估', message_type: 'text', meta: {}, created_at: '' },
+      { id: 'c1', role: 'assistant', content: '确认卡文案', message_type: 'confirm', meta: {}, created_at: '' },
+    ])
+
+    const { wrapper } = await mountChat()
+    await sendMessage(wrapper, '帮我看看健康评估')
+    await flushPromises()
+
+    // 确认卡单边血压不拼接 null
+    expect(wrapper.text()).toContain('收缩压 120 mmHg')
+    expect(wrapper.text()).not.toContain('120/null')
+    expect(wrapper.findAll('[data-testid="agent-trace-panel"]')).toHaveLength(1)
+
+    mocks.streamMessage.mockImplementationOnce(
+      async (_id: string, _content: string, onEvent: (event: string, data: Record<string, unknown>) => void) => {
+        onEvent('node_progress', { node: 'safety' })
+        onEvent('node_progress', { node: 'chat' })
+      },
+    )
+    mocks.messages.mockResolvedValueOnce([
+      { id: 'u1', role: 'user', content: '帮我看看健康评估', message_type: 'text', meta: {}, created_at: '' },
+      { id: 'c1', role: 'assistant', content: '确认卡文案', message_type: 'confirm', meta: {}, created_at: '' },
+      { id: 'u2', role: 'user', content: '谢谢', message_type: 'text', meta: {}, created_at: '' },
+      { id: 'a2', role: 'assistant', content: '不客气', message_type: 'text', meta: {}, created_at: '' },
+    ])
+
+    await sendMessage(wrapper, '谢谢')
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid="agent-trace-panel"]')).toHaveLength(2)
+  })
+
+  it('同一轮提问经确认卡恢复后合并为单张已完成智能体协作卡片，不再上下叠两张', async () => {
+    mocks.streamMessage.mockImplementationOnce(
+      async (_id: string, _content: string, onEvent: (event: string, data: Record<string, unknown>) => void) => {
+        onEvent('node_progress', { node: 'safety' })
+        onEvent('node_progress', { node: 'supervisor' })
+        onEvent('node_progress', { node: 'collect' })
+        onEvent('confirmation_required', {
+          run_id: 'r-hist',
+          approval_type: 'history',
+          message: '检测到家族病史，请确认是否记录',
+          summary: { items: [{ id: 'h1', history_type: 'family', condition_code: 'custom:白血病', condition_label: '白血病' }] },
+        })
+      },
+    )
+    mocks.messages.mockResolvedValueOnce([]).mockResolvedValueOnce([
+      { id: 'u1', role: 'user', content: '我爸有白血病，另外说说糖尿病的危害', message_type: 'text', meta: {}, created_at: '' },
+      { id: 'c1', role: 'assistant', content: '确认卡文案', message_type: 'confirm', meta: {}, created_at: '' },
+    ])
+
+    const { wrapper } = await mountChat()
+    await sendMessage(wrapper, '我爸有白血病，另外说说糖尿病的危害')
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid="agent-trace-panel"]')).toHaveLength(1)
+
+    mocks.streamResume.mockImplementationOnce(
+      async (_runId: string, _payload: unknown, onEvent: (event: string, data: Record<string, unknown>) => void) => {
+        onEvent('node_progress', { node: 'review_history' })
+        onEvent('node_progress', { node: 'consult' })
+      },
+    )
+    mocks.messages.mockResolvedValueOnce([
+      { id: 'u1', role: 'user', content: '我爸有白血病，另外说说糖尿病的危害', message_type: 'text', meta: {}, created_at: '' },
+      { id: 'a1', role: 'assistant', content: '已取消本次病史记录。糖尿病控制不佳会增加并发症风险。', message_type: 'text', meta: {}, created_at: '' },
+    ])
+
+    await wrapper.findAll('button').find((b) => ['不记', '都不记'].includes(b.text().trim()))!.trigger('click')
+    await flushPromises()
+
+    // 一轮提问即使经过确认卡恢复，最终页面上也只保留 1 张协作卡片
+    expect(wrapper.findAll('[data-testid="agent-trace-panel"]')).toHaveLength(1)
+    await wrapper.find('[data-testid="agent-trace-toggle"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('信息采集智能体')
+    expect(wrapper.text()).toContain('健康咨询与干预智能体')
+    expect(wrapper.text()).not.toContain('病史核对智能体')
+  })
+})

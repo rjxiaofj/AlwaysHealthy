@@ -50,7 +50,7 @@ services:
       - "127.0.0.1:8001:8000"
     logging: *default-logging
 
-  # 后端只提供接口，对外映射到宿主机 8087
+  # 后端只提供接口，对外映射到宿主机 8089
   backend:
     build:
       context: ..
@@ -77,15 +77,15 @@ services:
       EMBEDDING_BACKEND: ${EMBEDDING_BACKEND:-bge}
       KNOWLEDGE_DIR: /srv/knowledge
       STORAGE_DIR: /srv/storage
-      # 前端两块入口：8085 用户端、8086 管理员端，都要放行
-      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8085,http://127.0.0.1:8085,http://localhost:8086,http://127.0.0.1:8086}
+      # 前端两块入口：8087 用户端、8088 管理员端，都要放行
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8087,http://127.0.0.1:8087,http://localhost:8088,http://127.0.0.1:8088}
       EMERGENCY_PHONE: ${EMERGENCY_PHONE:-120}
       # 华为 Health Kit。留空则个人信息页显示「未配置」，不发起授权也不生成演示数据。
       # 回调地址必须与华为开发者联盟里登记的一致，默认回后端再跳回用户端
       HUAWEI_CLIENT_ID: ${HUAWEI_CLIENT_ID:-}
       HUAWEI_CLIENT_SECRET: ${HUAWEI_CLIENT_SECRET:-}
-      HUAWEI_REDIRECT_URI: ${HUAWEI_REDIRECT_URI:-http://127.0.0.1:8087/api/v1/wearables/huawei/callback}
-      HUAWEI_FRONTEND_REDIRECT: ${HUAWEI_FRONTEND_REDIRECT:-http://127.0.0.1:8085/profile}
+      HUAWEI_REDIRECT_URI: ${HUAWEI_REDIRECT_URI:-http://127.0.0.1:8089/api/v1/wearables/huawei/callback}
+      HUAWEI_FRONTEND_REDIRECT: ${HUAWEI_FRONTEND_REDIRECT:-http://127.0.0.1:8087/profile}
       HUAWEI_SCOPE: ${HUAWEI_SCOPE:-https://www.huawei.com/healthkit/step.read}
       HUAWEI_API_BASE: ${HUAWEI_API_BASE:-https://health-api.cloud.huawei.com}
       HUAWEI_WAF_COOKIE: ${HUAWEI_WAF_COOKIE:-}
@@ -94,8 +94,8 @@ services:
       # 少一个前端趋势页就显示「未配置」，不出现授权按钮
       XIAOMI_CLIENT_ID: ${XIAOMI_CLIENT_ID:-}
       XIAOMI_CLIENT_SECRET: ${XIAOMI_CLIENT_SECRET:-}
-      XIAOMI_REDIRECT_URI: ${XIAOMI_REDIRECT_URI:-http://127.0.0.1:8087/api/v1/wearables/xiaomi/callback}
-      XIAOMI_FRONTEND_REDIRECT: ${XIAOMI_FRONTEND_REDIRECT:-http://127.0.0.1:8085/trends}
+      XIAOMI_REDIRECT_URI: ${XIAOMI_REDIRECT_URI:-http://127.0.0.1:8089/api/v1/wearables/xiaomi/callback}
+      XIAOMI_FRONTEND_REDIRECT: ${XIAOMI_FRONTEND_REDIRECT:-http://127.0.0.1:8087/trends}
       XIAOMI_API_BASE: ${XIAOMI_API_BASE:-}
       XIAOMI_SCOPE: ${XIAOMI_SCOPE:-}
       # BGE 权重与 Chroma 持久化目录都落在挂载卷，容器重建不丢；默认在 E 盘
@@ -104,6 +104,11 @@ services:
       CHROMA_DIR: /srv/storage/chroma
       # 优先用 ModelScope 下载到卷里的本地权重目录；该目录不存在时回落到 HF 模型名
       BGE_MODEL_PATH: ${BGE_MODEL_PATH:-/srv/model_cache/modelscope/models/BAAI--bge-m3/snapshots/master}
+      # 宿主机 Ollama Embedding（量化版 BGE-M3），容器内通过 host.docker.internal 访问
+      OLLAMA_EMBED_BASE_URL: ${OLLAMA_EMBED_BASE_URL:-http://host.docker.internal:11434}
+      OLLAMA_EMBED_MODEL: ${OLLAMA_EMBED_MODEL:-modelscope.cn/Embedding-GGUF/bge-m3-Q4_K_M-GGUF:latest}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       # 后台知识库要能新建/修改/删除资料，必须可写；只读会让编辑报「资料不存在」
       - ../knowledge:/srv/knowledge
@@ -119,7 +124,7 @@ services:
       redis:
         condition: service_healthy
     ports:
-      - "127.0.0.1:8087:8080"
+      - "127.0.0.1:8089:8080"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health/live', timeout=3)"]
       interval: 15s
@@ -129,21 +134,21 @@ services:
     logging: *default-logging
 
   # 前端独立静态容器：一个容器两个端口
-  #   8085 用户端门户（不含 /admin）
-  #   8086 管理员独立门户（只含 /admin 与 /login）
+  #   8087 用户端门户（不含 /admin）
+  #   8088 管理员独立门户（只含 /admin 与 /login）
   frontend:
     build:
       context: ..
       dockerfile: frontend/Dockerfile
       args:
         # 构建时写死后端源，浏览器从宿主机访问后端要用宿主机地址，不是容器名
-        VITE_API_ORIGIN: ${VITE_API_ORIGIN:-http://127.0.0.1:8087}
+        VITE_API_ORIGIN: ${VITE_API_ORIGIN:-http://127.0.0.1:8089}
     restart: unless-stopped
     depends_on:
       - backend
     ports:
-      - "127.0.0.1:8085:8085"
-      - "127.0.0.1:8086:8086"
+      - "127.0.0.1:8087:8085"
+      - "127.0.0.1:8088:8086"
     logging: *default-logging
 
 volumes:

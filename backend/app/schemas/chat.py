@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Literal
 from uuid import UUID
 
@@ -54,6 +54,8 @@ class HistoryChoiceIn(BaseModel):
 
     id: str = Field(min_length=1, max_length=32)
     choice: Literal["normalized", "verbatim", "drop"]
+    # 允许用户在确认卡上直接纠正「本人病史 / 家族病史」归类
+    history_type: Literal["personal", "family"] | None = None
 
 
 class ResumeIn(BaseModel):
@@ -62,6 +64,8 @@ class ResumeIn(BaseModel):
     business_id: UUID | None = None
     version_id: UUID | None = None
     feedback: str | None = Field(default=None, max_length=500)
+    # approval_type=plan_draft 时用户可选计划开始日期（YYYY-MM-DD），缺省按业务当天
+    start_date: date | None = None
     # approval_type=history 时按条目逐个回传。缺项按 verbatim 处理：宁可原话留一条，
     # 也不能因为前端漏传就悄悄丢掉用户说的病史
     history_choices: list[HistoryChoiceIn] = Field(default_factory=list, max_length=50)

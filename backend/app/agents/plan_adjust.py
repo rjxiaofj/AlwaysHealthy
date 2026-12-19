@@ -292,6 +292,7 @@ def build_adjust_prompt(
     """给模型的调整指令。
 
     只让它输出「改哪些」，不输出整份计划——否则它一定会顺手重写别的任务。
+    支持单动作 JSON 或多动作 {"actions":[...]}，覆盖「取消运动 + 晚饭换清淡」等复合调整。
     """
     # 去重后只给标题、分类、时间、频率这几个字段：减少噪音并确保草稿任务也有稳定标识
     lines: list[str] = []
@@ -309,13 +310,18 @@ def build_adjust_prompt(
 {task_block}
 
 请判断用户到底想改什么，然后**只输出要改的那部分**，不要重写整份计划。
+如果一句话包含多个调整要求（例如既取消今天运动又把晚饭换清淡），请用 {{"actions":[动作1, 动作2, ...]}} 全部列出。
 
-输出 JSON，格式五选一：
+单个动作 JSON 格式九选一：
 1. 修改/替换任务（改名称、内容，可同时改时间或频率）：{{"action":"update","task_id":"要改的任务id","title":"新任务名","description":"简短做法（可选）","completion_criteria":"完成标准（可选）","duration_minutes":30,"scheduled_time":"HH:MM（可选，不改时间可不填）","frequency":"daily|every_other_day（可选）"}}
 2. 仅改时间/频率：{{"action":"retime","task_id":"要改的任务id","scheduled_time":"HH:MM","frequency":"daily|every_other_day（可选，用户说每天时用 daily）"}}
 3. 新增任务：{{"action":"add","task":{{"title":"任务名","category":"exercise|diet|monitoring|sleep|mental","description":"做法","scheduled_time":"HH:MM","frequency":"daily|every_other_day","duration_minutes":30,"completion_criteria":"完成标准","checkin_type":"boolean"}}}}
-4. 删除任务：{{"action":"remove","task_id":"要删的任务id"}}
-5. 不改：{{"action":"none","reason":"说明为什么"}}
+4. 删除/取消任务：{{"action":"remove","task_id":"要删的任务id","scope":"today|all（只取消今天填today，否则all）"}}
+5. 调整三餐/口味/忌口（如不要放辣、加点辣、清淡些、不吃香菜、晚餐不要主食、换菜）：{{"action":"meal_taste","preference":"用户对菜品、口味或忌口的具体要求"}}
+6. 减少每日任务量（如任务太多了帮我减少一点）：{{"action":"reduce_tasks","max_daily_tasks":null或整数}}
+7. 设置每周休息日（如把周六设为休息日）：{{"action":"rest_day","weekday":0到6的整数（周一0、周六5、周日6）}}
+8. 暂停当前执行中的计划（如「出差一周，帮我暂停计划」「先暂停计划」）：{{"action":"pause_plan","reason":"用户原因"}}
+9. 不改：{{"action":"none","reason":"说明为什么"}}
 
 规则（按顺序判断，前一条优先）：
 1. 用户说「把某任务改成另一件事」（例如「19:00的快走改成健身」），必须用 update，精准定位那个 task_id 并同时更新 title、description 和 completion_criteria（完成标准必须与新任务匹配，不能残留旧任务做法），绝对不能改其他无关任务。
@@ -323,33 +329,15 @@ def build_adjust_prompt(
 3. **已有同类任务时只能用 update 或 retime，绝对不能新增**。例如列表里已有「快走二十分钟」(category=exercise)，用户说「改成健身」就用 update，说「改到晚上7点」就用 retime。
 4. 只有列表里完全没有同类任务时，才允许 add。
 5. 用户说「每天」而原任务是 every_other_day 时，要同时把 frequency 改成 daily。
-6. 不要因为调整就重新生成三餐，三餐由别的流程处理。
+6. 不要因为非饮食调整就顺带加 meal_taste；只有明确提到菜品/口味/忌口时才输出 meal_taste。
 7. 只输出 JSON，不要解释。"""
 
 
-def parse_adjust_response(raw: str) -> dict[str, Any] | None:
-    """解析模型返回的调整指令。不合规返回 None 让调用方走规则兜底。"""
-    text = (raw or "").strip()
-    if not text:
-        return None
-    if text.startswith("```"):
-        text = text.strip("`")
-        if text.lower().startswith("json"):
-            text = text[4:]
-    try:
-        parsed = json.loads(text)
-    except json.JSONDecodeError:
-        begin, end = text.find("{"), text.rfind("}")
-        if begin == -1 or end == -1:
-            return None
-        try:
-            parsed = json.loads(text[begin : end + 1])
-        except json.JSONDecodeError:
-            return None
+def _validate_single_action(parsed: dict[str, Any]) -> dict[str, Any] | None:
     if not isinstance(parsed, dict):
         return None
     action = parsed.get("action")
-    if action not in ("update", "retime", "add", "remove", "none"):
+    if action not in ("update", "retime", "add", "remove", "meal_taste", "reduce_tasks", "rest_day", "pause_plan", "none"):
         return None
     if action == "update":
         if not parsed.get("task_id"):
@@ -369,9 +357,6 @@ def parse_adjust_response(raw: str) -> dict[str, Any] | None:
     if action == "retime":
         if not parsed.get("task_id"):
             return None
-        # 模型可能给 "19:00" 也可能给 "晚上7点"，统一换算后写回。
-        # 早先只在校验分支里换算，格式正确时原样返回，
-        # 「晚上7点」会被直接存进库，前端显示成一句话而不是时刻
         fixed = parse_time_text(str(parsed.get("scheduled_time") or ""))
         if not fixed:
             return None
@@ -384,6 +369,82 @@ def parse_adjust_response(raw: str) -> dict[str, Any] | None:
         if fixed:
             task["scheduled_time"] = fixed
     return parsed
+
+
+def parse_adjust_actions(raw: str) -> list[dict[str, Any]]:
+    """解析模型返回的单动作或多动作调整指令列表。"""
+    text = (raw or "").strip()
+    if not text:
+        return []
+    if text.startswith("```"):
+        text = text.strip("`")
+        if text.lower().startswith("json"):
+            text = text[4:]
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        begin, end = text.find("{"), text.rfind("}")
+        if begin == -1 or end == -1:
+            return []
+        try:
+            parsed = json.loads(text[begin : end + 1])
+        except json.JSONDecodeError:
+            return []
+    if not isinstance(parsed, dict):
+        return []
+    if isinstance(parsed.get("actions"), list):
+        valid: list[dict[str, Any]] = []
+        for item in parsed["actions"]:
+            ok = _validate_single_action(dict(item)) if isinstance(item, dict) else None
+            if ok is not None:
+                valid.append(ok)
+        return valid
+    single = _validate_single_action(parsed)
+    return [single] if single is not None else []
+
+
+def parse_adjust_response(raw: str) -> dict[str, Any] | None:
+    """解析模型返回的调整指令。不合规返回 None 让调用方走规则兜底。"""
+    actions = parse_adjust_actions(raw)
+    return actions[0] if actions else None
+
+
+def fallback_adjustments(text: str, tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """模型不可用时的多动作规则兜底：支持同一句同时包含取消运动与换菜/改口味。"""
+    raw = text or ""
+    actions: list[dict[str, Any]] = []
+
+    # 0. 暂停当前执行中的计划
+    if any(cue in raw for cue in ("暂停计划", "先暂停", "计划暂停", "暂停一下", "停一下计划")):
+        actions.append({"action": "pause_plan", "reason": "用户要求暂停计划"})
+
+    # 1. 取消/跳过运动任务
+    wants_cancel_exercise = any(
+        cue in raw for cue in ("不想运动", "取消运动", "运动任务先取消", "今天不运动", "不练了", "取消今天运动", "取消今天的运动")
+    )
+    if wants_cancel_exercise:
+        ex_tasks = [t for t in tasks if t.get("category") == "exercise"]
+        if ex_tasks:
+            actions.append(
+                {
+                    "action": "remove",
+                    "task_id": _task_ref(ex_tasks[0]),
+                    "target_title": ex_tasks[0].get("title"),
+                    "scope": "today" if "今天" in raw or "今日" in raw else "all",
+                    "reason": "取消运动任务",
+                }
+            )
+
+    # 2. 菜品/口味调整
+    wants_meal = any(
+        cue in raw for cue in ("换菜", "改菜", "菜单", "清淡", "加辣", "不要辣", "少放辣", "太咸", "太淡", "太油", "别放", "不要放")
+    )
+    if wants_meal:
+        actions.append({"action": "meal_taste", "preference": raw})
+
+    if actions:
+        return actions
+    return [fallback_adjustment(raw, tasks)]
 
 
 def _resolve_target_title(
@@ -545,9 +606,15 @@ def apply_adjustment(
     if action == "remove":
         target_id = str(adjustment.get("task_id") or "")
         target_title = _resolve_target_title(updated, target_id, adjustment.get("target_title"))
+        scope = str(adjustment.get("scope") or "all").strip().lower()
+        today_iso = date.today().isoformat()
+        start_iso = start.isoformat() if isinstance(start, date) else str(start)[:10]
         kept: list[dict[str, Any]] = []
         for task in updated:
-            if _matches_target(task, target_id, target_title):
+            raw_d = task.get("scheduled_date")
+            task_iso = raw_d.isoformat() if isinstance(raw_d, date) else str(raw_d or "")[:10]
+            in_scope = True if scope != "today" else (task_iso in (today_iso, start_iso))
+            if in_scope and _matches_target(task, target_id, target_title):
                 if not any(item.get("title") == task.get("title") for item in removed):
                     removed.append({"task_id": str(task.get("id") or target_id), "title": task.get("title")})
             else:

@@ -196,8 +196,10 @@ export function streamResume(
     business_id?: string | null
     version_id?: string | null
     feedback?: string | null
+    /** approval_type=plan_draft 时用户可选计划开始日期（YYYY-MM-DD） */
+    start_date?: string | null
     /** approval_type=history 时按条目回传；缺项后端按「按原话记」兜底 */
-    history_choices?: { id: string; choice: 'normalized' | 'verbatim' | 'drop' }[]
+    history_choices?: { id: string; choice: 'normalized' | 'verbatim' | 'drop'; history_type?: 'personal' | 'family' }[]
   },
   onEvent: StreamHandler,
   signal?: AbortSignal,

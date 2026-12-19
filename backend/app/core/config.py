@@ -11,10 +11,12 @@ class Settings(BaseSettings):
     env: str = "dev"
     api_prefix: str = "/api/v1"
     # 同源部署不需要 CORS；前端独立部署时在这里列明它的源，不能用 * 代替白名单。
-    # 8085 = 用户端门户，8086 = 管理员独立门户，两块都要放行
+    # 本地开发 5175/5176，Docker 部署 8087/8088，均放行
     cors_origins: str = (
-        "http://localhost:8085,http://127.0.0.1:8085,"
-        "http://localhost:8086,http://127.0.0.1:8086"
+        "http://localhost:5175,http://127.0.0.1:5175,"
+        "http://localhost:5176,http://127.0.0.1:5176,"
+        "http://localhost:8087,http://127.0.0.1:8087,"
+        "http://localhost:8088,http://127.0.0.1:8088"
     )
 
     database_url: str = "postgresql+asyncpg://alwayshealthy:alwayshealthy@localhost:5432/alwayshealthy"
@@ -58,6 +60,15 @@ class Settings(BaseSettings):
     # 镜像没装向量依赖时 get_retriever() 会自动回落 keyword 并收敛配置，不会崩。
     embedding_backend: str = "bge"
     bge_model_path: str = "BAAI/bge-m3"
+    # 本地 Ollama Embedding（量化版 BGE-M3），配置后优先于进程内 sentence-transformers
+    ollama_embed_base_url: str = "http://127.0.0.1:11434"
+    ollama_embed_model: str = "modelscope.cn/Embedding-GGUF/bge-m3-Q4_K_M-GGUF:latest"
+    ollama_embed_timeout_seconds: float = 10.0
+    # L2 本地语义意图分类开关与双门槛（复用进程级 BGE-M3 单例或本地 Ollama）
+    intent_local_enabled: bool = True
+    intent_local_min_similarity: float = 0.58
+    intent_local_threshold: float = 0.65
+    intent_local_write_threshold: float = 0.78
     chroma_dir: str = "storage/chroma"
     knowledge_dir: str = "knowledge"
 
@@ -70,8 +81,8 @@ class Settings(BaseSettings):
     # 个人开发者拿不到，未配置或未审批时不请求，也不生成演示绑定。
     huawei_client_id: str = ""
     huawei_client_secret: str = ""
-    huawei_redirect_uri: str = "http://127.0.0.1:8087/api/v1/wearables/huawei/callback"
-    huawei_frontend_redirect: str = "http://127.0.0.1:8085/profile"
+    huawei_redirect_uri: str = "http://127.0.0.1:8089/api/v1/wearables/huawei/callback"
+    huawei_frontend_redirect: str = "http://127.0.0.1:8087/profile"
     huawei_oauth_authorize_url: str = "https://oauth-login.cloud.huawei.com/oauth2/v3/authorize"
     huawei_oauth_token_url: str = "https://oauth-login.cloud.huawei.com/oauth2/v3/token"
     huawei_api_base: str = "https://health-api.cloud.huawei.com"
@@ -85,8 +96,8 @@ class Settings(BaseSettings):
     # 企业审核通过前不请求、不展示、不伪造数据
     xiaomi_client_id: str = ""
     xiaomi_client_secret: str = ""
-    xiaomi_redirect_uri: str = "http://127.0.0.1:8087/api/v1/wearables/xiaomi/callback"
-    xiaomi_frontend_redirect: str = "http://127.0.0.1:8085/trends"
+    xiaomi_redirect_uri: str = "http://127.0.0.1:8089/api/v1/wearables/xiaomi/callback"
+    xiaomi_frontend_redirect: str = "http://127.0.0.1:8087/trends"
     xiaomi_api_base: str = ""
     xiaomi_scope: str = ""
 

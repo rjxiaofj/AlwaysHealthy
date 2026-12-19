@@ -10,33 +10,23 @@
 - 其余编码只作为档案记录与计划生成的参考，不参与规则引擎的编码判断。
 """
 
+from pathlib import Path
 from typing import Any
 
+import yaml
+
+_CATALOG_PATH = Path(__file__).resolve().parent / "disease_catalog.yaml"
+
+
+def _load_catalog() -> list[dict[str, Any]]:
+    raw = yaml.safe_load(_CATALOG_PATH.read_text(encoding="utf-8")) or {}
+    return list(raw.get("diseases") or [])
+
+
+DISEASE_CATALOG: list[dict[str, Any]] = _load_catalog()
+
 HISTORY_CODES: dict[str, str] = {
-    # 已有六项
-    "hypertension": "高血压",
-    "diabetes": "糖尿病",
-    "chd": "冠心病",
-    "stroke": "脑卒中",
-    "cvd": "心血管疾病",
-    "dyslipidemia": "血脂异常",
-    # 以下为扩充项
-    "fatty_liver": "脂肪肝",
-    "ckd": "慢性肾脏病",
-    "hyperuricemia": "高尿酸血症",
-    "copd": "慢性阻塞性肺疾病",
-    "asthma": "哮喘",
-    "thyroid": "甲状腺疾病",
-    "osteoporosis": "骨质疏松",
-    "anemia": "贫血",
-    "gout": "痛风",
-    "arrhythmia": "心律失常",
-    "heart_failure": "心力衰竭",
-    "gastric_ulcer": "消化性溃疡",
-    "gastritis": "慢性胃炎",
-    "depression": "抑郁障碍",
-    "anxiety": "焦虑障碍",
-    "sleep_apnea": "睡眠呼吸暂停",
+    str(entry["code"]): str(entry["label"]) for entry in DISEASE_CATALOG if entry.get("code") and entry.get("label")
 }
 
 # 自定义编码前缀。用户自己命名的病症落 custom:<原话>，不改写也仍然是合法值
@@ -46,44 +36,21 @@ CUSTOM_PREFIX = "custom:"
 HISTORY_OPTIONS: list[tuple[str, str]] = list(HISTORY_CODES.items())
 
 # 口语别名 → 预置编码。只用来「建议」规范名，不自动改写：
-# 用户命名的说法与规范名不一致时，必须由用户在确认卡上点过才改用规范名，
-# 被拒绝就按原话保留成 custom: 条目。
-HISTORY_ALIASES: dict[str, str] = {
-    "高血压病": "hypertension",
-    "血压高": "hypertension",
-    "血糖高": "diabetes",
-    "糖尿病史": "diabetes",
-    "冠心病史": "chd",
-    "心梗": "chd",
-    "心肌梗死": "chd",
-    "脑梗": "stroke",
-    "脑梗塞": "stroke",
-    "脑卒中史": "stroke",
-    "中风": "stroke",
-    "血脂高": "dyslipidemia",
-    "高血脂": "dyslipidemia",
-    "脂肪肝": "fatty_liver",
-    "脂肪性肝病": "fatty_liver",
-    "肾功能不全": "ckd",
-    "慢性肾病": "ckd",
-    "尿酸高": "hyperuricemia",
-    "痛风": "gout",
-    "慢阻肺": "copd",
-    "哮喘": "asthma",
-    "甲减": "thyroid",
-    "甲亢": "thyroid",
-    "甲状腺结节": "thyroid",
-    "骨质疏松症": "osteoporosis",
-    "贫血": "anemia",
-    "心律不齐": "arrhythmia",
-    "心衰": "heart_failure",
-    "胃溃疡": "gastric_ulcer",
-    "胃炎": "gastritis",
-    "抑郁症": "depression",
-    "焦虑症": "anxiety",
-    "睡眠呼吸暂停": "sleep_apnea",
-    "打鼾憋醒": "sleep_apnea",
-}
+# 若同一别名映射到多个不同标准病名则自动剔除，宁可弃权下沉 L2/L3，绝不硬选一个。
+def _build_aliases() -> dict[str, str]:
+    seen: dict[str, set[str]] = {}
+    for entry in DISEASE_CATALOG:
+        code = str(entry.get("code") or "")
+        if not code:
+            continue
+        for alias in entry.get("aliases") or []:
+            name = str(alias).strip()
+            if name:
+                seen.setdefault(name, set()).add(code)
+    return {name: next(iter(codes)) for name, codes in seen.items() if len(codes) == 1}
+
+
+HISTORY_ALIASES: dict[str, str] = _build_aliases()
 
 
 def is_custom_code(condition_code: str) -> bool:

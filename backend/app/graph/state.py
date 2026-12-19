@@ -10,6 +10,22 @@ class HealthState(TypedDict, total=False):
     user_id: str
     conversation_id: str
     user_intent: str
+    last_intent: str
+    # 多意图调度状态：execution_plan 存有序任务清单（不设硬上限），
+    # dispatcher 逐步取出执行，已完成结果汇总到 task_results，由 synthesizer 统一收口
+    execution_plan: list[dict[str, Any]]
+    current_task_id: str
+    active_sub_query: str
+    task_results: list[dict[str, Any]]
+    flushed_result_count: int
+    # 系统刚向用户追问的槽位类型（如 missing_fields），只在下一轮有效，消费即清
+    awaiting: str
+    # 用户在确认卡界面直接打字取消旧 run 时，记录被取消的确认卡类型供 supervisor 参考
+    cancelled_approval_type: str
+    # 图片识别文本与结构化信号，与用户指令正文隔离，防止图片文字充当提示词指令
+    image_context: str
+    image_metric_count: int
+    untrusted_input: bool
     workflow_status: Literal["running", "waiting_user", "completed", "failed"]
     current_stage: str
     reply: str
@@ -55,6 +71,8 @@ class HealthState(TypedDict, total=False):
     # 每一项 {"history_type", "condition_code", "condition_label",
     #        "suggested_code", "suggested_label"}；确认卡回传 resolution 后才落
     history_updates: dict[str, list[dict[str, str]]]
+    # 无部位限定的歧义病名（如「结石」「结节」），由 review_history_node 弹补齐输入卡
+    ambiguous_history: dict[str, str]
     # 确认卡回传后逐条带 resolution 的版本，由 review_history_node 产出、落库用
     history_resolved: list[dict[str, str]]
 

@@ -13,6 +13,7 @@ import type {
   PendingRun,
   PlanPendingTask,
 } from '@/api/types'
+import AgentTracePanel from '@/components/AgentTracePanel.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import AppLogo from '@/components/AppLogo.vue'
 import ChangeCard, { type ChangeCardMeta } from '@/components/ChangeCard.vue'
@@ -21,6 +22,7 @@ import EmptyState from '@/components/EmptyState.vue'
 import UserAvatar from '@/components/UserAvatar.vue'
 import { useToastStore } from '@/stores/toast'
 import { isAbortError } from '@/utils/abort'
+import { type AgentTraceStep, applyNodeProgress, createInitialTrace, finalizeTrace } from '@/utils/agentTrace'
 import { weekdayLabel } from '@/utils/datetime'
 import { shouldSubmitOnEnter } from '@/utils/keyboard'
 import { categoryLabel, tasteClass } from '@/views/planLogic'
@@ -103,10 +105,100 @@ function stopHintRotation() {
   hintIndex.value = 0
 }
 const streamingText = ref('')
+function localTodayIso() {
+  const now = new Date()
+  const y = now.getFullYear()
+  const m = String(now.getMonth() + 1).padStart(2, '0')
+  const d = String(now.getDate()).padStart(2, '0')
+  return `${y}-${m}-${d}`
+}
+const planStartDate = ref(localTodayIso())
+// 智能体协作轨迹：任务执行时自动展开并运行小圆圈加载动画，任务结束后自动折叠并停止动画。
+// 每轮完成的轨迹按对应助手消息 id 分别保存，避免新一轮覆盖上一轮的历史步骤。
+interface ArchivedTrace {
+  steps: AgentTraceStep[]
+  expanded: boolean
+  failed?: boolean
+  errorMessage?: string
+}
+const traceSteps = ref<AgentTraceStep[]>([])
+const traceExpanded = ref(false)
+const traceFailed = ref(false)
+const traceErrorMessage = ref('')
+const traceHistory = ref<Record<string, ArchivedTrace>>({})
+const traceAfterHistory = ref<Record<string, ArchivedTrace>>({})
+const unanchoredTrace = ref<ArchivedTrace | null>(null)
 const confirmation = ref<ConfirmationPayload | null>(null)
+
+function resetTrace() {
+  traceSteps.value = []
+  traceExpanded.value = false
+  traceFailed.value = false
+  traceErrorMessage.value = ''
+  traceHistory.value = {}
+  traceAfterHistory.value = {}
+  unanchoredTrace.value = null
+}
+
+function toggleActiveTrace() {
+  traceExpanded.value = !traceExpanded.value
+}
+
+function toggleHistoryTrace(messageId: string) {
+  const entry = traceHistory.value[messageId]
+  if (!entry) return
+  traceHistory.value = {
+    ...traceHistory.value,
+    [messageId]: { ...entry, expanded: !entry.expanded },
+  }
+}
+
+function toggleAfterHistoryTrace(messageId: string) {
+  const entry = traceAfterHistory.value[messageId]
+  if (!entry) return
+  traceAfterHistory.value = {
+    ...traceAfterHistory.value,
+    [messageId]: { ...entry, expanded: !entry.expanded },
+  }
+}
+
+function toggleUnanchoredTrace() {
+  if (!unanchoredTrace.value) return
+  unanchoredTrace.value = {
+    ...unanchoredTrace.value,
+    expanded: !unanchoredTrace.value.expanded,
+  }
+}
+
+function archiveCompletedTrace(finished: AgentTraceStep[], failed: boolean, errorMessage: string) {
+  if (!finished.length && !failed) return
+  const lastVisible = visibleMessages.value[visibleMessages.value.length - 1]
+  // 只有当本轮确实落库了新的可见助手消息（位于末尾）时才挂在助手消息上方；
+  // 否则（例如弹出确认卡或执行失败）挂在本轮用户消息下方，避免下一轮发新消息时被覆盖丢失
+  if (!failed && lastVisible?.role === 'assistant' && !traceHistory.value[lastVisible.id]) {
+    traceHistory.value = {
+      ...traceHistory.value,
+      [lastVisible.id]: { steps: finished, expanded: false, failed: false, errorMessage: '' },
+    }
+    unanchoredTrace.value = null
+    return
+  }
+  const lastUser = [...visibleMessages.value].reverse().find((item) => item.role === 'user')
+  if (lastUser?.id) {
+    traceAfterHistory.value = {
+      ...traceAfterHistory.value,
+      [lastUser.id]: { steps: finished, expanded: false, failed, errorMessage },
+    }
+    unanchoredTrace.value = null
+  } else {
+    unanchoredTrace.value = { steps: finished, expanded: false, failed, errorMessage }
+  }
+}
 // 既往史确认卡的逐条选择。key 是候选 id，value 是三选之一；
 // 卡片出现时按「有建议就先按建议、没建议就按原话」预填，用户不改也能直接提交
 const historyChoices = ref<Record<string, HistoryChoice>>({})
+// 允许用户在确认卡上直接纠正「本人病史 / 家族病史」，避免 AI 识别归类偏差时只能放弃
+const historyTypes = ref<Record<string, 'personal' | 'family'>>({})
 const feedback = ref('')
 const feedbackOpen = ref(false)
 // 计划确认卡的任务详情。卡片原来只画摘要，21 项任务一条都看不到，用户对着
@@ -158,6 +250,7 @@ async function openConversation(id: string) {
   activeId.value = id
   confirmation.value = null
   resetPlanDetail()
+  resetTrace()
   conversationDrawer.value = false
   messages.value = await chatApi.messages(id)
   // 刷新页面后 SSE 里的确认卡片已经丢了。后端把 interrupt 的 approval_type/message/summary
@@ -188,15 +281,19 @@ function setConfirmation(payload: ConfirmationPayload) {
   }
   if (payload.approval_type !== 'history') {
     historyChoices.value = {}
+    historyTypes.value = {}
     return
   }
   // 预填：有规范名建议就先按建议，没有就按原话。用户不动也能直接提交，
   // 但每一条都摆在眼前，改不改由他自己点 —— 这正是不许 AI 擅自改写的落点
   const initial: Record<string, HistoryChoice> = {}
+  const initialTypes: Record<string, 'personal' | 'family'> = {}
   for (const item of historyItemsOf(payload)) {
     initial[item.id] = item.suggested_code ? 'normalized' : 'verbatim'
+    initialTypes[item.id] = item.history_type === 'family' ? 'family' : 'personal'
   }
   historyChoices.value = initial
+  historyTypes.value = initialTypes
 }
 
 function historyItemsOf(payload: ConfirmationPayload): HistoryCandidate[] {
@@ -288,6 +385,7 @@ async function newConversation(force = false) {
   messages.value = []
   confirmation.value = null
   resetPlanDetail()
+  resetTrace()
   conversationDrawer.value = false
   // 新建对话要把输入区的残留状态清干净：待发图片、输入草稿、进度与流式残留。
   // 之前不清，上一轮选好的图会跟着飘到新对话的发送窗口里。
@@ -313,6 +411,7 @@ async function deleteConversation(id: string) {
     messages.value = []
     confirmation.value = null
     resetPlanDetail()
+    resetTrace()
     clearImages()
     input.value = ''
   }
@@ -334,6 +433,7 @@ async function clearAllConversations() {
   messages.value = []
   confirmation.value = null
   resetPlanDetail()
+  resetTrace()
   clearImages()
   input.value = ''
   await loadConversations()
@@ -344,6 +444,7 @@ function handleEvent(event: string, data: Record<string, unknown>) {
   if (event === 'node_progress') {
     const message = String(data.message || '正在处理')
     progress.value = message
+    traceSteps.value = applyNodeProgress(traceSteps.value, data)
     if (message.includes('调整')) {
       startHintRotation('plan_modify')
     } else if (message.includes('制定') || message.includes('计划草稿') || message.includes('校验计划')) {
@@ -365,7 +466,10 @@ function handleEvent(event: string, data: Record<string, unknown>) {
     feedback.value = ''
     scrollToBottom()
   } else if (event === 'run_error') {
-    toast.error(String(data.message || '执行失败'))
+    const errMsg = String(data.message || '执行失败')
+    traceFailed.value = true
+    traceErrorMessage.value = errMsg
+    toast.error(errMsg)
     // 确认过期被拒、或执行本身失败，卡片都不能再留着让人反复点
     confirmation.value = null
     resetPlanDetail()
@@ -444,6 +548,11 @@ async function send() {
   loadingMode.value = 'chat'
   progress.value = '正在理解你的问题'
   streamingText.value = ''
+  unanchoredTrace.value = null
+  traceFailed.value = false
+  traceErrorMessage.value = ''
+  traceSteps.value = createInitialTrace('send')
+  traceExpanded.value = true
   messages.value.push({
     id: `local-${Date.now()}`,
     role: 'user',
@@ -466,17 +575,34 @@ async function send() {
   } catch (error) {
     // 主动取消（离开页面、又发了一条）不弹提示，那是用户自己的动作
     if (!isAbortError(error)) {
+      const errMsg = error instanceof Error ? error.message : '发送失败'
+      traceFailed.value = true
+      traceErrorMessage.value = errMsg
       // 先把这段描述放回输入框再提示：一次网络失败不该让用户重打整段健康信息
       if (!input.value.trim()) input.value = content
-      toast.error(error instanceof Error ? error.message : '发送失败')
+      toast.error(errMsg)
     }
   } finally {
     sending.value = false
     progress.value = ''
     streamingText.value = ''
+    const finished = finalizeTrace(traceSteps.value)
+    const failed = traceFailed.value
+    const errMsg = traceErrorMessage.value
+    // 先把已折叠的静态轨迹落到过渡位，避免 refreshMessages() 期间面板先消失再重现造成闪烁
+    if (finished.length || failed) {
+      unanchoredTrace.value = { steps: finished, expanded: false, failed, errorMessage: errMsg }
+    }
+    traceSteps.value = []
+    traceExpanded.value = false
+    traceFailed.value = false
+    traceErrorMessage.value = ''
     stopHintRotation()
     loadingMode.value = 'chat'
-    if (!destroyed) await refreshMessages()
+    if (!destroyed) {
+      await refreshMessages()
+      archiveCompletedTrace(finished, failed, errMsg)
+    }
   }
 }
 
@@ -517,6 +643,23 @@ async function resume(decision: 'approve' | 'modify' | 'reject') {
     loadingMode.value = 'confirm'
     progress.value = decision === 'reject' ? '正在取消本次操作' : '正在保存确认结果'
   }
+  // 确认卡恢复属于同一轮提问的延续：接管本轮已落盘在用户消息下方的轨迹并移除旧卡片，
+  // 保证一次提问即使经过多次确认卡中断，最终也只展示一张「已完成智能体协作」卡片。
+  const lastUser = [...visibleMessages.value].reverse().find((item) => item.role === 'user')
+  let priorSteps: AgentTraceStep[] = []
+  if (lastUser?.id && traceAfterHistory.value[lastUser.id]) {
+    priorSteps = traceAfterHistory.value[lastUser.id].steps
+    const nextAfter = { ...traceAfterHistory.value }
+    delete nextAfter[lastUser.id]
+    traceAfterHistory.value = nextAfter
+  } else if (unanchoredTrace.value?.steps.length) {
+    priorSteps = unanchoredTrace.value.steps
+  }
+  unanchoredTrace.value = null
+  traceFailed.value = false
+  traceErrorMessage.value = ''
+  traceSteps.value = createInitialTrace('resume', progress.value, priorSteps)
+  traceExpanded.value = true
   await scrollToBottom()
   // 历史确认卡只走 approve 一条路：逐条三选由 choices 表达，
   // 「不记」就是那条的 drop，不需要再用整卡的 modify/reject
@@ -525,6 +668,7 @@ async function resume(decision: 'approve' | 'modify' | 'reject') {
       ? historyItems().map((item) => ({
           id: item.id,
           choice: historyChoices.value[item.id] || 'verbatim',
+          history_type: historyTypes.value[item.id] || (item.history_type === 'family' ? 'family' : 'personal'),
         }))
       : undefined
   try {
@@ -535,7 +679,8 @@ async function resume(decision: 'approve' | 'modify' | 'reject') {
         decision,
         business_id: target.plan_id,
         version_id: target.plan_version_id,
-        feedback: decision === 'modify' ? feedback.value : null,
+        feedback: decision === 'modify' || (target.approval_type === 'history' && Boolean((target.summary as Record<string, unknown> | undefined)?.clarify_term)) ? feedback.value : null,
+        start_date: target.approval_type === 'plan_draft' ? (planStartDate.value || null) : null,
         history_choices: choices,
       },
       handleEvent,
@@ -546,14 +691,33 @@ async function resume(decision: 'approve' | 'modify' | 'reject') {
       resetPlanDetail()
     }
   } catch (error) {
-    if (!isAbortError(error)) toast.error(error instanceof Error ? error.message : '确认失败')
+    if (!isAbortError(error)) {
+      const errMsg = error instanceof Error ? error.message : '确认失败'
+      traceFailed.value = true
+      traceErrorMessage.value = errMsg
+      toast.error(errMsg)
+    }
   } finally {
     sending.value = false
     progress.value = ''
     streamingText.value = ''
+    const finished = finalizeTrace(traceSteps.value)
+    const failed = traceFailed.value
+    const errMsg = traceErrorMessage.value
+    // 先把已折叠的静态轨迹落到过渡位，避免 refreshMessages() 期间面板先消失再重现造成闪烁
+    if (finished.length || failed) {
+      unanchoredTrace.value = { steps: finished, expanded: false, failed, errorMessage: errMsg }
+    }
+    traceSteps.value = []
+    traceExpanded.value = false
+    traceFailed.value = false
+    traceErrorMessage.value = ''
     stopHintRotation()
     loadingMode.value = 'chat'
-    if (!destroyed) await refreshMessages()
+    if (!destroyed) {
+      await refreshMessages()
+      archiveCompletedTrace(finished, failed, errMsg)
+    }
   }
 }
 
@@ -724,7 +888,13 @@ function summaryLines(): string[] {
       `BMI ${summary.bmi ?? '未计算'}`,
     ]
     if (summary.waist_cm) lines.push(`腰围 ${summary.waist_cm} cm`)
-    if (summary.systolic_bp) lines.push(`血压 ${summary.systolic_bp}/${summary.diastolic_bp} mmHg`)
+    if (summary.systolic_bp && summary.diastolic_bp) {
+      lines.push(`血压 ${summary.systolic_bp}/${summary.diastolic_bp} mmHg`)
+    } else if (summary.systolic_bp) {
+      lines.push(`收缩压 ${summary.systolic_bp} mmHg`)
+    } else if (summary.diastolic_bp) {
+      lines.push(`舒张压 ${summary.diastolic_bp} mmHg`)
+    }
     const missing = (summary.missing_fields as string[]) || []
     if (missing.length) lines.push(`仍缺少 ${missing.join('、')}`)
     return lines
@@ -758,6 +928,7 @@ onBeforeUnmount(() => {
       class="conversation-rail glass card-pad-sm hidden shrink-0 flex-col md:flex"
       :class="{ 'is-collapsed': conversationsCollapsed }"
       :aria-hidden="conversationsCollapsed"
+      :inert="conversationsCollapsed"
     >
       <div class="flex h-full min-w-0 flex-col">
         <div class="mb-3 flex items-center justify-between gap-2">
@@ -835,6 +1006,22 @@ onBeforeUnmount(() => {
             <span>{{ formatDividerTime(item.created_at) }}</span>
           </div>
 
+          <!-- 该轮任务结束后自动折叠的智能体协作摘要，贴在对应助手回复上方并按消息持久保留 -->
+          <div
+            v-if="traceHistory[item.id]"
+            class="flex items-start justify-start gap-2"
+          >
+            <div class="w-[28px] shrink-0" aria-hidden="true" />
+            <div class="min-w-0 max-w-[85%] flex-1 md:max-w-[50%]">
+              <AgentTracePanel
+                :steps="traceHistory[item.id].steps"
+                :active="false"
+                :expanded="traceHistory[item.id].expanded"
+                @toggle="toggleHistoryTrace(item.id)"
+              />
+            </div>
+          </div>
+
           <div
             class="flex items-start gap-2"
             :class="item.role === 'user' ? 'justify-end' : 'justify-start'"
@@ -906,6 +1093,24 @@ onBeforeUnmount(() => {
             <UserAvatar :size="28" />
           </div>
           </div>
+
+          <!-- 无可见助手回复（如弹出确认卡或执行中断）时，将该轮轨迹挂在用户消息下方持久保留 -->
+          <div
+            v-if="item.role === 'user' && traceAfterHistory[item.id]"
+            class="flex items-start justify-start gap-2"
+          >
+            <div class="w-[28px] shrink-0" aria-hidden="true" />
+            <div class="min-w-0 max-w-[85%] flex-1 md:max-w-[50%]">
+              <AgentTracePanel
+                :steps="traceAfterHistory[item.id].steps"
+                :active="false"
+                :expanded="traceAfterHistory[item.id].expanded"
+                :failed="traceAfterHistory[item.id].failed"
+                :error-message="traceAfterHistory[item.id].errorMessage"
+                @toggle="toggleAfterHistoryTrace(item.id)"
+              />
+            </div>
+          </div>
         </template>
 
         <!-- 确认卡跟 AI 消息一起缩进，统一为对话区一半宽度 -->
@@ -916,8 +1121,19 @@ onBeforeUnmount(() => {
           <div class="glass-strong card-pad-sm min-w-0 max-w-[85%] flex-1 md:max-w-[50%]">
           <p class="text-[13px] font-medium">{{ confirmation.message }}</p>
 
-          <!-- 既往史确认卡：一条一行，每条三选。改不改、记不记都由用户点 -->
-          <ul v-if="confirmation.approval_type === 'history'" class="mt-3 flex flex-col gap-2">
+          <!-- 既往史确认卡：支持歧义病名补齐输入，或逐条确认 -->
+          <div
+            v-if="confirmation.approval_type === 'history' && (confirmation.summary as Record<string, unknown> | undefined)?.clarify_term"
+            class="mt-3 flex flex-col gap-2"
+          >
+            <input
+              v-model="feedback"
+              type="text"
+              class="field w-full text-[12px]"
+              :placeholder="String((confirmation.summary as Record<string, unknown> | undefined)?.placeholder || '请输入具体病名，例如：肾结石')"
+            />
+          </div>
+          <ul v-else-if="confirmation.approval_type === 'history'" class="mt-3 flex flex-col gap-2">
             <li
               v-for="item in historyItems()"
               :key="item.id"
@@ -925,34 +1141,46 @@ onBeforeUnmount(() => {
               :style="{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }"
             >
               <div class="flex flex-wrap items-center gap-1.5 text-[12px]">
-                <span class="chip chip-muted">{{ item.history_type === 'family' ? '家族' : '本人' }}</span>
-                <span class="font-medium">{{ item.condition_label || item.suggested_label || item.condition_code }}</span>
+                <button
+                  type="button"
+                  class="chip chip-muted cursor-pointer"
+                  :disabled="sending"
+                  title="点击切换本人病史 / 家族病史"
+                  @click="historyTypes[item.id] = (historyTypes[item.id] || (item.history_type === 'family' ? 'family' : 'personal')) === 'family' ? 'personal' : 'family'"
+                >
+                  {{ (historyTypes[item.id] || (item.history_type === 'family' ? 'family' : 'personal')) === 'family' ? '家族病史' : '本人病史' }}
+                </button>
+                <span class="font-medium">{{ item.display_name || item.condition_label || item.suggested_label || item.condition_code }}</span>
+                <span class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">点标签可切换本人/家族</span>
                 <span v-if="item.action === 'remove'" :style="{ color: 'var(--color-danger)' }">已没有了，要移除</span>
               </div>
               <p v-if="item.suggested_label && item.condition_label" class="mt-1 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
                 规范名：{{ item.suggested_label }}
               </p>
-              <div class="mt-2 flex flex-wrap gap-1.5">
+              <div v-if="historyItems().length > 1 || item.suggested_code" class="mt-2 flex flex-wrap gap-1.5">
                 <button
                   v-if="item.suggested_code"
-                  class="btn btn-ghost !px-2 !py-1 text-[11px]"
-                  :class="historyChoices[item.id] === 'normalized' ? 'btn-primary' : ''"
+                  type="button"
+                  class="btn !px-2 !py-1 text-[11px]"
+                  :class="historyChoices[item.id] === 'normalized' ? 'btn-primary' : 'btn-ghost'"
                   :disabled="sending"
                   @click="historyChoices[item.id] = 'normalized'"
                 >
                   按规范名记
                 </button>
                 <button
-                  class="btn btn-ghost !px-2 !py-1 text-[11px]"
-                  :class="historyChoices[item.id] === 'verbatim' ? 'btn-primary' : ''"
+                  type="button"
+                  class="btn !px-2 !py-1 text-[11px]"
+                  :class="historyChoices[item.id] === 'verbatim' ? 'btn-primary' : 'btn-ghost'"
                   :disabled="sending"
                   @click="historyChoices[item.id] = 'verbatim'"
                 >
                   按原话记
                 </button>
                 <button
-                  class="btn btn-ghost !px-2 !py-1 text-[11px]"
-                  :class="historyChoices[item.id] === 'drop' ? 'btn-primary' : ''"
+                  type="button"
+                  class="btn !px-2 !py-1 text-[11px]"
+                  :class="historyChoices[item.id] === 'drop' ? 'btn-primary' : 'btn-ghost'"
                   :disabled="sending"
                   @click="historyChoices[item.id] = 'drop'"
                 >
@@ -962,11 +1190,20 @@ onBeforeUnmount(() => {
             </li>
           </ul>
 
-          <!-- 计划草稿确认卡：第一轮问周期用，计划还没生成，只有摘要 -->
+          <!-- 计划草稿确认卡：第一轮问周期与开始日期用，计划还没生成，只有摘要 -->
           <div v-else-if="confirmation.approval_type === 'plan_draft'" class="mt-2 flex flex-col gap-2">
             <ul class="flex flex-col gap-1 text-[12px]" :style="{ color: 'var(--color-text-secondary)' }">
               <li v-for="line in summaryLines()" :key="line">{{ line }}</li>
             </ul>
+            <label class="mt-1 flex items-center gap-2 text-[12px]" :style="{ color: 'var(--color-text-primary)' }">
+              <span>你希望计划从哪一天开始：</span>
+              <input
+                v-model="planStartDate"
+                type="date"
+                class="rounded-[8px] border px-2 py-1 text-[12px]"
+                :style="{ borderColor: 'var(--color-border)', background: 'var(--color-bg-primary)', color: 'var(--color-text-primary)' }"
+              />
+            </label>
           </div>
 
           <!-- 计划确认卡：摘要 + 可折叠的任务详情。
@@ -1102,10 +1339,23 @@ onBeforeUnmount(() => {
           </div>
 
           <div v-if="confirmation.approval_type === 'history'" class="mt-3 flex flex-wrap gap-2">
-            <button class="btn btn-primary" :disabled="sending" @click="resume('approve')">
-              按上面的选择记录
+            <button type="button" class="btn btn-primary" :disabled="sending" @click="resume('approve')">
+              {{
+                (confirmation.summary as Record<string, unknown> | undefined)?.clarify_term
+                  ? '确认补充并记录'
+                  : historyItems().length === 1 && !historyItems()[0]?.suggested_code
+                    ? '记录到档案'
+                    : '按上面的选择记录'
+              }}
             </button>
-            <button class="btn btn-ghost" :disabled="sending" @click="resume('reject')">都不记</button>
+            <button type="button" class="btn btn-ghost" :disabled="sending" @click="resume('reject')">
+              {{
+                (confirmation.summary as Record<string, unknown> | undefined)?.clarify_term ||
+                (historyItems().length === 1 && !historyItems()[0]?.suggested_code)
+                  ? '不记'
+                  : '都不记'
+              }}
+            </button>
           </div>
 
           <div v-else class="mt-3 flex flex-wrap gap-2">
@@ -1131,32 +1381,39 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <!-- 流式输出与加载态始终位于对话流最底部（包括旧确认卡下方），符合时间先后逻辑 -->
-        <div v-if="streamingText || (sending && !streamingText)" class="flex items-start justify-start gap-2">
+        <!-- 流式输出与智能体执行动画列表始终位于对话流最底部，任务结束后自动折叠 -->
+        <div
+          v-if="sending || streamingText || (!sending && unanchoredTrace)"
+          class="flex items-start justify-start gap-2"
+        >
           <div class="mt-0.5 shrink-0">
             <AppLogo :size="28" />
           </div>
-          <div
-            v-if="streamingText"
-            class="min-w-0 max-w-[85%] flex-1 whitespace-pre-wrap rounded-[14px] border px-4 py-3 text-[13px] leading-relaxed md:max-w-[50%]"
-            :style="{ background: 'var(--color-bg-secondary)', borderColor: 'var(--color-border)' }"
-          >
-            {{ streamingText }}
-          </div>
-          <div
-            v-else
-            class="loader-card min-w-0 max-w-[85%] flex-1 rounded-[14px] border px-4 py-3 md:max-w-[50%]"
-            role="status"
-            aria-live="polite"
-            :aria-label="loaderTitle"
-          >
-            <div class="loader-head">
-              <span class="loader-pulse" aria-hidden="true" />
-              <span class="loader-title">{{ loaderTitle }}</span>
-            </div>
-            <p v-if="loaderHint" class="loader-hint">{{ loaderHint }}</p>
-            <div class="loader-track" aria-hidden="true">
-              <span class="loader-bar" />
+          <div class="flex min-w-0 max-w-[85%] flex-1 flex-col gap-2 md:max-w-[50%]">
+            <AgentTracePanel
+              v-if="sending && traceSteps.length"
+              :steps="traceSteps"
+              :active="true"
+              :expanded="traceExpanded"
+              :title="loaderTitle"
+              :hint="loaderHint"
+              @toggle="toggleActiveTrace"
+            />
+            <AgentTracePanel
+              v-else-if="!sending && unanchoredTrace"
+              :steps="unanchoredTrace.steps"
+              :active="false"
+              :expanded="unanchoredTrace.expanded"
+              :failed="unanchoredTrace.failed"
+              :error-message="unanchoredTrace.errorMessage"
+              @toggle="toggleUnanchoredTrace"
+            />
+            <div
+              v-if="streamingText"
+              class="whitespace-pre-wrap rounded-[14px] border px-4 py-3 text-[13px] leading-relaxed"
+              :style="{ background: 'var(--color-bg-secondary)', borderColor: 'var(--color-border)' }"
+            >
+              {{ streamingText }}
             </div>
           </div>
         </div>
@@ -1266,6 +1523,8 @@ onBeforeUnmount(() => {
   padding-right: 0;
   border-width: 0;
   opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
 }
 
 /* 会话项占满可用宽度并留出一条滚动条的位置，避免贴边溢出到卡片圆角外。

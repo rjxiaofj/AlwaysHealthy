@@ -1096,3 +1096,28 @@ CI 上一向是绿的、只要 25 秒，因为 `.env` 不入库、密钥为空�
 | RP-03 | 进入含待识别文件的报告记录页 | 后台自动触发识别，识别中展示单文件局部遮罩层，左上角返回图标在标题左侧，无「查看结果」按钮 | 符合，`ReportRecordView.spec.ts` 与后端 `test_report_records.py` / `test_report_upload_flow.py` 20 项全过 | 无 |
 | RP-04 | `smart_parse` 与 `report_analysis_service.analyze` | 保存并向综合分析传递多模态/文本识别原文 `raw_text`，返回报告完整内容 | 符合，后端 20 项测试全过 | 无 |
 | TR-01 | 指标趋势页「设备与数据来源」 | 默认展示小米运动健康及 3 步登录授权引导，点下拉切换小米/华为/蓝牙/文件 | 符合，`TrendsView.spec.ts` 全过 | 无 |
+
+- 2026-12-16 意图识别三层级联改造（批次 1-3）：
+  - 新增单测 `tests/unit/test_intent_cascade.py` + `tests/regression/test_workflow_budget.py`：期望全部通过；实际 16 passed, 1 skipped（`sklearn` 未装在本地轻量 venv，在向量镜像内自动启用）。
+  - 关联回归与接口 `test_supervisor_intent.py` / `test_plan_duration.py` / `test_supervisor_plan_create.py` / `test_conversation_image_and_title.py` / `test_history_confirm.py` / `test_allergy_memory.py` / `test_workflow_timeout.py` / `test_resume_guard.py` / `test_data_scope.py`：期望通过；实际 198 passed（`test_workflow_budget.py` 2 条修复后重跑全绿）。
+  - 契约与全链路 `test_frontend_types.py` / `test_e2e.py`：期望通过；实际全部通过。
+  - 注：`tests/unit/test_consult_guard.py::test_cross_population_warning_names_the_condition` 存在既有断言文案不匹配（本次未改动该函数），日志见 `task-148.log`。
+
+- 2026-12-16 针对 WorkBuddy 真实 HTTP+SSE 压测报告修复：
+  - 同步 `deployment/.env`、`deployment/docker-compose.yml`、`config.py` 端口（8087/8088/8089）及容器内 Ollama 通道（`OLLAMA_EMBED_BASE_URL=http://host.docker.internal:11434` + `extra_hosts`）。
+  - 校准 L2 分类器（`LogisticRegression C=25.0`、纯标准库温度 `tau=0.05`）：实测 4 条域内样本置信度 0.70–0.90 全部命中，域外样本 `max_similarity=0.376` 正确拒识。
+  - 修复意图误判（疑问句不触发 `plan_adjust` 弱命中；`_INTENT_SYSTEM` 排除感冒发烧等一过性症状）、`collect_node` 维护轮基本档案回复文案、`review_history_node` 确认后重复消息、`adjust_node` 缩短周期按新结束日期截断任务 + 每日任务上限生效 + 空调整拦截。
+  - 回归验证：`test_intent_cascade.py`、`test_supervisor_intent.py`、`test_plan_adjust.py`、`test_history_confirm.py`、`test_workflow_budget.py` 69 passed, 1 skipped。
+
+- 2026-12-16 定制计划开始日期选择器 + 三餐口味重生成 + 文档端口同步：
+  - 后端契约与回归 `test_frontend_types.py` / `test_intent_cascade.py` / `test_plan_adjust.py` / `test_plan_adjust_extra.py` / `test_supervisor_plan_create.py`：152 passed, 1 skipped。
+  - 前端 `npm test`（38 文件 429 passed）、`npm run type-check`（通过）、`npm run build`（通过）。
+
+- 2026-12-16 多意图分解与调度引擎改造（无硬上限逐步执行 + L2 多标签 + 只读不打断旧草稿 + 复合计划调整）：
+  - 新增回归 `tests/regression/test_multi_intent.py`：L2 多标签独立打分（纯标准库 + sklearn OneVsRest）、L3 多意图 `sub_query` 分解与 5 意图无上限分层重排、血压+计划并入评估、复合计划调整（取消今天运动+晚饭清淡）、只读并发批处理（打卡+报告）、过敏源落库+前置输出后弹 `plan_draft`、肾结石病史确认后同 run 续接 `plan_draft`、纯只读提问走隔离 `thread_id` 不取消挂起确认卡、急症熔断优先；实际 9 passed, 1 skipped（本地轻量 venv 未装 sklearn，Docker 向量镜像内启用）。
+  - 关联与全链路回归（16 文件：`test_intent_cascade.py`、`test_supervisor_intent.py`、`test_plan_adjust*.py`、`test_graph_invariants.py`、`test_resume_guard.py`、`test_run_lifecycle.py`、`test_history_confirm.py`、`test_allergy_memory.py`、`test_tracking_report.py`、`test_plan_lifecycle.py`、`test_plan_revise_flow.py`、`test_supervisor_plan_create.py`、`test_frontend_types.py`、`test_e2e.py`）：期望全部通过；实际 226 passed, 1 skipped，失败日志无。
+  - 2026-12-16 多意图复测 3 项缺口修复（能力介绍 `small_talk` 保留、`dispatcher`/`adjust` 重置 `workflow_status="running"` 修复病史确认后跨阶段续接 `plan_adjust`、`pause_plan` 动作与「出差一周」非周期过滤、`adjust_node` `UUID(target_plan_id)` 修复）：`test_multi_intent.py` 12 passed, 1 skipped；`test_intent_cascade.py` / `test_supervisor_intent.py` / `test_plan_adjust.py` 55 passed, 1 skipped，失败日志无。
+  - 2026-12-16 多意图 3 意图防漏拆补强（`supervisor.py::_supplement_fact_tasks` 对未被否定的 `tracking` / `report` / 能力介绍 `small_talk` 做子句级确定性补漏，`read_batch_node` 补执行日志）：`test_multi_intent.py` 14 passed, 1 skipped，失败日志无。
+  - 2026-12-16 咨询误弹病史卡三层防线（`data_collector.py` 子句级科普/讲解动词过滤、`supervisor.py` 补漏不覆盖 L3 `consult` 子句、`build_execution_plan` 将会弹病史确认卡的任务排在 Stage 2 只读/咨询之后）：`test_multi_intent.py` + `test_history_confirm.py` + `test_graph_invariants.py` + `test_intent_cascade.py` 全部通过。
+  - 2026-12-16 方案 A（咨询中顺口提及家族史不弹阻塞卡、改为末尾温和中文提醒 + 补漏 `consult` 子句）与病史确认卡中文展示名修复（后端 `display_name` + 前端 `ChatView.vue` / `types.ts` 优先展示中文名及「家族病史/本人病史」）：后端 `test_multi_intent.py` + `test_history_confirm.py` + `test_frontend_types.py` 全部通过；前端 `npm test`（38 文件 429 passed）、`npm run type-check`、`npm run build` 全部通过。
+  - 2026-12-16 家族史后置句式与确认卡本人/家族切换修复（`data_collector.py` `_history_type_of` 前后文同分句扫描 + `_history_extend` 遇归档动作词停止；确认卡支持点击标签直接切换「本人病史 / 家族病史」并经 `HistoryChoiceIn.history_type` 落库）：后端 `test_multi_intent.py` + `test_history_confirm.py` + `test_frontend_types.py` 全部通过；前端 `npm test`（429 passed）、`npm run type-check`、`npm run build` 全部通过。

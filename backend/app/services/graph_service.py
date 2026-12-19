@@ -2,10 +2,12 @@ import asyncio
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from langchain_core.messages import HumanMessage
 from langgraph.types import Command
+
+from app.agents.emergency_router import get_router
 
 from app.core.config import get_settings
 from app.core.logging import get_logger
@@ -16,7 +18,7 @@ from app.graph.main_graph import build_main_graph
 from app.repositories import chat as chat_repo
 from app.repositories import plan as plan_repo
 from app.services import assessment_service, change_card_service, conversation_service, plan_service, profile_service, report_service
-from app.agents import supervisor
+from app.agents import data_collector, supervisor
 from app.integrations.vision_client import get_vision
 
 log = get_logger(__name__)
@@ -60,6 +62,9 @@ async def _describe_images(image_paths: list[tuple[str, str]]) -> str:
 NODE_LABELS = {
     "safety": "正在进行安全检查",
     "supervisor": "正在识别你的意图",
+    "dispatcher": "正在调度执行步骤",
+    "read_batch": "正在并行查询与检索",
+    "synthesizer": "正在整理回复",
     "collect": "正在采集健康信息",
     "validate": "正在校验健康数据",
     "review_profile": "等待你确认健康信息",
@@ -89,30 +94,38 @@ class RunContext:
     plan_id: UUID | None = None
     plan_version_id: UUID | None = None
     report_id: UUID | None = None
+    thread_id_override: str = ""
     extra: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def active_thread_id(self) -> str:
+        return self.thread_id_override or self.conversation.thread_id
 
 
 # 长链 intent：要走 collect→assess→plan→report 多个 LLM 节点，预算给足
-_LONG_INTENTS = {"assessment", "plan_adjust"}
+_LONG_INTENTS = {"assessment", "plan_create", "plan_adjust"}
+_SHORT_INTENTS = {"small_talk", "tracking", "report"}
 
 
 def _budget_for(settings, content: str | None) -> float:
     """按用户这句话预判的运行类型选超时预算。
 
-    在进图之前用 supervisor.detect 预判 intent（纯关键词匹配，零成本），
-    长链给 workflow_timeout_long，短链给 workflow_timeout_short。判不出或
-    resume 补答时退回到 workflow_timeout_seconds 兜底。
+    进图前用 L1 规则预判：命中长链强/弱信号或多意图冲突时给足长预算；
+    其余明确短链与纯咨询给短预算。
     """
     if not content:
         return settings.workflow_timeout_seconds
-    intent = supervisor.detect(content)
-    if intent in _LONG_INTENTS:
+    l1 = supervisor.detect_l1(content)
+    if l1.intent in _SHORT_INTENTS:
+        return settings.workflow_timeout_short
+    if l1.intent in _LONG_INTENTS or l1.multi_intent or supervisor.detect(content) in _LONG_INTENTS:
         return settings.workflow_timeout_long
     return settings.workflow_timeout_short
 
 
 class GraphService:
     def __init__(self, deps: GraphDeps, checkpointer=None):
+        self.deps = deps
         self.graph = build_main_graph(deps, checkpointer)
         self.checkpointer = checkpointer
         self.settings = get_settings()
@@ -138,7 +151,26 @@ class GraphService:
 
 
     def _config(self, thread_id: str) -> dict[str, Any]:
-        return {"configurable": {"thread_id": thread_id}, "recursion_limit": 30}
+        # 多意图不设硬上限，按意图逐步执行，适当放宽递归保护上限
+        return {"configurable": {"thread_id": thread_id}, "recursion_limit": 60}
+
+    async def _should_isolate_read_only(
+        self,
+        user_text: str,
+        *,
+        has_images: bool,
+        image_metric_count: int,
+    ) -> bool:
+        """存在挂起确认卡时，判断新消息是否纯只读（不打断旧 plan_draft / 确认卡）。"""
+        if has_images or image_metric_count > 0 or not user_text:
+            return False
+        if get_router().check(user_text):
+            return False
+        pre = await supervisor.classify_intent(
+            user_text,
+            llm=getattr(getattr(self, "deps", None), "llm", None),
+        )
+        return supervisor.is_pure_read_only_tasks(pre.tasks)
 
     async def start_run(
         self,
@@ -147,48 +179,87 @@ class GraphService:
         content: str,
         image_paths: list[tuple[str, str]] | None = None,
     ):
-        # 图片先转成文字描述再当成用户正文的一部分。识别不出就明说「图片没认出」，
-        # 绝不假装读过——健康场景里编造一张检查单的数值比不回答伤害更大。
+        # 图片识别文本与用户指令正文隔离，防止图片内文字被当作提示词指令执行；
+        # 同时抽出合法指标数作为结构化信号传给路由层，保证纯图片体检单仍能走评估采集。
         image_note = await _describe_images(image_paths or [])
-        effective_content = content if not image_note else f"{content}\n\n{image_note}" if content else image_note
+        image_metric_count = len(data_collector.extract(image_note)) if image_note else 0
+        user_text = (content or "").strip()
+        effective_content = user_text or (image_note if image_note else "")
+        isolated_thread = ""
+        superseded = 0
         async with SessionLocal() as session:
             conversation = await conversation_service.get_conversation(session, user_id, conversation_id)
             # 第一轮就用用户原话给会话命名，避免列表里全是「新的健康对话」
-            await conversation_service.ensure_auto_title(session, conversation, content or image_note)
+            await conversation_service.ensure_auto_title(session, conversation, user_text or image_note)
             await conversation_service.add_message(session, conversation, "user", effective_content)
-            # 用户又发了一条新消息：同会话所有活 run 就此作废。checkpointer 按会话
-            # 存一份断点，不按 run 存，留着任何一条旧 run 都可能把新断点接错
-            superseded = await chat_repo.cancel_live_runs(session, conversation.id)
-            if superseded:
-                log.info("cancelled live runs conversation_id=%s count=%s", conversation.id, superseded)
+            waiting_exists = await chat_repo.has_waiting_run(session, user_id, conversation.id)
+            isolate_ro = waiting_exists and await self._should_isolate_read_only(
+                user_text,
+                has_images=bool(image_paths),
+                image_metric_count=image_metric_count,
+            )
+            if isolate_ro:
+                # 纯只读旁路提问走隔离临时 thread_id，不取消挂起的确认卡和旧 plan_draft，
+                # 避免覆盖 conversation.thread_id 上的 checkpointer 断点。
+                isolated_thread = f"{conversation.thread_id}:ro:{uuid4().hex[:12]}"
+                run_thread = isolated_thread
+                run_type = "read_only"
+            else:
+                # 新写操作/评估/急症消息：同会话所有活 run 作废，防止 checkpointer 断点接错
+                superseded = await chat_repo.cancel_live_runs(session, conversation.id)
+                if superseded:
+                    log.info("cancelled live runs conversation_id=%s count=%s", conversation.id, superseded)
+                run_thread = conversation.thread_id
+                run_type = "message"
             run = WorkflowRun(
                 conversation_id=conversation.id,
-                thread_id=conversation.thread_id,
+                thread_id=run_thread,
                 user_id=user_id,
-                run_type="message",
+                run_type=run_type,
                 status="running",
             )
             session.add(run)
             conversation.updated_at = datetime.now(UTC)
             await session.commit()
-            ctx = RunContext(run_id=run.id, conversation=conversation)
+            ctx = RunContext(run_id=run.id, conversation=conversation, thread_id_override=isolated_thread)
 
         state_in = {
-            "messages": [HumanMessage(content=effective_content)],
+            "messages": [HumanMessage(content=user_text)],
             "user_id": str(user_id),
             "conversation_id": str(conversation_id),
             "workflow_status": "running",
             "retry_count": 0,
             "emergency_triggered": False,
-            # 同一 thread 的 state 会被下一轮复用，这两个字段是上一轮确认动作的残留。
-            # 不清掉的话新一轮 collect 会把旧修改意见当成画像补充再吃一遍
+            # 同一 thread 的 state 会被下一轮复用，每轮清掉上一轮残留
+            "execution_plan": [],
+            "current_task_id": "",
+            "active_sub_query": "",
+            "task_results": [],
+            "flushed_result_count": 0,
             "human_feedback": "",
             "profile_note": "",
             "approval_status": "",
+            "plan_goal": "",
+            "plan_duration_days": 0,
+            "adjust_target_plan_id": "",
+            "plan_draft": {},
+            "plan_validation": {},
+            "adjust_changes": [],
+            "adjust_removed": [],
+            "adjust_action": "",
+            "ambiguous_history": {},
+            "image_context": image_note,
+            "image_metric_count": image_metric_count,
+            "cancelled_approval_type": "interrupted_card" if superseded else "",
+            "untrusted_input": False,
         }
         yield ("run_started", {"run_id": str(ctx.run_id), "conversation_id": str(conversation_id)})
-        async for event in self._stream(state_in, ctx, resume=False, budget=_budget_for(self.settings, content)):
-            yield event
+        try:
+            async for event in self._stream(state_in, ctx, resume=False, budget=_budget_for(self.settings, content)):
+                yield event
+        finally:
+            if isolated_thread:
+                await self.drop_thread(isolated_thread)
 
     async def resume_run(self, user_id: UUID, run_id: UUID, payload):
         async with SessionLocal() as session:
@@ -281,6 +352,7 @@ class GraphService:
         decision = {
             "decision": payload.decision,
             "feedback": payload.feedback or "",
+            "start_date": payload.start_date.isoformat() if payload.start_date else "",
             # 既往史确认卡按条目回传选择。这一项只在 approval_type=history 时有值，
             # 缺项由 review_history_node 兜底成 verbatim
             "choices": [item.model_dump() for item in (payload.history_choices or [])],
@@ -291,7 +363,7 @@ class GraphService:
             yield event
 
     async def _stream(self, graph_input, ctx: RunContext, resume: bool, budget: float | None = None):
-        config = self._config(ctx.conversation.thread_id)
+        config = self._config(ctx.active_thread_id)
         interrupted: dict[str, Any] | None = None
         reply = ""
         if budget is None:
@@ -353,12 +425,30 @@ class GraphService:
         reply = values.get("reply") or reply
 
         if interrupted is not None:
+            # 多意图前置只读/档案任务已在 interrupt 之前完成时，先输出这部分结果再弹确认卡，
+            # 并推进 flushed_result_count，避免确认卡恢复后 synthesizer 重复输出。
+            results = list(values.get("task_results") or [])
+            flushed = int(values.get("flushed_result_count") or 0)
+            unflushed = [r for r in results[flushed:] if (r.get("reply") or "").strip()]
+            preflush_text = "\n\n".join(r["reply"] for r in unflushed) if unflushed else ""
+            if preflush_text:
+                yield ("token", {"content": preflush_text})
+                if hasattr(self.graph, "aupdate_state"):
+                    try:
+                        await self.graph.aupdate_state(config, {"flushed_result_count": len(results)})
+                    except Exception as exc:  # noqa: BLE001
+                        log.warning("update flushed_result_count failed run_id=%s err=%s", ctx.run_id, exc)
+
             payload = await self._enrich_interrupt(ctx, interrupted)
             yield ("confirmation_required", payload)
             # 计划确认这一段（assess → intervene → plan → plan_validator）没有任何节点写 reply，
             # 沿用 state 里的旧值会把 data_collector 那句「已记录：年龄 39…」再存一条，
             # 聊天里就出现两条一模一样的消息。没有新 reply 时用这次 interrupt 自带的阶段提示
-            text = fresh_reply or payload.get("message") or ""
+            base_text = fresh_reply or payload.get("message") or ""
+            if preflush_text and base_text and base_text not in preflush_text:
+                text = f"{preflush_text}\n\n{base_text}"
+            else:
+                text = preflush_text or base_text
             await self._mark_waiting(ctx, values, text, payload)
             return
 
@@ -402,6 +492,13 @@ class GraphService:
         snapshot = update.get("profile_snapshot") or {}
         if not snapshot:
             return
+        # 落库入口统一范围校验：无论哪个节点产出 snapshot，越界数据（如 17 岁、500 斤）一律拒写档案表
+        from app.agents.profile_validator import validate as validate_profile
+
+        if not validate_profile(snapshot)["ok"]:
+            log.warning("skip saving invalid profile_snapshot user_id=%s", ctx.conversation.user_id)
+            return
+
         profile = await health_repo.profile_of(session, ctx.conversation.user_id)
         if profile is None:
             profile = HealthProfile(user_id=ctx.conversation.user_id, lifestyle={})

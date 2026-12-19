@@ -783,6 +783,8 @@ export interface HistoryCandidate {
   condition_code: string
   /** 自定义条目的展示名，就是用户说的那句话；预置编码为空 */
   condition_label: string
+  /** 始终为可读中文名（优先原话，其次标准编码对应的中文病名），供确认卡直接展示 */
+  display_name?: string
   /** 规范名建议。为空表示这条没有可改写的说法 */
   suggested_code: string
   suggested_label: string

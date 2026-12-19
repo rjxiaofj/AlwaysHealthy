@@ -27,6 +27,8 @@ const metrics = [
 const trends = ref<Trend[]>([])
 const days = ref(30)
 const busy = ref(false)
+const metricError = ref('')
+const feedbackError = ref('')
 type ChartGranularity = 'day' | 'week' | 'month' | 'year'
 const chartGranularity = ref<ChartGranularity>('day')
 const SERIES_COLORS = ['#3b82f6', '#ef4444', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899', '#06b6d4', '#84cc16']
@@ -214,6 +216,7 @@ function resetFeedback() {
 }
 
 async function submitFeedback() {
+  feedbackError.value = ''
   const payload: Record<string, unknown> = {}
   if (feedback.value.mood_status) payload.mood_status = feedback.value.mood_status
   if (feedback.value.fatigue_level) payload.fatigue_level = feedback.value.fatigue_level
@@ -222,6 +225,7 @@ async function submitFeedback() {
     payload.execution_difficulty = feedback.value.execution_difficulty.trim()
   }
   if (!Object.keys(payload).length) {
+    feedbackError.value = '请至少填写或选择一项身体感受后再提交'
     toast.error('至少记录一项')
     return
   }
@@ -232,7 +236,9 @@ async function submitFeedback() {
     resetFeedback()
     feedbacks.value = await trackingApi.feedbackList(days.value)
   } catch (error) {
-    toast.error(error instanceof Error ? error.message : '记录失败')
+    const msg = error instanceof Error ? error.message : '记录失败'
+    feedbackError.value = msg
+    toast.error(msg)
   } finally {
     feedbackBusy.value = false
   }
@@ -292,8 +298,10 @@ async function reloadAll() {
 }
 
 async function submit() {
+  metricError.value = ''
   const value = Number(form.value.value)
   if (!value || Number.isNaN(value)) {
+    metricError.value = '请填写有效数值'
     toast.error('填写有效数值')
     return
   }
@@ -301,6 +309,7 @@ async function submit() {
   // 用户会在提示里看到「Invalid time value」这种英文
   const measuredAt = new Date(form.value.measured_at)
   if (!form.value.measured_at || Number.isNaN(measuredAt.getTime())) {
+    metricError.value = '请选择有效的测量时间'
     toast.error('选择测量时间')
     return
   }
@@ -313,7 +322,12 @@ async function submit() {
     form.value.value = ''
     await reloadAll()
   } catch (error) {
-    toast.error(error instanceof Error ? error.message : '记录失败')
+    const rawMsg = error instanceof Error ? error.message : '记录失败'
+    const msg = rawMsg.includes('请求参数不符合要求')
+      ? '数值超出合理范围，请核对后重新输入'
+      : rawMsg
+    metricError.value = msg
+    toast.error(msg)
   } finally {
     busy.value = false
   }
@@ -718,6 +732,9 @@ onBeforeUnmount(() => {
               空腹八小时以上
             </label>
             <button class="btn btn-primary" :disabled="busy" @click="submit">{{ busy ? '保存中' : '记录' }}</button>
+            <p v-if="metricError" role="alert" class="text-[12px]" :style="{ color: 'var(--color-danger)' }" data-testid="metric-error">
+              {{ metricError }}
+            </p>
             <p class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
               血压建议静坐五分钟后测量，体重建议晨起空腹同一台秤。单位与测量条件会一起保存。
             </p>
@@ -806,6 +823,9 @@ onBeforeUnmount(() => {
             <button class="btn btn-primary" :disabled="feedbackBusy" @click="submitFeedback">
               {{ feedbackBusy ? '保存中' : '记录感受' }}
             </button>
+            <p v-if="feedbackError" role="alert" class="text-[12px]" :style="{ color: 'var(--color-danger)' }" data-testid="feedback-error">
+              {{ feedbackError }}
+            </p>
           </div>
         </section>
       </div>

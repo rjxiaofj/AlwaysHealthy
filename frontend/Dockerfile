@@ -9,8 +9,8 @@ RUN npm ci --no-audit --no-fund
 COPY frontend/ ./
 
 # 后端源在构建时写进产物。跨端口部署必须指到后端容器映射到宿主机的地址，
-# 留空则回落到同源 /api/v1（同源方案已废弃，这里默认给 8087）
-ARG VITE_API_ORIGIN=http://127.0.0.1:8087
+# 留空则回落到同源 /api/v1（同源方案已废弃，这里默认给 8089）
+ARG VITE_API_ORIGIN=http://127.0.0.1:8089
 ENV VITE_API_ORIGIN=${VITE_API_ORIGIN}
 
 # 出两份产物：

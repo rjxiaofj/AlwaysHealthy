@@ -3,6 +3,7 @@ from typing import Any
 
 from app.core.config import get_settings
 from app.core.logging import get_logger
+from app.integrations.bge_encoder import encode_texts, get_bge_model
 from app.tools.knowledge_base.retriever import Evidence, _parse_document
 
 log = get_logger(__name__)
@@ -16,10 +17,9 @@ class VectorRetriever:
     def __init__(self, directory: Path | None = None):
         settings = get_settings()
         import chromadb
-        from sentence_transformers import SentenceTransformer
 
         self.directory = directory or Path(settings.knowledge_dir)
-        self.model = SentenceTransformer(settings.bge_model_path)
+        self.model = get_bge_model()
         self.client = chromadb.PersistentClient(path=settings.chroma_dir)
         self.collection = self.client.get_or_create_collection(
             name=self.collection_name, metadata={"hnsw:space": "cosine"}
@@ -59,7 +59,7 @@ class VectorRetriever:
         log.info("chroma synced new sources=%s chunks=%s", len(missing), len(flat))
 
     def _encode(self, texts: list[str]) -> list[list[float]]:
-        return self.model.encode(texts, normalize_embeddings=True).tolist()
+        return encode_texts(texts)
 
     def _index(self) -> None:
         chunks: list[Evidence] = []

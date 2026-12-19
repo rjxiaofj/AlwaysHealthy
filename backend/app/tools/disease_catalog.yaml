@@ -1,0 +1,613 @@
+version: "1.0.0"
+# 既往史与常见病结构化词典。
+# 硬约束：
+# 1. chd / stroke / cvd 被规则引擎 cvd_history 直接消费，只许保留不许改名。
+# 2. aliases 只放临床等价别名；不同临床实体（如肾结石与输尿管结石）必须分列不同 code。
+# 3. colloquial 供 L2 BGE-M3 语义召回使用，命中后仍需经确认卡由用户决定 normalized / verbatim / drop。
+diseases:
+  - code: hypertension
+    label: 高血压
+    category: 心血管
+    aliases: [高血压病, 血压高, 高血压病史]
+    colloquial: [血压一直偏高, 平时血压高, 高压一直降不下来, 一直在吃降压药, 血压经常超标]
+    note: 常见慢病
+  - code: diabetes
+    label: 糖尿病
+    category: 代谢内分泌
+    aliases: [血糖高, 糖尿病史, 二型糖尿病, 2型糖尿病, 一型糖尿病, 1型糖尿病]
+    colloquial: [血糖一直高, 查出糖高, 血糖降不下来, 平时要打胰岛素, 一直吃降糖药, 控不住糖]
+    note: 常见慢病
+  - code: chd
+    label: 冠心病
+    category: 心血管
+    aliases: [冠心病史, 心梗, 心肌梗死, 冠状动脉粥样硬化性心脏病]
+    colloquial: [心脏血管堵了, 放过心脏支架, 心脏供血不足, 血管窄了, 之前犯过心梗]
+    note: 规则引擎 cvd_history 直接消费，禁止改 code
+  - code: stroke
+    label: 脑卒中
+    category: 心血管
+    aliases: [脑梗, 脑梗塞, 脑卒中史, 中风, 脑出血]
+    colloquial: [脑血管堵了, 偏瘫过, 以前中过风, 脑子里血管破了, 轻微脑梗过]
+    note: 规则引擎 cvd_history 直接消费，禁止改 code
+  - code: cvd
+    label: 心血管疾病
+    category: 心血管
+    aliases: [心血管病]
+    colloquial: [心脏不太好, 心脏一直有毛病, 心血管有问题]
+    note: 规则引擎 cvd_history 直接消费，禁止改 code
+  - code: dyslipidemia
+    label: 血脂异常
+    category: 代谢内分泌
+    aliases: [血脂高, 高血脂, 高脂血症, 胆固醇高, 甘油三酯高]
+    colloquial: [血太稠, 血脂一直超标, 血液里油太多, 体检胆固醇爆表, 甘油三酯偏高]
+    note: 常见慢病
+  - code: fatty_liver
+    label: 脂肪肝
+    category: 消化肝胆
+    aliases: [脂肪性肝病, 轻度脂肪肝, 中度脂肪肝, 重度脂肪肝]
+    colloquial: [肝上长油了, 肝脏脂肪多, B超说肝太油, 肝里堆满脂肪, 体检说有油肝]
+    note: 常见体检异常
+  - code: ckd
+    label: 慢性肾脏病
+    category: 泌尿肾脏
+    aliases: [肾功能不全, 慢性肾病, 肾衰, 肾功能减退]
+    colloquial: [肾不太好, 肌酐一直高, 肾脏功能下降, 肾小球滤过率低, 肾脏有老毛病]
+    note: 慢病
+  - code: hyperuricemia
+    label: 高尿酸血症
+    category: 代谢内分泌
+    aliases: [尿酸高]
+    colloquial: [体检尿酸超标, 尿酸一直降不下来, 尿酸四五百, 血尿酸偏高]
+    note: 代谢异常
+  - code: gout
+    label: 痛风
+    category: 代谢内分泌
+    aliases: [痛风性关节炎, 痛风史]
+    colloquial: [脚大拇指半夜肿痛发作, 喝啤酒脚趾头肿痛, 关节长痛风石, 痛风老犯]
+    note: 代谢慢病
+  - code: copd
+    label: 慢性阻塞性肺疾病
+    category: 呼吸
+    aliases: [慢阻肺]
+    colloquial: [老慢支肺气肿]
+    note: 呼吸慢病
+  - code: asthma
+    label: 哮喘
+    category: 呼吸
+    aliases: [支气管哮喘]
+    colloquial: [一变天就喘不上气]
+    note: 呼吸慢病
+  - code: thyroid
+    label: 甲状腺疾病
+    category: 代谢内分泌
+    aliases: [甲减, 甲亢, 甲状腺功能减退, 甲状腺功能亢进, 桥本甲状腺炎]
+    colloquial: [脖子甲状腺有问题]
+    note: 内分泌
+  - code: thyroid_nodule
+    label: 甲状腺结节
+    category: 代谢内分泌
+    aliases: [甲状腺小结节]
+    colloquial: [脖子里查出小结节]
+    note: 与甲亢/甲减分开记录
+  - code: osteoporosis
+    label: 骨质疏松
+    category: 骨骼肌肉
+    aliases: [骨质疏松症]
+    colloquial: [骨密度太低]
+    note: 骨骼慢病
+  - code: anemia
+    label: 贫血
+    category: 血液
+    aliases: [缺铁性贫血, 轻度贫血, 地中海贫血]
+    colloquial: [血红蛋白一直偏低]
+    note: 血液
+  - code: arrhythmia
+    label: 心律失常
+    category: 心血管
+    aliases: [心律不齐, 房颤, 早搏, 室性早搏]
+    colloquial: [心脏老是乱跳, 偷停]
+    note: 心血管
+  - code: heart_failure
+    label: 心力衰竭
+    category: 心血管
+    aliases: [心衰, 心功能不全]
+    colloquial: [心脏泵血不够]
+    note: 心血管
+  - code: gastric_ulcer
+    label: 消化性溃疡
+    category: 消化肝胆
+    aliases: [胃溃疡, 十二指肠溃疡]
+    colloquial: [胃里烂了溃疡]
+    note: 消化
+  - code: gastritis
+    label: 慢性胃炎
+    category: 消化肝胆
+    aliases: [胃炎, 浅表性胃炎, 萎缩性胃炎, 非萎缩性胃炎]
+    colloquial: [老胃病, 胃黏膜发炎, 胃一直不好, 胃镜查出胃炎, 胃里老发炎]
+    note: 消化
+  - code: gerd
+    label: 胃食管反流病
+    category: 消化肝胆
+    aliases: [胃食管反流, 反流性食管炎]
+    colloquial: [老是反酸烧心, 吃完饭往上反酸水, 胸口老烧心, 躺下就反胃酸]
+    note: 消化
+  - code: depression
+    label: 抑郁障碍
+    category: 心理精神
+    aliases: [抑郁症]
+    colloquial: [确诊了重度抑郁, 医院开了抗抑郁药, 情绪低落确诊抑郁]
+    note: 心理
+  - code: anxiety
+    label: 焦虑障碍
+    category: 心理精神
+    aliases: [焦虑症, 广泛性焦虑]
+    colloquial: [医院诊断焦虑, 吃着抗焦虑的药, 经常惊恐发作焦虑]
+    note: 心理
+  - code: sleep_apnea
+    label: 睡眠呼吸暂停
+    category: 睡眠呼吸
+    aliases: [打鼾憋醒, 睡眠呼吸暂停综合征, 阻塞性睡眠呼吸暂停]
+    colloquial: [睡觉打呼噜会憋醒, 晚上睡觉会突然憋气, 戴着呼吸机睡觉, 打鼾严重缺氧]
+    note: 睡眠
+  - code: kidney_stone
+    label: 肾结石
+    category: 泌尿肾脏
+    aliases: [肾石症, 肾盏结石, 肾盂结石]
+    colloquial: [肾里有石头, 腰子长结石, 肾脏长石头, 肾里面有小石头, B超说肾里有石子, 腰子里长石头]
+    note: 不与输尿管结石、尿路结石混并
+  - code: ureteral_stone
+    label: 输尿管结石
+    category: 泌尿肾脏
+    aliases: [输尿管下段结石, 输尿管上段结石]
+    colloquial: [石头卡在输尿管里, 输尿管里有石子堵着, 石头掉进输尿管]
+    note: 与肾结石独立编码
+  - code: urinary_stone
+    label: 尿路结石
+    category: 泌尿肾脏
+    aliases: [泌尿系结石, 尿道结石]
+    colloquial: [尿道里有石头, 尿路里长石头, 泌尿系统有石头]
+    note: 独立于肾结石与输尿管结石
+  - code: gallstone
+    label: 胆结石
+    category: 消化肝胆
+    aliases: [胆囊结石, 胆管结石]
+    colloquial: [胆里长石头, 胆囊里有石头, 胆囊长满石头, 胆里查出石子, 胆囊里有泥沙样石头]
+    note: 肝胆
+  - code: allergic_rhinitis
+    label: 过敏性鼻炎
+    category: 耳鼻喉
+    aliases: [变应性鼻炎, 鼻炎]
+    colloquial: [换季老打喷嚏流鼻涕的鼻炎, 一到春秋鼻子就痒打喷嚏, 常年鼻子堵流清涕]
+    note: 耳鼻喉
+  - code: chronic_pharyngitis
+    label: 慢性咽炎
+    category: 耳鼻喉
+    aliases: [咽炎, 咽喉炎]
+    colloquial: [嗓子老有异物感的咽炎, 早上刷牙干呕嗓子干, 喉咙老发炎卡痰]
+    note: 耳鼻喉
+  - code: cervical_spondylosis
+    label: 颈椎病
+    category: 骨骼肌肉
+    aliases: [颈椎间盘突出, 颈椎反弓]
+    colloquial: [脖子颈椎变形压迫神经, 颈椎曲度变直手麻, 颈椎劳损老头晕]
+    note: 骨骼肌肉
+  - code: lumbar_disc_herniation
+    label: 腰椎间盘突出
+    category: 骨骼肌肉
+    aliases: [腰突, 腰椎间盘突出症, 腰椎间盘膨出]
+    colloquial: [腰椎盘突出压迫坐骨神经, 腰椎突出连着腿麻, 拍核磁说腰椎盘突出来了]
+    note: 骨骼肌肉
+  - code: pulmonary_nodule
+    label: 肺结节
+    category: 呼吸
+    aliases: [肺部结节, 磨玻璃结节]
+    colloquial: [肺上查出阴影小结节, CT说肺里有小斑点, 肺里长了个几毫米的小疙瘩]
+    note: 体检常见
+  - code: breast_hyperplasia
+    label: 乳腺增生
+    category: 妇科乳腺
+    aliases: [乳腺结节]
+    colloquial: [体检乳腺有增生结节]
+    note: 体检常见
+  - code: uterine_fibroid
+    label: 子宫肌瘤
+    category: 妇科乳腺
+    aliases: [子宫平滑肌瘤]
+    colloquial: [子宫里长了肌瘤]
+    note: 妇科
+  - code: pcos
+    label: 多囊卵巢综合征
+    category: 妇科乳腺
+    aliases: [多囊卵巢, 多囊]
+    colloquial: [查出多囊不排卵]
+    note: 妇科内分泌
+  - code: eczema
+    label: 湿疹
+    category: 皮肤
+    aliases: [慢性湿疹, 特应性皮炎]
+    colloquial: [皮肤反复起疹子痒]
+    note: 皮肤
+  - code: psoriasis
+    label: 银屑病
+    category: 皮肤
+    aliases: [牛皮癣]
+    colloquial: [身上起银白色皮屑]
+    note: 皮肤
+  - code: vitiligo
+    label: 白癜风
+    category: 皮肤
+    aliases: []
+    colloquial: [皮肤长白斑确诊白癜风]
+    note: 皮肤
+  - code: migraine
+    label: 偏头痛
+    category: 神经
+    aliases: [偏头疼]
+    colloquial: [经常一边脑袋抽着疼]
+    note: 神经
+  - code: rheumatoid_arthritis
+    label: 类风湿关节炎
+    category: 风湿免疫
+    aliases: [类风湿性关节炎, 类风湿]
+    colloquial: [早上起来手指关节僵硬肿痛]
+    note: 风湿免疫
+  - code: osteoarthritis
+    label: 骨关节炎
+    category: 骨骼肌肉
+    aliases: [退行性骨关节炎, 膝关节炎]
+    colloquial: [膝盖软骨磨损疼]
+    note: 骨骼肌肉
+  - code: hepatitis_b
+    label: 乙型肝炎
+    category: 消化肝胆
+    aliases: [乙肝, 慢性乙肝, 乙肝病毒携带者]
+    colloquial: [大三阳, 小三阳]
+    note: 肝胆
+  - code: coronary_stent
+    label: 冠脉支架术后
+    category: 心血管
+    aliases: [心脏支架术后, 冠脉介入术后]
+    colloquial: [心脏里放了支架]
+    note: 术后状态，独立于冠心病
+  - code: hypotension
+    label: 低血压
+    category: 心血管
+    aliases: [体位性低血压]
+    colloquial: [血压一直偏低]
+    note: 心血管
+  - code: myocarditis
+    label: 心肌炎
+    category: 心血管
+    aliases: [病毒性心肌炎]
+    colloquial: [感冒引发心肌发炎]
+    note: 心血管
+  - code: varicose_veins
+    label: 下肢静脉曲张
+    category: 心血管
+    aliases: [静脉曲张]
+    colloquial: [腿上青筋鼓起来]
+    note: 血管
+  - code: carotid_plaque
+    label: 颈动脉斑块
+    category: 心血管
+    aliases: [颈动脉粥样硬化斑块]
+    colloquial: [脖子血管里长斑块]
+    note: 体检常见
+  - code: prediabetes
+    label: 糖尿病前期
+    category: 代谢内分泌
+    aliases: [空腹血糖受损, 糖耐量异常, 糖耐量受损]
+    colloquial: [血糖临界偏高还没到糖尿病]
+    note: 与糖尿病分开记录
+  - code: gestational_diabetes
+    label: 妊娠期糖尿病
+    category: 代谢内分泌
+    aliases: [妊娠糖尿病]
+    colloquial: [怀孕时血糖高]
+    note: 孕期代谢
+  - code: hypothyroidism
+    label: 甲状腺功能减退症
+    category: 代谢内分泌
+    aliases: [原发性甲减, 亚临床甲减]
+    colloquial: [甲状腺激素分泌不足]
+    note: 细化内分泌
+  - code: hyperthyroidism
+    label: 甲状腺功能亢进症
+    category: 代谢内分泌
+    aliases: [格雷夫斯病, Graves病]
+    colloquial: [甲状腺激素分泌过多手抖]
+    note: 细化内分泌
+  - code: obesity
+    label: 肥胖症
+    category: 代谢内分泌
+    aliases: [单纯性肥胖, 中心性肥胖]
+    colloquial: [重度超重肥胖]
+    note: 代谢
+  - code: metabolic_syndrome
+    label: 代谢综合征
+    category: 代谢内分泌
+    aliases: [胰岛素抵抗综合征]
+    colloquial: [三高合并腹型肥胖]
+    note: 代谢
+  - code: helicobacter_pylori
+    label: 幽门螺杆菌感染
+    category: 消化肝胆
+    aliases: [幽门螺旋杆菌感染, Hp阳性]
+    colloquial: [吹气查出幽门螺杆菌阳性]
+    note: 体检常见
+  - code: ibs
+    label: 肠易激综合征
+    category: 消化肝胆
+    aliases: [肠易激]
+    colloquial: [一紧张或吃凉的就拉肚子]
+    note: 消化
+  - code: ulcerative_colitis
+    label: 溃疡性结肠炎
+    category: 消化肝胆
+    aliases: [溃结]
+    colloquial: [肠道慢性溃疡反复便血]
+    note: 炎症性肠病
+  - code: crohns_disease
+    label: 克罗恩病
+    category: 消化肝胆
+    aliases: [节段性肠炎]
+    colloquial: [慢性肉芽肿性肠炎]
+    note: 炎症性肠病
+  - code: gallbladder_polyp
+    label: 胆囊息肉
+    category: 消化肝胆
+    aliases: [胆囊息肉样病变]
+    colloquial: [胆囊壁长了小息肉]
+    note: 体检常见，独立于胆结石
+  - code: cholecystitis
+    label: 胆囊炎
+    category: 消化肝胆
+    aliases: [慢性胆囊炎, 急性胆囊炎]
+    colloquial: [胆囊发炎右上腹疼]
+    note: 肝胆
+  - code: liver_cyst
+    label: 肝囊肿
+    category: 消化肝胆
+    aliases: [单纯性肝囊肿]
+    colloquial: [肝上查出小水泡]
+    note: 体检常见
+  - code: hepatic_hemangioma
+    label: 肝血管瘤
+    category: 消化肝胆
+    aliases: [肝脏血管瘤]
+    colloquial: [肝上长了良性血管瘤]
+    note: 体检常见
+  - code: cirrhosis
+    label: 肝硬化
+    category: 消化肝胆
+    aliases: [代偿期肝硬化, 失代偿期肝硬化]
+    colloquial: [肝脏纤维化变硬]
+    note: 肝胆
+  - code: pancreatitis
+    label: 胰腺炎
+    category: 消化肝胆
+    aliases: [急性胰腺炎, 慢性胰腺炎]
+    colloquial: [胰腺发炎上腹剧痛]
+    note: 消化
+  - code: hemorrhoids
+    label: 痔疮
+    category: 消化肝胆
+    aliases: [内痔, 外痔, 混合痔]
+    colloquial: [肛门长痔核便血]
+    note: 肛肠常见
+  - code: chronic_constipation
+    label: 慢性便秘
+    category: 消化肝胆
+    aliases: [功能性便秘, 习惯性便秘]
+    colloquial: [常年排便困难]
+    note: 消化
+  - code: colon_polyp
+    label: 结肠息肉
+    category: 消化肝胆
+    aliases: [肠息肉, 直肠息肉, 大肠息肉]
+    colloquial: [肠镜查出息肉]
+    note: 消化
+  - code: chronic_bronchitis
+    label: 慢性支气管炎
+    category: 呼吸
+    aliases: [老慢支]
+    colloquial: [常年冬天咳嗽咳痰]
+    note: 呼吸
+  - code: bronchiectasis
+    label: 支气管扩张
+    category: 呼吸
+    aliases: [支扩]
+    colloquial: [支气管变形反复咳浓痰]
+    note: 呼吸
+  - code: pneumonia_history
+    label: 肺炎病史
+    category: 呼吸
+    aliases: [肺炎, 细菌性肺炎, 支原体肺炎]
+    colloquial: [肺部感染住过院]
+    note: 呼吸
+  - code: tuberculosis_history
+    label: 肺结核病史
+    category: 呼吸
+    aliases: [肺结核, 陈旧性肺结核]
+    colloquial: [以前得过肺痨]
+    note: 传染呼吸
+  - code: renal_cyst
+    label: 肾囊肿
+    category: 泌尿肾脏
+    aliases: [单纯性肾囊肿]
+    colloquial: [肾上查出小水泡]
+    note: 体检常见
+  - code: nephritis
+    label: 慢性肾炎
+    category: 泌尿肾脏
+    aliases: [慢性肾小球肾炎, IgA肾病]
+    colloquial: [肾小球发炎尿蛋白高]
+    note: 泌尿肾脏
+  - code: uti
+    label: 泌尿系感染
+    category: 泌尿肾脏
+    aliases: [尿路感染, 膀胱炎]
+    colloquial: [尿频尿急尿痛感染]
+    note: 泌尿
+  - code: bph
+    label: 前列腺增生
+    category: 男科泌尿
+    aliases: [良性前列腺增生, 前列腺肥大]
+    colloquial: [前列腺变大夜尿多]
+    note: 男科常见
+  - code: prostatitis
+    label: 前列腺炎
+    category: 男科泌尿
+    aliases: [慢性前列腺炎]
+    colloquial: [前列腺发炎尿不尽]
+    note: 男科常见
+  - code: frozen_shoulder
+    label: 肩周炎
+    category: 骨骼肌肉
+    aliases: [粘连性肩关节囊炎, 五十肩]
+    colloquial: [肩膀冻住抬不起来]
+    note: 骨骼肌肉
+  - code: ankylosing_spondylitis
+    label: 强直性脊柱炎
+    category: 风湿免疫
+    aliases: [强直]
+    colloquial: [脊柱僵硬半夜腰背疼]
+    note: 风湿免疫
+  - code: sle
+    label: 系统性红斑狼疮
+    category: 风湿免疫
+    aliases: [红斑狼疮]
+    colloquial: [脸上长蝶形红斑免疫病]
+    note: 风湿免疫
+  - code: sjogren_syndrome
+    label: 干燥综合征
+    category: 风湿免疫
+    aliases: [干眼口干免疫病]
+    colloquial: [常年口干眼干免疫异常]
+    note: 风湿免疫
+  - code: epilepsy
+    label: 癫痫
+    category: 神经
+    aliases: [癫痫病]
+    colloquial: [羊角风发作]
+    note: 神经
+  - code: parkinsons
+    label: 帕金森病
+    category: 神经
+    aliases: [帕金森, 震颤麻痹]
+    colloquial: [手不自主发抖动作变慢]
+    note: 神经
+  - code: alzheimers
+    label: 阿尔茨海默病
+    category: 神经
+    aliases: [老年痴呆, 老年期痴呆]
+    colloquial: [记忆力严重衰退认不得人]
+    note: 神经
+  - code: vertigo
+    label: 良性阵发性位置性眩晕
+    category: 神经
+    aliases: [耳石症]
+    colloquial: [一翻身就天旋地转]
+    note: 耳鼻喉神经
+  - code: insomnia_disorder
+    label: 慢性失眠障碍
+    category: 心理精神
+    aliases: [慢性失眠, 长期失眠]
+    colloquial: [常年整夜睡不着觉]
+    note: 睡眠心理
+  - code: bipolar_disorder
+    label: 双相情感障碍
+    category: 心理精神
+    aliases: [双相障碍, 躁郁症]
+    colloquial: [情绪大起大落一会躁狂一会抑郁]
+    note: 心理精神
+  - code: sinusitis
+    label: 鼻窦炎
+    category: 耳鼻喉
+    aliases: [慢性鼻窦炎]
+    colloquial: [鼻窦发炎流浓鼻涕头闷]
+    note: 耳鼻喉
+  - code: otitis_media
+    label: 中耳炎
+    category: 耳鼻喉
+    aliases: [慢性中耳炎, 分泌性中耳炎]
+    colloquial: [耳朵里面发炎流脓]
+    note: 耳鼻喉
+  - code: tinnitus
+    label: 慢性耳鸣
+    category: 耳鼻喉
+    aliases: [神经性耳鸣]
+    colloquial: [耳朵里一直嗡嗡响]
+    note: 耳鼻喉
+  - code: glaucoma
+    label: 青光眼
+    category: 眼科
+    aliases: [开角型青光眼, 闭角型青光眼]
+    colloquial: [眼压高损伤视神经]
+    note: 眼科
+  - code: cataract
+    label: 白内障
+    category: 眼科
+    aliases: [老年性白内障]
+    colloquial: [眼睛晶状体混浊看不清]
+    note: 眼科
+  - code: dry_eye
+    label: 干眼症
+    category: 眼科
+    aliases: [干眼]
+    colloquial: [眼睛常年干涩发红]
+    note: 眼科
+  - code: urticaria
+    label: 荨麻疹
+    category: 皮肤
+    aliases: [慢性荨麻疹]
+    colloquial: [身上反复起风团疙瘩很痒]
+    note: 皮肤
+  - code: seborrheic_dermatitis
+    label: 脂溢性皮炎
+    category: 皮肤
+    aliases: [头皮脂溢性皮炎]
+    colloquial: [头皮脸部爱出油起皮发红]
+    note: 皮肤
+  - code: herpes_zoster
+    label: 带状疱疹
+    category: 皮肤
+    aliases: [缠腰龙, 蛇盘疮]
+    colloquial: [腰上起一串水泡神经痛]
+    note: 皮肤神经
+  - code: endometriosis
+    label: 子宫内膜异位症
+    category: 妇科
+    aliases: [内异症, 巧克力囊肿]
+    colloquial: [子宫内膜长到外面痛经严重]
+    note: 妇科
+  - code: adenomyosis
+    label: 子宫腺肌症
+    category: 妇科
+    aliases: [子宫腺肌病]
+    colloquial: [子宫变大痛经出血多]
+    note: 妇科
+  - code: ovarian_cyst
+    label: 卵巢囊肿
+    category: 妇科
+    aliases: [生理性卵巢囊肿]
+    colloquial: [卵巢里查出囊肿]
+    note: 妇科
+  - code: hepatitis_c
+    label: 丙型肝炎
+    category: 消化肝胆
+    aliases: [丙肝]
+    colloquial: [丙肝抗体阳性]
+    note: 传染肝病
+  - code: periodontitis
+    label: 牙周炎
+    category: 口腔
+    aliases: [慢性牙周炎]
+    colloquial: [牙龈萎缩牙齿松动出血]
+    note: 口腔
+  - code: thrombocytopenia
+    label: 血小板减少症
+    category: 血液
+    aliases: [血小板减少, 免疫性血小板减少症]
+    colloquial: [体检血小板一直偏低容易淤青]
+    note: 血液
