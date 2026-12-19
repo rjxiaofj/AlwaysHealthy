@@ -1096,3 +1096,39 @@ CI 上一向是绿的、只要 25 秒，因为 `.env` 不入库、密钥为空�
 | RP-03 | 进入含待识别文件的报告记录页 | 后台自动触发识别，识别中展示单文件局部遮罩层，左上角返回图标在标题左侧，无「查看结果」按钮 | 符合，`ReportRecordView.spec.ts` 与后端 `test_report_records.py` / `test_report_upload_flow.py` 20 项全过 | 无 |
 | RP-04 | `smart_parse` 与 `report_analysis_service.analyze` | 保存并向综合分析传递多模态/文本识别原文 `raw_text`，返回报告完整内容 | 符合，后端 20 项测试全过 | 无 |
 | TR-01 | 指标趋势页「设备与数据来源」 | 默认展示小米运动健康及 3 步登录授权引导，点下拉切换小米/华为/蓝牙/文件 | 符合，`TrendsView.spec.ts` 全过 | 无 |
+
+
+## 2026-12-19 意图路由收紧、个人档案查询、模板精简加粗、提示词去系统腔与知识库整合
+
+| 编号 | 输入 | 期望 | 实际 | 失败位置 |
+|---|---|---|---|---|
+| RT-01 | 「我上次记录的血压是多少？平时要注意什么？」等 4 句个人指标查询（含模拟 LLM 误判 report/assessment） | `supervisor.detect` 与 `detect_with_llm` 均归 `consult`，`_build_user_context` 读取带日期的最新已确认血压且排除 pending 设备读数 | 符合，第 2 轮专项 A1/A2/C1-C14 全部通过 | 无 |
+| RT-02 | 「帮我做一次健康评估」「我要监控评估」「看看我上次评估报告」 | 分别归 `assessment` / `report`，评估与报告摘要用精简加粗固定模板并引导至健康评估/报告中心页 | 符合，第 2 轮专项 B1/F1-F4 通过 | 无 |
+| EM-01 | 急症词（胸痛/喘不上气/嘴歪/不想活了/大出血）与高风险评估（血压 185/115）/信息不足维度 | 直接返回本地加粗固定模板，云端 LLM 调用次数严格为 0 | 符合，第 2 轮专项 D1-D3/E1-E8 通过 | 无 |
+| PR-01 | 全局扫描 `backend/app/` 与 `knowledge/` 禁用词（「已审核」「资料提示」）+ 提示词与兜底文案 | 零命中且回复自然精炼、重点加粗 | 符合，`test_consult_guard.py` 与全库扫描 0 命中 | 无 |
+| FE-02 | 前端 `chatFormat.spec.ts`、`ChatView.spec.ts`、`npm test`、`type-check`、`build` | 助手 `**加粗**` 安全渲染为 `<strong>` 且转义 HTML，全量测试与构建通过 | 符合，39 文件 434 用例全过，type-check 与 build 通过（`npm run size` 记录 totalJs 156.0 kB / totalCss 14.4 kB，沿用基线未改预算） | 无 |
+| KB-01 | CodeBuddy（`custom-local:workbuddy-ai/deepseek-v4.1-flash`）知识库盘点合并去重（208→122 份，`sport_*.md` 61→7 份） | 10 个规则引擎引用 `source_id` 全部保留，格式/元数据/索引契约全过 | 符合，271 项知识库与规则引擎单测全过 | 无 |
+| QA-01 | CodeBuddy（`custom-local:workbuddy-ai/deepseek-v4.1-flash`）第 1~4 轮全量回归 + 28 题问答与知识库逐条对比 | 无幻觉编造数字、无跨人群越界、召回精准、全量回归通过 | 第 3 轮检出跨人群警示误报、人群标签、6 处召回偏差、档案查询误判与营养素后置剂量误伤，修复后第 4 轮 28/28 题 207/207 项全过，第 2 轮 59/59，后端全量 pytest 1126 passed | 初轮 6 处召回与规则边界已闭环，详记于 `qa_audit_report.md` |
+
+## 2026-12-19 真人模拟端到端实测（真实 HTTP + SSE，端口 18089，独立 SQLite）
+
+| 编号 | 输入 | 期望 | 实际 | 失败位置 |
+|---|---|---|---|---|
+| HE-01 | 真实后端 18089 + 临时 SQLite + 关键词检索（无可用 DeepSeek key，未连通真实 LLM）跑场景 1~6 | 6 场景严格验收全过、无禁用系统腔、旧急症不串轮、pending 不泄露 | 49/49 严格断言通过；期间修复病名建议问句误入 collect、无 LLM 时档案血压不报数值日期、跨人群本地兜底照搬糖尿病处理 | 无 |
+| HE-02 | 回归 `pytest tests/unit tests/contract`、`pytest tests/api`、前端 `npm test`、`npm run type-check` | 全绿 | 后端 757 passed + 222 passed；前端 39 文件 434 passed，type-check 通过；`npm run build` 在本机 node v23.11.0 上 SIGSEGV(139) 未通过 | `frontend` 构建环境 |
+| E2E-02 | 清理 `alwayshealthy-postgres-1` 多余测试账号 + 前端清 `dist` 后 `npm run build` | `users` 仅保留 `admin` 与 `user`，前端构建通过 | 符合：`DELETE 63`，`users` 仅剩 `admin(admin,active)` 与 `user(user,active)`；`vite build` 2.87s 通过 | 无 |
+| DOCKER-E2E-01 | 同步 `alwayshealthy-backend-1`/`frontend-1`（8089/8087/8088），清理 101 条旧知识台账（余 122 条）并重建 BGE-M3 向量索引（967 片段），由 CodeBuddy（`workbuddy-ai/deepseek-v4.1-flash`）跑 6 个真机云端大模型场景 | 全场景通过：无评估摘要泄露、无旧急症误报、无禁用系统腔、136/86 准确报出且不漏 pending 178/133、6 轮云端科普无幻觉、`users` 仅剩 `admin` 和 `user` | 符合，全部场景 0 缺陷通过，详见 `docker_live_e2e_report.md` | 无 |
+| UI-CLICK-01 | 恢复 `AgentTracePanel` 智能体协作动画、依据逐行去重带 `[1]` 索引，重建 `alwayshealthy-frontend-1`；CodeBuddy 为 `user` 补全 15 项生活方式（含心理）+ 12 类指标 96 条 + 1 条蓝牙 pending + 2 次完整五维评估/报告 + 14 天生效计划/18 次打卡/4 条提醒，并用 Playwright Chromium 逐页点击 7 个用户端页面与管理端 | 0 console/JS/HTTP 错误；发送中捕捉旋转动画并自动折叠可展开 3 步；`<strong>` 加粗无 `**` 残留；依据逐行去重带 `[1]/[2]/[3]`；评估五维含心理全无信息不足；`users` 仅剩 `admin` 和 `user` | 符合：前端 40 文件 441 用例/type-check/build 全过，Playwright 实测全绿，详见 `user_seed_and_click_report.md` | 无 |
+
+
+## 2026-12-19 全页面合理性巡检、页面修复与 Docker 终验
+
+| 编号 | 输入 | 期望 | 实际 | 失败位置 |
+|---|---|---|---|---|
+| UI-AUDIT-01 | Playwright Chromium 逐页访问用户端 8 个页面与管理端 6 个面板，桌面 1440x1000 与移动 390x844 | 0 console error / 0 pageerror / 0 >=400 HTTP，页面信息层级与空态合理，无横向溢出 | 符合：全页面零错误，桌面与移动均无横向溢出，管理端仅 6 个管理菜单且无用户端入口；报告见 `page_rationality_audit_report.md` | 无 |
+| CHAT-NEW-01 | 发送「我上次记录的血压是多少？平时要注意什么？」「给我定制一个5天的计划」「给我定制一个3个月的健康计划」 | 依据默认折叠显示「依据 · 3 条」、悬停单行跑马灯滚动、点击展开逐行去重带 `[1][2][3]`；5 天自动对齐 7 天并提示说明且无「共 0 项任务」；3 个月识别 90 天 | 符合：跑马灯 hover 期间 `animation-play-state=running` 且 `transform` 位移变化，展开 3 条带索引；5 天卡片显示「周期 7 天」与对齐说明；3 个月卡片显示「周期 3个月（90 天）」「目标 综合健康管理」；侧栏预览无 `**`，协作动画发送中旋转、完成后折叠 | 无 |
+| PLAN-NEW-01 | 健康管理新建弹层选择 3 个月生成 90 天计划，验证按月视图；对照原有 14 天计划 | 90 天计划自动切换按月视图，上/下月翻页与月份选择仅渲染当月日期；14 天保持整周期平铺；验收后清理临时计划 | 符合：4 个月份选项，12 月 13 格、1 月 31 格、3 月 18 格，翻页与跳月正常；14 天 14 格无按月徽标；临时计划删除后仅余原有 14 天计划并恢复 active | 无 |
+| TREND-NEW-01 | 指标趋势页日/周/月/年四档切换 | 多指标图不含步数且纵轴不再到 10000；步数独立卡片正常渲染并同步切换 | 符合：多指标图纵轴最大 150，步数图纵轴 4000-10000，四档切换两图均重绘 | 无 |
+| FIX-PAGE-01 | 巡检发现首页/评估页原始 `**` 与首页「7 到 30 天」旧文案；档案页缺少睡眠心理与饮食行为字段；3 个月计划卡目标显示「健康」 | 加粗安全渲染为 `<strong>`、文案更新；档案页回填并保存 10 个缺失字段；泛化目标回落默认 | 符合：复验首页与评估页无 `**` 且 `<strong>` 正常；档案页 10 个字段回填值与数据库一致；3 个月确认卡目标为「综合健康管理」；新增前后端单测通过 | 无 |
+| VERIFY-FINAL-01 | 后端 `pytest tests/unit tests/contract tests/api -q`、前端 `npm test` / `type-check` / 删除 dist 后 `build` | 全部通过 | 符合：后端 991 passed，前端 40 文件 446 用例通过，type-check 与 build 通过 | 无 |
+| DOCKER-FINAL-01 | scratch compose 重建 backend/frontend 容器，执行 `alembic upgrade head` 与 `alembic current`，检查 8089/8087/8088 与 Postgres `users` | 迁移位于 `e8c4a1b9d2f6 (head)`，三端口 200，`users` 仅 admin 与 user，复验 0 错误 | 符合：迁移 head 一致，三端口 200，`users` 仅 admin/user，`health_plans` 仅 1 份 active 14 天计划，`conversations` 0，修改页复验零错误 | 无 |
