@@ -3,6 +3,7 @@ import re
 from typing import Any
 
 from app.core.timeutil import business_today
+from app.tools import plan_validator
 
 TASK_TEMPLATES: dict[str, list[dict[str, Any]]] = {
     "cardiovascular": [
@@ -236,7 +237,7 @@ def build(
                 cautions.append(caution)
 
     return {
-        "title": f"{duration_days}天健康管理计划",
+        "title": f"{plan_validator.format_duration_label(duration_days)}健康管理计划",
         "goal": goal or _default_goal(recommendations),
         "duration_days": duration_days,
         "start_date": start,

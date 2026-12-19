@@ -292,7 +292,7 @@ export interface ProfilePatchBody {
   weight_kg: number | null
   waist_cm: number | null
   occupation: string | null
-  lifestyle: Record<string, number | string | null>
+  lifestyle: Record<string, number | string | boolean | null>
 }
 
 export interface RiskFactor {

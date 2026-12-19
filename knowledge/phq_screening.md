@@ -7,7 +7,7 @@ version: "1.0"
 publish_date: 2020-01-01
 effective_status: active
 applicable_population: adult
-target_condition: "成人"
+target_condition: "抑郁筛查与量表解读"
 dimensions: [mental]
 original_url: https://cmhadb.cma-cmc.com.cn/know/v/articleDetail/20/19325.html
 license_note: PHQ-2 与 PHQ-9 条目取自患者健康问卷公开中文版；量表使用需核实中文验证版本与授权条件，此处仅说明筛查解释，不替代临床诊断

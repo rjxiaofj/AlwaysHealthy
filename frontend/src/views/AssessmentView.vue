@@ -6,6 +6,7 @@ import type { Assessment, AssessmentSummary } from '@/api/types'
 import EmptyState from '@/components/EmptyState.vue'
 import RiskBadge from '@/components/RiskBadge.vue'
 import { useToastStore } from '@/stores/toast'
+import { parseChatSegments } from '@/utils/chatFormat'
 
 const toast = useToastStore()
 const current = ref<Assessment | null>(null)
@@ -196,7 +197,13 @@ onMounted(load)
 
             <div class="dim-explanation">
               <p class="dim-explanation-text">
-                {{ item.explanation || '暂无该维度的文字说明。' }}
+                <template v-if="item.explanation">
+                  <template v-for="(seg, segIndex) in parseChatSegments(item.explanation)" :key="segIndex">
+                    <strong v-if="seg.bold" class="font-semibold">{{ seg.text }}</strong>
+                    <template v-else>{{ seg.text }}</template>
+                  </template>
+                </template>
+                <template v-else>暂无该维度的文字说明。</template>
               </p>
             </div>
 

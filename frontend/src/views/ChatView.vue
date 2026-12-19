@@ -23,6 +23,7 @@ import UserAvatar from '@/components/UserAvatar.vue'
 import { useToastStore } from '@/stores/toast'
 import { isAbortError } from '@/utils/abort'
 import { type AgentTraceStep, applyNodeProgress, createInitialTrace, finalizeTrace } from '@/utils/agentTrace'
+import { parseChatSegments } from '@/utils/chatFormat'
 import { weekdayLabel } from '@/utils/datetime'
 import { shouldSubmitOnEnter } from '@/utils/keyboard'
 import { categoryLabel, tasteClass } from '@/views/planLogic'
@@ -128,6 +129,7 @@ const traceErrorMessage = ref('')
 const traceHistory = ref<Record<string, ArchivedTrace>>({})
 const traceAfterHistory = ref<Record<string, ArchivedTrace>>({})
 const unanchoredTrace = ref<ArchivedTrace | null>(null)
+const sourcesExpanded = ref<Record<string, boolean>>({})
 const confirmation = ref<ConfirmationPayload | null>(null)
 
 function resetTrace() {
@@ -138,6 +140,20 @@ function resetTrace() {
   traceHistory.value = {}
   traceAfterHistory.value = {}
   unanchoredTrace.value = null
+  sourcesExpanded.value = {}
+}
+
+function toggleSources(messageId: string) {
+  sourcesExpanded.value = {
+    ...sourcesExpanded.value,
+    [messageId]: !sourcesExpanded.value[messageId],
+  }
+}
+
+function sourcesInlineText(item: ChatMessage): string {
+  return sourcesOf(item)
+    .map((title, idx) => `${title} [${idx + 1}]`)
+    .join('   ·   ')
 }
 
 function toggleActiveTrace() {
@@ -724,7 +740,15 @@ async function resume(decision: 'approve' | 'modify' | 'reject') {
 function sourcesOf(item: ChatMessage): string[] {
   const sources = item.meta?.sources
   if (!Array.isArray(sources)) return []
-  return sources.map((source) => String((source as Record<string, unknown>).title || '')).filter(Boolean)
+  const seen = new Set<string>()
+  const unique: string[] = []
+  for (const source of sources) {
+    const title = String((source as Record<string, unknown>).title || '').trim()
+    if (!title || seen.has(title)) continue
+    seen.add(title)
+    unique.push(title)
+  }
+  return unique
 }
 
 function imagesOf(item: ChatMessage): string[] {
@@ -897,6 +921,18 @@ function summaryLines(): string[] {
     }
     const missing = (summary.missing_fields as string[]) || []
     if (missing.length) lines.push(`仍缺少 ${missing.join('、')}`)
+    return lines
+  }
+  if (confirmation.value?.approval_type === 'plan_draft') {
+    const durationText = summary.duration_label
+      ? `${summary.duration_label}（${summary.duration_days ?? ''} 天）`
+      : `${summary.duration_days ?? ''} 天`
+    const lines = [
+      `计划 ${summary.title ?? ''}`,
+      `周期 ${summary.duration_label && Number(summary.duration_days) > 30 ? durationText : `${summary.duration_days ?? ''} 天`}`,
+      `目标 ${summary.goal ?? ''}`,
+    ]
+    if (summary.duration_note) lines.push(String(summary.duration_note))
     return lines
   }
   return [
@@ -1075,7 +1111,13 @@ onBeforeUnmount(() => {
                   }
             "
           >
-            {{ item.content }}
+            <template v-if="item.role === 'user'">{{ item.content }}</template>
+            <template v-else>
+              <template v-for="(seg, segIndex) in parseChatSegments(item.content)" :key="segIndex">
+                <strong v-if="seg.bold" class="font-semibold">{{ seg.text }}</strong>
+                <template v-else>{{ seg.text }}</template>
+              </template>
+            </template>
             <div v-if="imagesOf(item).length" class="mt-2 flex flex-wrap gap-2">
               <img
                 v-for="(src, i) in imagesOf(item)"
@@ -1085,8 +1127,55 @@ onBeforeUnmount(() => {
                 class="h-24 w-24 rounded-[8px] object-cover"
               />
             </div>
-            <div v-if="sourcesOf(item).length" class="mt-2 border-t pt-2 text-[11px]" :style="{ borderColor: 'var(--color-border)', color: 'var(--color-text-tertiary)' }">
-              依据：{{ sourcesOf(item).join('、') }}
+            <div
+              v-if="sourcesOf(item).length"
+              class="sources-box mt-2.5 border-t pt-2 text-[11px] leading-relaxed"
+              :class="{ 'is-expanded': !!sourcesExpanded[item.id] }"
+              data-testid="message-sources"
+              :style="{ borderColor: 'var(--color-border)', color: 'var(--color-text-tertiary)' }"
+            >
+              <button
+                class="sources-toggle flex w-full items-center justify-between gap-2 text-left"
+                type="button"
+                data-testid="sources-toggle"
+                :aria-expanded="!!sourcesExpanded[item.id]"
+                @click="toggleSources(item.id)"
+              >
+                <span class="font-medium" :style="{ color: 'var(--color-text-secondary)' }">
+                  依据 · {{ sourcesOf(item).length }} 条
+                </span>
+                <span class="flex shrink-0 items-center gap-0.5 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+                  {{ sourcesExpanded[item.id] ? '收起' : '展开' }}
+                  <AppIcon
+                    name="chevron-right"
+                    :size="14"
+                    class="transition-transform"
+                    :class="{ 'rotate-90': !!sourcesExpanded[item.id] }"
+                  />
+                </span>
+              </button>
+              <div
+                v-if="!sourcesExpanded[item.id]"
+                class="sources-marquee"
+                data-testid="sources-marquee"
+                :title="sourcesInlineText(item)"
+              >
+                <div class="sources-marquee-track">
+                  <span class="sources-marquee-text">{{ sourcesInlineText(item) }}</span>
+                  <span class="sources-marquee-text" aria-hidden="true">{{ sourcesInlineText(item) }}</span>
+                </div>
+              </div>
+              <ul v-else class="mt-1.5 flex flex-col gap-0.5" data-testid="sources-list">
+                <li
+                  v-for="(title, sIdx) in sourcesOf(item)"
+                  :key="`${title}-${sIdx}`"
+                  class="flex items-baseline gap-1.5"
+                  data-testid="message-source-item"
+                >
+                  <span>{{ title }}</span>
+                  <span class="shrink-0 font-mono text-[10px]" :style="{ color: 'var(--color-text-secondary)' }">[{{ sIdx + 1 }}]</span>
+                </li>
+              </ul>
             </div>
           </div>
           <div v-if="item.role === 'user'" class="mt-0.5 shrink-0">
@@ -1413,7 +1502,10 @@ onBeforeUnmount(() => {
               class="whitespace-pre-wrap rounded-[14px] border px-4 py-3 text-[13px] leading-relaxed"
               :style="{ background: 'var(--color-bg-secondary)', borderColor: 'var(--color-border)' }"
             >
-              {{ streamingText }}
+              <template v-for="(seg, segIndex) in parseChatSegments(streamingText)" :key="segIndex">
+                <strong v-if="seg.bold" class="font-semibold">{{ seg.text }}</strong>
+                <template v-else>{{ seg.text }}</template>
+              </template>
             </div>
           </div>
         </div>
@@ -1783,5 +1875,63 @@ textarea.chat-input {
   min-height: 40px;
   padding: 10px 14px;
   line-height: 18px;
+}
+
+/* 依据折叠与悬停单行跑马灯预览：默认收起节省空间，鼠标悬停展开单行平滑滚动预览 */
+.sources-toggle {
+  cursor: pointer;
+}
+
+.sources-marquee {
+  max-height: 0;
+  opacity: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  pointer-events: none;
+  transition: max-height 180ms ease, opacity 180ms ease, margin-top 180ms ease;
+  mask-image: linear-gradient(90deg, transparent 0, #000 12px, #000 calc(100% - 12px), transparent 100%);
+  -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 12px, #000 calc(100% - 12px), transparent 100%);
+}
+
+.sources-box:not(.is-expanded):hover .sources-marquee,
+.sources-box:not(.is-expanded):focus-within .sources-marquee {
+  max-height: 24px;
+  opacity: 1;
+  margin-top: 4px;
+}
+
+.sources-marquee-track {
+  display: inline-flex;
+  align-items: center;
+  width: max-content;
+  gap: 28px;
+  animation: sources-marquee-scroll 14s linear infinite;
+  animation-play-state: paused;
+}
+
+.sources-box:not(.is-expanded):hover .sources-marquee-track,
+.sources-box:not(.is-expanded):focus-within .sources-marquee-track {
+  animation-play-state: running;
+}
+
+.sources-marquee-text {
+  display: inline-block;
+  font-size: 11px;
+  color: var(--color-text-secondary);
+}
+
+@keyframes sources-marquee-scroll {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sources-marquee-track {
+    animation: none;
+  }
 }
 </style>

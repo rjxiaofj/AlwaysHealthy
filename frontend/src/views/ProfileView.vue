@@ -29,10 +29,20 @@ const form = ref({
   waist_cm: '',
   occupation: '',
   sleep_hours: '',
+  sleep_latency_min: '',
+  apnea_suspected: '',
+  daytime_sleepiness: '',
+  phq2_score: '',
+  phq9_score: '',
+  stress_level: '',
+  function_impaired: '',
   exercise_days: '',
   sedentary_hours: '',
   smoking_status: '',
   drinking_frequency: '',
+  salt_intake_high: '',
+  sugary_drinks_daily: '',
+  vegetable_servings: '',
 })
 
 const history = ref({
@@ -331,6 +341,75 @@ onMounted(load)
               <option value="never">不饮酒</option>
               <option value="occasional">偶尔</option>
               <option value="daily">每日</option>
+            </select>
+          </div>
+          <div>
+            <label class="label" for="salt-high">口味偏咸</label>
+            <select id="salt-high" v-model="form.salt_intake_high" class="field">
+              <option value="">未填写</option>
+              <option value="false">否</option>
+              <option value="true">是</option>
+            </select>
+          </div>
+          <div>
+            <label class="label" for="sugary-drinks">每日含糖饮料 杯</label>
+            <input id="sugary-drinks" v-model="form.sugary_drinks_daily" class="field" inputmode="numeric" />
+          </div>
+          <div>
+            <label class="label" for="vegetable-servings">每日蔬菜份数</label>
+            <input id="vegetable-servings" v-model="form.vegetable_servings" class="field" inputmode="numeric" />
+          </div>
+        </div>
+
+        <h2 class="card-title mt-5">睡眠与心理</h2>
+        <p class="text-[11px]" style="color: var(--color-text-tertiary)">
+          用于睡眠与心理维度的风险评估，不确定的项留空即可，不会按默认值猜测。
+        </p>
+        <div class="mt-3 grid gap-3 sm:grid-cols-2">
+          <div>
+            <label class="label" for="sleep-latency">入睡耗时 分钟</label>
+            <input id="sleep-latency" v-model="form.sleep_latency_min" class="field" inputmode="numeric" />
+          </div>
+          <div>
+            <label class="label" for="daytime-sleepiness">日间困倦程度</label>
+            <select id="daytime-sleepiness" v-model="form.daytime_sleepiness" class="field">
+              <option value="">未填写</option>
+              <option value="low">不明显</option>
+              <option value="moderate">轻中度</option>
+              <option value="high">明显</option>
+            </select>
+          </div>
+          <div>
+            <label class="label" for="apnea">打鼾或睡眠呼吸暂停</label>
+            <select id="apnea" v-model="form.apnea_suspected" class="field">
+              <option value="">未填写</option>
+              <option value="false">否</option>
+              <option value="true">是</option>
+            </select>
+          </div>
+          <div>
+            <label class="label" for="stress">压力感受</label>
+            <select id="stress" v-model="form.stress_level" class="field">
+              <option value="">未填写</option>
+              <option value="low">低</option>
+              <option value="moderate">中等</option>
+              <option value="high">高</option>
+            </select>
+          </div>
+          <div>
+            <label class="label" for="phq2">PHQ-2 得分 0-6</label>
+            <input id="phq2" v-model="form.phq2_score" class="field" inputmode="numeric" />
+          </div>
+          <div>
+            <label class="label" for="phq9">PHQ-9 得分 0-27</label>
+            <input id="phq9" v-model="form.phq9_score" class="field" inputmode="numeric" />
+          </div>
+          <div>
+            <label class="label" for="function-impaired">情绪影响工作或学习</label>
+            <select id="function-impaired" v-model="form.function_impaired" class="field">
+              <option value="">未填写</option>
+              <option value="false">否</option>
+              <option value="true">是</option>
             </select>
           </div>
         </div>

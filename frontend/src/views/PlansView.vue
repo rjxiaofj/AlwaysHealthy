@@ -71,6 +71,22 @@ const dialogTitles: Record<string, string> = {
 }
 
 const duration = ref(14)
+const DURATION_PRESETS = [
+  { days: 7, label: '7 天' },
+  { days: 14, label: '14 天' },
+  { days: 21, label: '21 天' },
+  { days: 28, label: '28 天' },
+  { days: 30, label: '1 个月' },
+  { days: 90, label: '3 个月' },
+  { days: 180, label: '半年' },
+  { days: 365, label: '1 年' },
+  { days: 730, label: '2 年' },
+]
+
+function isValidDuration(days: number): boolean {
+  if (!Number.isInteger(days) || days < 7 || days > 1095) return false
+  return days % 7 === 0 || days % 30 === 0 || days % 365 === 0
+}
 const goal = ref('')
 const adjustReason = ref('')
 const adjustmentNote = ref('')
@@ -187,8 +203,8 @@ const planDays = computed<PlanDayCell[]>(() => {
 
   const rows: PlanDayCell[] = []
   const cursor = new Date(start)
-  // 后端限制 7 到 30 天，这里只防脏数据把循环拉爆
-  while (cursor <= end && rows.length < 400) {
+  // 后端支持 7 天至 3 年（1095 天），上限放到 1200 防脏数据把循环拉爆
+  while (cursor <= end && rows.length < 1200) {
     const date = `${cursor.getFullYear()}-${String(cursor.getMonth() + 1).padStart(2, '0')}-${String(cursor.getDate()).padStart(2, '0')}`
     const tasks = byDate.get(date) || []
     rows.push({
@@ -205,12 +221,95 @@ const planDays = computed<PlanDayCell[]>(() => {
   return rows
 })
 
-// 周一为一周第一天，首尾补空格，保证 7 列对齐
+// 超过 1 个月（>31 天）的计划在周期打卡区切换为按月翻页日历视图
+const isMonthlyView = computed(() => (selected.value?.duration_days ?? 0) > 31)
+
+const planMonths = computed<string[]>(() => {
+  const seen = new Set<string>()
+  const list: string[] = []
+  for (const cell of planDays.value) {
+    const ym = cell.date.slice(0, 7)
+    if (!seen.has(ym)) {
+      seen.add(ym)
+      list.push(ym)
+    }
+  }
+  return list
+})
+
+const activeMonth = ref('')
+
+const activeMonthIndex = computed(() => {
+  const idx = planMonths.value.indexOf(activeMonth.value)
+  return idx >= 0 ? idx : 0
+})
+
+const canPrevMonth = computed(() => activeMonthIndex.value > 0)
+const canNextMonth = computed(() => activeMonthIndex.value < planMonths.value.length - 1)
+
+function formatMonthLabel(ym: string): string {
+  const [y, m] = ym.split('-')
+  if (!y || !m) return ym
+  return `${y}年${Number(m)}月`
+}
+
+function goMonth(ym: string) {
+  if (!planMonths.value.includes(ym)) return
+  activeMonth.value = ym
+  // 翻页后若当前选中日期不在目标月份内，默认落在该月第一个计划日（或今天）
+  if (!pickedDate.value.startsWith(ym)) {
+    const monthDays = planDays.value.filter((cell) => cell.date.startsWith(ym))
+    if (monthDays.length) {
+      pickedDate.value = monthDays.some((cell) => cell.date === today.value) ? today.value : monthDays[0].date
+    }
+  }
+}
+
+function prevMonth() {
+  if (!canPrevMonth.value) return
+  goMonth(planMonths.value[activeMonthIndex.value - 1])
+}
+
+function nextMonth() {
+  if (!canNextMonth.value) return
+  goMonth(planMonths.value[activeMonthIndex.value + 1])
+}
+
+const activeMonthStats = computed(() => {
+  const ym = activeMonth.value
+  const days = ym ? planDays.value.filter((cell) => cell.date.startsWith(ym)) : []
+  return {
+    total: days.reduce((sum, cell) => sum + cell.total, 0),
+    done: days.reduce((sum, cell) => sum + cell.done, 0),
+  }
+})
+
+// 周一为一周第一天，首尾补空格，保证 7 列对齐。
+// 31 天及以内平铺整周期；超过 1 个月只展示 activeMonth 当月日历网格
 const weekRows = computed<(PlanDayCell | null)[][]>(() => {
   const days = planDays.value
   if (!days.length) return []
-  const firstWeekday = (new Date(`${days[0].date}T00:00:00`).getDay() + 6) % 7
-  const cells: (PlanDayCell | null)[] = [...Array(firstWeekday).fill(null), ...days]
+  if (!isMonthlyView.value) {
+    const firstWeekday = (new Date(`${days[0].date}T00:00:00`).getDay() + 6) % 7
+    const cells: (PlanDayCell | null)[] = [...Array(firstWeekday).fill(null), ...days]
+    while (cells.length % 7 !== 0) cells.push(null)
+    const rows: (PlanDayCell | null)[][] = []
+    for (let index = 0; index < cells.length; index += 7) rows.push(cells.slice(index, index + 7))
+    return rows
+  }
+  const ym = activeMonth.value || planMonths.value[0]
+  if (!ym) return []
+  const [yStr, mStr] = ym.split('-')
+  const year = Number(yStr)
+  const month = Number(mStr)
+  const lastDay = new Date(year, month, 0).getDate()
+  const byDate = new Map(days.filter((cell) => cell.date.startsWith(ym)).map((cell) => [cell.date, cell]))
+  const firstWeekday = (new Date(year, month - 1, 1).getDay() + 6) % 7
+  const cells: (PlanDayCell | null)[] = [...Array(firstWeekday).fill(null)]
+  for (let d = 1; d <= lastDay; d += 1) {
+    const iso = `${yStr}-${mStr}-${String(d).padStart(2, '0')}`
+    cells.push(byDate.get(iso) || null)
+  }
   while (cells.length % 7 !== 0) cells.push(null)
   const rows: (PlanDayCell | null)[][] = []
   for (let index = 0; index < cells.length; index += 7) rows.push(cells.slice(index, index + 7))
@@ -336,10 +435,18 @@ function syncPickedDate() {
   const days = planDays.value
   if (!days.length) {
     pickedDate.value = ''
+    activeMonth.value = ''
     return
   }
-  if (days.some((cell) => cell.date === pickedDate.value)) return
-  pickedDate.value = days.some((cell) => cell.date === today.value) ? today.value : days[0].date
+  if (!days.some((cell) => cell.date === pickedDate.value)) {
+    pickedDate.value = days.some((cell) => cell.date === today.value) ? today.value : days[0].date
+  }
+  const ym = pickedDate.value.slice(0, 7)
+  if (planMonths.value.includes(ym)) {
+    activeMonth.value = ym
+  } else {
+    activeMonth.value = planMonths.value[0] || ''
+  }
 }
 
 async function load(preferId?: string) {
@@ -426,6 +533,8 @@ async function loadSummary() {
 
 function pickDate(date: string) {
   pickedDate.value = date
+  const ym = date.slice(0, 7)
+  if (planMonths.value.includes(ym)) activeMonth.value = ym
 }
 
 function openDialog(key: DialogKey) {
@@ -444,9 +553,14 @@ function closeDialog() {
 }
 
 async function generate() {
+  const days = Number(duration.value)
+  if (!isValidDuration(days)) {
+    toast.error('周期需为 7 天倍数（如 7/14/21/28 天）或按月、年设置（最多 1095 天）')
+    return
+  }
   busy.value = true
   try {
-    const plan = await planApi.generate(duration.value, goal.value || undefined)
+    const plan = await planApi.generate(days, goal.value || undefined)
     toast.success('计划草稿已生成，确认后生效')
     closeDialog()
     await load(plan.id)
@@ -1223,14 +1337,56 @@ onUnmounted(() => {
       <div class="grid items-start gap-3">
           <!-- 整周期打卡地图：7 列一周，点日期切换下方任务 -->
           <section class="glass card-pad">
-            <div class="card-head">
-              <h2 class="card-title">周期打卡</h2>
-              <div class="flex items-center gap-2">
-                <span class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+            <div class="card-head flex-wrap gap-2">
+              <div class="flex flex-wrap items-center gap-2">
+                <h2 class="card-title">周期打卡</h2>
+                <span v-if="isMonthlyView" class="chip chip-muted" data-testid="monthly-view-badge">按月视图</span>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <div v-if="isMonthlyView && planMonths.length" class="flex items-center gap-1.5" data-testid="month-pager">
+                  <button
+                    class="btn btn-ghost !px-2 !py-1 text-[11px]"
+                    type="button"
+                    data-testid="month-prev"
+                    :disabled="!canPrevMonth"
+                    @click="prevMonth"
+                  >
+                    上个月
+                  </button>
+                  <select
+                    v-if="planMonths.length > 3"
+                    :value="activeMonth"
+                    class="field !h-7 !w-auto !py-0 !px-2 text-[11px]"
+                    aria-label="选择月份"
+                    data-testid="month-select"
+                    @change="goMonth(($event.target as HTMLSelectElement).value)"
+                  >
+                    <option v-for="ym in planMonths" :key="ym" :value="ym">{{ formatMonthLabel(ym) }}</option>
+                  </select>
+                  <span v-else class="min-w-[82px] text-center text-[12px] font-medium" data-testid="month-label">
+                    {{ formatMonthLabel(activeMonth) }}
+                  </span>
+                  <span class="text-[11px] tabular-nums" :style="{ color: 'var(--color-text-tertiary)' }">
+                    {{ activeMonthIndex + 1 }} / {{ planMonths.length }} 月
+                  </span>
+                  <button
+                    class="btn btn-ghost !px-2 !py-1 text-[11px]"
+                    type="button"
+                    data-testid="month-next"
+                    :disabled="!canNextMonth"
+                    @click="nextMonth"
+                  >
+                    下个月
+                  </button>
+                </div>
+                <span v-if="isMonthlyView" class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+                  本月 {{ activeMonthStats.done }} / {{ activeMonthStats.total }} 项
+                </span>
+                <span v-else class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
                   点日期查看当天任务
                 </span>
                 <button
-                  v-if="todayInPlan && pickedDate !== today"
+                  v-if="todayInPlan && (pickedDate !== today || (isMonthlyView && activeMonth !== today.slice(0, 7)))"
                   class="btn btn-ghost !px-2 !py-1 text-[11px]"
                   type="button"
                   @click="pickDate(today)"
@@ -1572,20 +1728,31 @@ onUnmounted(() => {
           <div v-if="dialog === 'create'" class="mt-3 flex flex-col gap-3">
             <div>
               <label class="label" for="plan-duration">周期天数</label>
-              <div class="flex items-center gap-2">
+              <div class="flex flex-wrap items-center gap-2">
                 <button
-                  v-for="option in [7, 14, 30]"
-                  :key="option"
+                  v-for="option in DURATION_PRESETS"
+                  :key="option.days"
                   class="chip chip-btn"
-                  :class="{ 'is-selected': duration === option }"
-                  :aria-pressed="duration === option"
+                  :class="{ 'is-selected': duration === option.days }"
+                  :aria-pressed="duration === option.days"
                   type="button"
-                  @click="duration = option"
+                  @click="duration = option.days"
                 >
-                  {{ option }} 天
+                  {{ option.label }}
                 </button>
-                <input id="plan-duration" v-model.number="duration" class="field w-[92px]" type="number" min="7" max="30" />
+                <input
+                  id="plan-duration"
+                  v-model.number="duration"
+                  class="field w-[102px]"
+                  type="number"
+                  min="7"
+                  max="1095"
+                  step="7"
+                />
               </div>
+              <p class="mt-1.5 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+                支持 7 天倍数（如 7/14/21/28 天）或按月、按年定制（最长 3 年 / 1095 天）；超过 1 个月的计划将自动按月翻页打卡
+              </p>
             </div>
             <div>
               <label class="label" for="plan-goal">阶段目标</label>

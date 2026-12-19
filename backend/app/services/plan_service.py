@@ -19,8 +19,8 @@ from app.db.models import (
 from app.repositories import plan as repo
 from app.tools import plan_validator
 
-MAX_DURATION = 30
-MIN_DURATION = 7
+MAX_DURATION = plan_validator.MAX_DURATION
+MIN_DURATION = plan_validator.MIN_DURATION
 
 # 主列表不展示的计划状态。已取消的计划按用户口径「留一个地方展示」，
 # 用 include_cancelled=true 单独取出来放进折叠的历史区
@@ -34,8 +34,8 @@ async def persist_draft(
     assessment_id: UUID | None,
 ) -> HealthPlan:
     duration = int(draft["duration_days"])
-    if not MIN_DURATION <= duration <= MAX_DURATION:
-        raise IllegalPlan("计划周期必须在 7 到 30 天之间")
+    if not plan_validator.is_valid_duration(duration):
+        raise IllegalPlan(plan_validator.DURATION_RULE_MSG)
     start = draft["start_date"] if isinstance(draft["start_date"], date) else date.fromisoformat(draft["start_date"])
 
     plan = HealthPlan(
@@ -366,36 +366,28 @@ async def shift(
 
 
 def _is_auto_title(title: str) -> bool:
-    """判断标题是不是系统自动生成的「N天健康管理计划」。"""
-    return bool(re.fullmatch(r"\d+天健康管理计划", (title or "").strip()))
+    """判断标题是不是系统自动生成的「N天/N个月/N年健康管理计划」。"""
+    return bool(re.fullmatch(r"\d+(?:天|个月|年)健康管理计划", (title or "").strip()))
 
 
-# 自定义标题后面的周期后缀：「我的增肌计划（14天）」「备赛期(7天)」。
+# 自定义标题后面的周期后缀：「我的增肌计划（14天）」「备赛期(3个月)」。
 # 全角与半角括号、中间有没有空格都要认，否则同一个标题会叠出两个后缀
-_TITLE_SUFFIX = re.compile(r"\s*[（(]\s*\d+\s*天\s*[）)]\s*$")
+_TITLE_SUFFIX = re.compile(r"\s*[（(]\s*\d+\s*(?:天|个月|年)\s*[）)]\s*$")
 
 
 def sync_duration_to_title(title: str, new_duration: int) -> str:
-    """让标题带上与实际周期一致的周期。
-
-    自动标题直接改成「N天健康管理计划」；用户自定义的名称保留原名，
-    在后面补一个「（N天）」后缀——用户起的名字比系统格式重要，
-    但他也需要一眼看出这份计划是几天。
-
-    已经有后缀的要把旧值换掉，不能在后面再叠一个：
-    「我的计划（7天）」改成 14 天时必须变成「我的计划（14天）」，
-    而不是「我的计划（7天）（14天）」。
-    """
+    """让标题带上与实际周期一致的周期。"""
+    label = plan_validator.format_duration_label(new_duration)
     raw = (title or "").strip()
     if not raw:
-        return f"{new_duration}天健康管理计划"
+        return f"{label}健康管理计划"
     if _is_auto_title(raw):
-        return f"{new_duration}天健康管理计划"
+        return f"{label}健康管理计划"
     # 先剥掉旧后缀，再统一加新后缀，避免重复叠加
     base = _TITLE_SUFFIX.sub("", raw).rstrip()
     if not base:
-        return f"{new_duration}天健康管理计划"
-    return f"{base}（{new_duration}天）"
+        return f"{label}健康管理计划"
+    return f"{base}（{label}）"
 
 
 async def revise_draft(
@@ -418,7 +410,7 @@ async def revise_draft(
     draft_duration = draft.get("duration_days")
     if draft_duration:
         new_duration = int(draft_duration)
-        if MIN_DURATION <= new_duration <= MAX_DURATION and new_duration != plan.duration_days:
+        if plan_validator.is_valid_duration(new_duration) and new_duration != plan.duration_days:
             plan.duration_days = new_duration
             plan.end_date = plan.start_date + timedelta(days=new_duration - 1)
             # 自动标题直接改名；自定义标题保留原名、只换周期后缀

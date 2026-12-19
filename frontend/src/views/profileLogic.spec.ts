@@ -12,10 +12,20 @@ function form(overrides: Partial<ProfileForm> = {}): ProfileForm {
     waist_cm: '',
     occupation: '',
     sleep_hours: '',
+    sleep_latency_min: '',
+    apnea_suspected: '',
+    daytime_sleepiness: '',
+    phq2_score: '',
+    phq9_score: '',
+    stress_level: '',
+    function_impaired: '',
     exercise_days: '',
     sedentary_hours: '',
     smoking_status: '',
     drinking_frequency: '',
+    salt_intake_high: '',
+    sugary_drinks_daily: '',
+    vegetable_servings: '',
     ...overrides,
   }
 }
@@ -29,13 +39,52 @@ describe('档案保存的请求体', () => {
     expect(body.height_cm).toBeNull()
     expect(body.occupation).toBeNull()
     expect(Object.keys(body.lifestyle).sort()).toEqual([
+      'apnea_suspected',
+      'daytime_sleepiness',
       'drinking_frequency',
       'exercise_days',
+      'function_impaired',
+      'phq2_score',
+      'phq9_score',
+      'salt_intake_high',
       'sedentary_hours',
       'sleep_hours',
+      'sleep_latency_min',
       'smoking_status',
+      'stress_level',
+      'sugary_drinks_daily',
+      'vegetable_servings',
     ])
-    expect(Object.values(body.lifestyle)).toEqual([null, null, null, null, null])
+    expect(Object.values(body.lifestyle)).toEqual(Array(15).fill(null))
+  })
+
+  it('睡眠心理与饮食行为字段按数值和三态布尔发送', () => {
+    const body = buildProfilePatch(
+      form({
+        sleep_latency_min: '35',
+        apnea_suspected: 'false',
+        daytime_sleepiness: 'moderate',
+        phq2_score: '2',
+        phq9_score: '7',
+        stress_level: 'high',
+        function_impaired: 'true',
+        salt_intake_high: 'true',
+        sugary_drinks_daily: '1',
+        vegetable_servings: '2',
+      }),
+    )
+
+    expect(body.lifestyle.sleep_latency_min).toBe(35)
+    expect(body.lifestyle.apnea_suspected).toBe(false)
+    expect(body.lifestyle.daytime_sleepiness).toBe('moderate')
+    expect(body.lifestyle.phq2_score).toBe(2)
+    expect(body.lifestyle.phq9_score).toBe(7)
+    expect(body.lifestyle.stress_level).toBe('high')
+    expect(body.lifestyle.function_impaired).toBe(true)
+    expect(body.lifestyle.salt_intake_high).toBe(true)
+    expect(body.lifestyle.sugary_drinks_daily).toBe(1)
+    expect(body.lifestyle.vegetable_servings).toBe(2)
+    expect(() => buildProfilePatch(form({ phq9_score: '二十' }))).toThrow('PHQ-9 得分要填数字')
   })
 
   it('数值按数字发，不保留字符串形式', () => {
@@ -118,7 +167,21 @@ describe('回填表单', () => {
       weight_kg: 62,
       waist_cm: null,
       occupation: '教师',
-      lifestyle: { sleep_hours: 7.5, exercise_days: 0, smoking_status: 'never' },
+      lifestyle: {
+        sleep_hours: 7.5,
+        sleep_latency_min: 35,
+        apnea_suspected: false,
+        daytime_sleepiness: 'moderate',
+        phq2_score: 2,
+        phq9_score: 7,
+        stress_level: 'high',
+        function_impaired: false,
+        exercise_days: 0,
+        smoking_status: 'never',
+        salt_intake_high: true,
+        sugary_drinks_daily: 1,
+        vegetable_servings: 2,
+      },
     }
 
     const body = buildProfilePatch(formFromProfile(profile))
@@ -132,10 +195,20 @@ describe('回填表单', () => {
       occupation: '教师',
       lifestyle: {
         sleep_hours: 7.5,
+        sleep_latency_min: 35,
+        apnea_suspected: false,
+        daytime_sleepiness: 'moderate',
+        phq2_score: 2,
+        phq9_score: 7,
+        stress_level: 'high',
+        function_impaired: false,
         exercise_days: 0,
         sedentary_hours: null,
         smoking_status: 'never',
         drinking_frequency: null,
+        salt_intake_high: true,
+        sugary_drinks_daily: 1,
+        vegetable_servings: 2,
       },
     })
   })

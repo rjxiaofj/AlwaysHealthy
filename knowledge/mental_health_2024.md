@@ -7,7 +7,7 @@ version: "2024"
 publish_date: 2024-12-06
 effective_status: active
 applicable_population: adult
-target_condition: "成人"
+target_condition: "心理困扰识别与心理援助"
 dimensions: [mental]
 original_url: https://www.nhc.gov.cn/yzygj/c100068/202412/49a1a65386cd4be582d4702fd0926ee8.shtml
 license_note: 国家卫生健康委《关于应用“12356”全国统一心理援助热线电话号码的通知》（国卫医政函〔2024〕259号），2024年12月6日；仅摘录公开要点供毕业设计检索演示，不替代诊疗规范

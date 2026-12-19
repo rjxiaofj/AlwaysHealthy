@@ -6,7 +6,7 @@ document_type: guidance
 version: "1.0"
 applicable_population: general
 effective_status: active
-target_condition: "发热"
+target_condition: "发热识别与家庭处理"
 dimensions: [common]
 original_url: https://www.nhc.gov.cn/
 license_note: 依据《中国公民健康素养（2024年版）》（腋下体温 36℃ 至 37℃）与发热处理通用原则整理

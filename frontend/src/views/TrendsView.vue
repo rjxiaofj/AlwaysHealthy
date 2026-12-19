@@ -153,15 +153,31 @@ function aggregatePoints(points: Trend['points'], mode: ChartGranularity) {
 }
 
 const activeTrends = computed(() => trends.value.filter((item) => item.points.length > 0))
+// 步数数值量级（数千至上万）与血压、体重、血糖等体征差距过大，单独拉出成图，避免压扁其他指标曲线
+const vitalTrends = computed(() => activeTrends.value.filter((item) => item.metric_code !== 'steps'))
+const stepsTrend = computed(() => activeTrends.value.find((item) => item.metric_code === 'steps') || null)
 
 const multiSeries = computed(() =>
-  activeTrends.value.map((item) => ({
+  vitalTrends.value.map((item) => ({
     key: item.metric_code,
     label: item.label,
     unit: item.unit,
     points: aggregatePoints(item.points, chartGranularity.value),
   })),
 )
+
+const stepsSeries = computed(() => {
+  const item = stepsTrend.value
+  if (!item) return []
+  return [
+    {
+      key: item.metric_code,
+      label: item.label,
+      unit: item.unit,
+      points: aggregatePoints(item.points, chartGranularity.value),
+    },
+  ]
+})
 
 async function setGranularity(mode: ChartGranularity) {
   chartGranularity.value = mode
@@ -609,12 +625,12 @@ onBeforeUnmount(() => {
 
     <!-- 录入是主操作，放在图表上方；桌面端双卡片，移动端自然堆叠 -->
     <div class="flex flex-col gap-4">
-      <section class="glass card-pad order-2">
+      <section class="glass card-pad order-2" data-testid="vital-trends-section">
         <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 class="card-title !mb-0">多指标趋势图</h2>
             <p class="mt-0.5 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
-              所有已记录指标同图展示；悬停曲线可查看同期各项数值
+              体征与代谢指标同图展示（步数已单独成图）；悬停曲线可查看同期各项数值
             </p>
           </div>
           <div class="segment !w-auto shrink-0" role="tablist" aria-label="趋势图时间维度">
@@ -662,9 +678,9 @@ onBeforeUnmount(() => {
         </div>
         <EmptyState v-else title="还没有可展示的指标记录" description="在上方录入测量数据后会生成多指标趋势曲线" />
 
-        <div v-if="activeTrends.length" class="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+        <div v-if="vitalTrends.length" class="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
           <div
-            v-for="(item, idx) in activeTrends"
+            v-for="(item, idx) in vitalTrends"
             :key="item.metric_code"
             class="rounded-[12px] border px-3 py-2.5"
             :style="{ background: 'var(--color-bg-secondary)', borderColor: 'var(--color-border)' }"
@@ -685,6 +701,31 @@ onBeforeUnmount(() => {
             </p>
           </div>
         </div>
+      </section>
+
+      <!-- 步数趋势独立展示：与上方时间维度（日/周/月/年）联动，独立纵轴避免压缩其他指标曲线 -->
+      <section v-if="stepsTrend" class="glass card-pad order-3" data-testid="steps-trend-section">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="card-title !mb-0">步数趋势</h2>
+            <p class="mt-0.5 text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">
+              日常活动步数单独成图，随上方日/周/月/年视图同步切换
+            </p>
+          </div>
+          <div class="flex items-baseline gap-3">
+            <span class="text-[15px] font-semibold tabular-nums">
+              {{ stepsTrend.latest ?? '-' }}
+              <span class="text-[11px] font-normal" :style="{ color: 'var(--color-text-tertiary)' }">{{ stepsTrend.unit }}</span>
+            </span>
+            <span
+              class="text-[11px] tabular-nums"
+              :style="{ color: stepsTrend.change && stepsTrend.change > 0 ? 'var(--color-success)' : stepsTrend.change && stepsTrend.change < 0 ? 'var(--color-danger)' : 'var(--color-text-tertiary)' }"
+            >
+              {{ stepsTrend.change === null ? '样本不足' : `变化 ${stepsTrend.change > 0 ? '+' : ''}${stepsTrend.change}` }}
+            </span>
+          </div>
+        </div>
+        <MultiTrendChart :series="stepsSeries" />
       </section>
 
       <div class="order-1 grid items-stretch gap-4 lg:grid-cols-2">

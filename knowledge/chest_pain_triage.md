@@ -6,7 +6,7 @@ document_type: guidance
 version: "1.0"
 applicable_population: adult
 effective_status: active
-target_condition: "胸痛"
+target_condition: "胸痛识别与紧急处理"
 dimensions: [cardiovascular]
 original_url: https://www.nhc.gov.cn/
 license_note: 依据急性胸痛诊治相关共识整理；胸痛的诊断需由急诊与心内科完成

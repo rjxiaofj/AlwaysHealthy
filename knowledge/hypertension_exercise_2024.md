@@ -7,7 +7,7 @@ version: "2024"
 publish_date: 2024-07-01
 effective_status: active
 applicable_population: adult
-target_condition: "高血压患者"
+target_condition: "高血压运动指导"
 dimensions: [cardiovascular, lifestyle]
 original_url: https://www.nhc.gov.cn/ylyjs/gzdt/202407/256b4eb8398440a8811344c7be50a333/files/1734003011589_33945.pdf
 license_note: 仅摘录公开指导原则要点供毕业设计检索演示，正式引用请核对原文

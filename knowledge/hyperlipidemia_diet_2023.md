@@ -7,7 +7,7 @@ version: "2023"
 publish_date: 2023-01-18
 effective_status: active
 applicable_population: adult
-target_condition: "高脂血症患者"
+target_condition: "高脂血症膳食管理"
 dimensions: [metabolic]
 original_url: https://www.nhc.gov.cn/sps/c100088/202301/f01895a06c5349ef999f25da833c166d/files/1732844468018_41219.pdf
 license_note: 仅摘录公开原则要点供毕业设计检索演示，正式引用请核对原文

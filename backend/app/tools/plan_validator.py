@@ -41,7 +41,41 @@ MAX_EXERCISE_MINUTES = 180
 # 这里只作负担提醒，把阈值放到 8，避免每天三餐一出就满屏警告
 MAX_TASKS_PER_DAY = 8
 MIN_DURATION = 7
-MAX_DURATION = 30
+MAX_DURATION = 1095
+DURATION_RULE_MSG = (
+    "计划周期需在 7 到 1095 天之间，支持 7 天倍数（如 7/14/21/28 天）"
+    "或按月、年定制（如 30/60/90/180/365/730/1095 天）"
+)
+
+
+def is_valid_duration(days: int) -> bool:
+    """周期规则：7 天起至 3 年（1095 天），允许 7 天倍数、按月（30 天倍数）或按年（365 天倍数）。"""
+    if not MIN_DURATION <= days <= MAX_DURATION:
+        return False
+    return days % 7 == 0 or days % 30 == 0 or days % 365 == 0
+
+
+def normalize_duration(days: int) -> int:
+    """将口语输入的天数对齐到合法周期：不足 7 天升至 7 天，非合法天数向上对齐到 7 天倍数，封顶 1095 天。"""
+    if days <= MIN_DURATION:
+        return MIN_DURATION
+    if days >= MAX_DURATION:
+        return MAX_DURATION
+    if is_valid_duration(days):
+        return days
+    snapped = ((days + 6) // 7) * 7
+    return min(snapped, MAX_DURATION)
+
+
+def format_duration_label(days: int) -> str:
+    """用于标题展示的周期文本：30 天及以内保留天数，超过 1 个月优先按年/月展示。"""
+    if days <= 30:
+        return f"{days}天"
+    if days % 365 == 0:
+        return f"{days // 365}年"
+    if days % 30 == 0:
+        return f"{days // 30}个月"
+    return f"{days}天"
 
 
 def _medical_violation(text: str) -> str:
@@ -68,8 +102,8 @@ def validate(draft: dict[str, Any], allergies: list[str] | None = None) -> dict[
     warnings: list[str] = []
 
     duration = int(draft.get("duration_days", 0))
-    if not MIN_DURATION <= duration <= MAX_DURATION:
-        errors.append(f"计划周期 {duration} 天不在 7 到 30 天范围内")
+    if not is_valid_duration(duration):
+        errors.append(f"计划周期 {duration} 天不符合规则：{DURATION_RULE_MSG}")
 
     start = draft.get("start_date")
     end = draft.get("end_date")

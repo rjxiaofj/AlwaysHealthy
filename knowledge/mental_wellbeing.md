@@ -7,7 +7,7 @@ version: "2019"
 publish_date: 2019-07-09
 effective_status: active
 applicable_population: adult
-target_condition: "成人"
+target_condition: "心理健康促进与压力应对"
 dimensions: [mental]
 original_url: https://www.cdpf.org.cn/ztzl/zxzt1/2023/cjyfkpzszyk2023/fgzc2023/gjcm2023/zh/d419eac470a549fcb7afb1d5da248b36.htm
 license_note: 《健康中国行动（2019—2030年）》心理健康促进行动，健康中国行动推进委员会2019年7月9日印发；仅摘录公开要点

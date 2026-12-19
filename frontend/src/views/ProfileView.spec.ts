@@ -14,6 +14,7 @@ import ProfileView from '@/views/ProfileView.vue'
  */
 const mocks = vi.hoisted(() => ({
   get: vi.fn(),
+  patch: vi.fn(),
   files: vi.fn(),
   emergencyEvents: vi.fn(),
   reports: vi.fn(),
@@ -26,7 +27,7 @@ vi.mock('@/api', () => ({
     files: mocks.files,
     emergencyEvents: mocks.emergencyEvents,
     addHistory: vi.fn(),
-    patch: vi.fn(),
+    patch: mocks.patch,
     deleteHistory: vi.fn(),
   },
   reportApi: { list: mocks.reports },
@@ -65,6 +66,7 @@ const emptyProfile = {
 
 beforeEach(() => {
   mocks.get.mockReset().mockResolvedValue(emptyProfile)
+  mocks.patch.mockReset().mockResolvedValue(emptyProfile)
   mocks.files.mockReset().mockResolvedValue([])
   mocks.emergencyEvents.mockReset().mockResolvedValue([])
   mocks.reports.mockReset().mockResolvedValue([])
@@ -129,6 +131,58 @@ describe('档案页首屏', () => {
     const text = wrapper.text()
     expect(text).not.toContain('政策 v1')
     expect(text).toContain('健康数据处理')
+  })
+
+  it('回填并保存睡眠心理与饮食行为字段', async () => {
+    mocks.get.mockResolvedValue({
+      ...emptyProfile,
+      lifestyle: {
+        sleep_latency_min: 35,
+        apnea_suspected: false,
+        daytime_sleepiness: 'moderate',
+        phq2_score: 2,
+        phq9_score: 7,
+        stress_level: 'high',
+        function_impaired: false,
+        salt_intake_high: true,
+        sugary_drinks_daily: 1,
+        vegetable_servings: 2,
+      },
+    })
+    const { wrapper } = await mountProfile()
+    await flushPromises()
+
+    const value = (id: string) => (wrapper.find(`#${id}`).element as HTMLInputElement | HTMLSelectElement).value
+    expect(value('sleep-latency')).toBe('35')
+    expect(value('apnea')).toBe('false')
+    expect(value('daytime-sleepiness')).toBe('moderate')
+    expect(value('phq2')).toBe('2')
+    expect(value('phq9')).toBe('7')
+    expect(value('stress')).toBe('high')
+    expect(value('function-impaired')).toBe('false')
+    expect(value('salt-high')).toBe('true')
+    expect(value('sugary-drinks')).toBe('1')
+    expect(value('vegetable-servings')).toBe('2')
+
+    const saveBtn = wrapper.findAll('button').find((btn) => btn.text() === '保存档案')
+    expect(saveBtn).toBeTruthy()
+    await saveBtn!.trigger('click')
+    await flushPromises()
+
+    expect(mocks.patch).toHaveBeenCalledTimes(1)
+    const body = mocks.patch.mock.calls[0][0]
+    expect(body.lifestyle).toMatchObject({
+      sleep_latency_min: 35,
+      apnea_suspected: false,
+      daytime_sleepiness: 'moderate',
+      phq2_score: 2,
+      phq9_score: 7,
+      stress_level: 'high',
+      function_impaired: false,
+      salt_intake_high: true,
+      sugary_drinks_daily: 1,
+      vegetable_servings: 2,
+    })
   })
 
 })

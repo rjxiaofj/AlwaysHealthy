@@ -1319,3 +1319,85 @@ describe('智能体执行动画列表', () => {
     expect(wrapper.text()).not.toContain('病史核对智能体')
   })
 })
+
+describe('助手重点加粗安全渲染', () => {
+  it('把助手消息中的 **加粗** 渲染为 strong 标签且转义 HTML', async () => {
+    mocks.messages.mockResolvedValue([
+      {
+        id: 'm1',
+        role: 'assistant',
+        content: '你上次记录的血压为 **138/88 mmHg**，注意 **低盐饮食**。<script>alert(1)</script>',
+        message_type: 'text',
+        meta: {},
+        created_at: '2026-12-19T08:00:00Z',
+      },
+    ])
+
+    const { wrapper } = await mountChat()
+    const strongs = wrapper.findAll('strong').map((node) => node.text())
+    expect(strongs).toEqual(['138/88 mmHg', '低盐饮食'])
+    expect(wrapper.find('script').exists()).toBe(false)
+    expect(wrapper.text()).toContain('<script>alert(1)</script>')
+  })
+
+  it('智能体协作动画在发送中展示旋转加载态，结束后自动折叠', async () => {
+    const gate = deferred()
+    mocks.streamMessage.mockImplementation(async (_id: string, _content: string, onEvent: (e: string, d: Record<string, unknown>) => void) => {
+      onEvent('node_progress', { node: 'safety', message: '正在进行安全检查' })
+      onEvent('node_progress', { node: 'supervisor', message: '正在识别你的意图' })
+      await gate.promise
+    })
+
+    const { wrapper } = await mountChat()
+    await sendMessage(wrapper, '每天喝多少水')
+
+    expect(wrapper.find('[data-testid="agent-trace-panel"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="agent-trace-spinner"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="agent-trace-list"]').exists()).toBe(true)
+
+    gate.resolve()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="agent-trace-spinner"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="agent-trace-list"]').exists()).toBe(false)
+  })
+
+  it('参考依据默认折叠并带单行跑马灯预览，点击展开后按条分行去重显示 [1] [2] 索引', async () => {
+    mocks.messages.mockResolvedValue([
+      {
+        id: 'm1',
+        role: 'assistant',
+        content: '爬山前注意热身与补水。',
+        message_type: 'text',
+        meta: {
+          sources: [
+            { title: '老年人跌倒预防要点' },
+            { title: '增肌训练原理与动作安排' },
+            { title: '老年人跌倒预防要点' },
+          ],
+        },
+        created_at: '2026-12-19T08:00:00Z',
+      },
+    ])
+
+    const { wrapper } = await mountChat()
+    // 默认折叠：未展开逐行列表，但存在跑马灯预览轨
+    expect(wrapper.find('[data-testid="sources-list"]').exists()).toBe(false)
+    const marquee = wrapper.find('[data-testid="sources-marquee"]')
+    expect(marquee.exists()).toBe(true)
+    expect(marquee.text()).toContain('老年人跌倒预防要点 [1]')
+    expect(marquee.text()).toContain('增肌训练原理与动作安排 [2]')
+
+    // 点击展开后逐行显示去重后的依据与索引，跑马灯隐藏
+    await wrapper.find('[data-testid="sources-toggle"]').trigger('click')
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('[data-testid="sources-marquee"]').exists()).toBe(false)
+    const rows = wrapper.findAll('[data-testid="message-source-item"]').map((el) => el.text().replace(/\s+/g, ' ').trim())
+    expect(rows).toEqual(['老年人跌倒预防要点[1]', '增肌训练原理与动作安排[2]'])
+
+    // 再次点击收起
+    await wrapper.find('[data-testid="sources-toggle"]').trigger('click')
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('[data-testid="sources-list"]').exists()).toBe(false)
+  })
+})

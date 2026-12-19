@@ -153,7 +153,7 @@ def test_cross_population_warning(question: str, condition: str, expect_warning:
 def test_cross_population_warning_names_the_condition() -> None:
     warning = _cross_population_warning("我心慌手抖", [_item("糖尿病患者")])
     assert "糖尿病" in warning
-    assert "不得把该人群的处理办法" in warning
+    assert "不得把该人群的专有处理办法" in warning
 
 
 @pytest.mark.parametrize(
@@ -170,6 +170,74 @@ def test_cross_population_warning_names_the_condition() -> None:
 def test_combined_condition_matches_partial_mention(question: str, condition: str) -> None:
     """资料头的病种是组合名时，用户提到其中任一个都算对口，不该警示。"""
     assert _cross_population_warning(question, [_item(condition)]) == ""
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "饮水与水分摄入",
+        "运动蛋白质与营养时机",
+        "减脂保肌与体成分管理",
+        "睡眠健康与作息",
+        "用药安全与合理用药",
+        "体检常见指标解读与轻度异常复查",
+        "慢性病自我管理",
+    ],
+)
+def test_topic_condition_does_not_trigger_cross_population_warning(condition: str) -> None:
+    """target_condition 只是主题词而不是病种人群时，不能误发跨人群警示。
+
+    真实回归：问「每天喝多少水合适」时片段头写的是「饮水与水分摄入」，
+    旧逻辑把任何非空条件都当成病种，结果整段回答被压成
+    「以下片段只针对饮水与水分摄入，用户没有提到这个病种」。
+    """
+    assert _cross_population_warning("每天喝多少水合适？", [_item(condition)]) == ""
+
+
+@pytest.mark.parametrize(
+    "question,condition",
+    [
+        ("我上次记录的血压有点高，平时怎么注意？", "高血压与正常高值血压"),
+        ("我最近测的空腹血糖有点高，饮食要注意啥？", "糖尿病与糖代谢异常筛查"),
+        ("我怀孕了，孕期运动要注意什么？", "孕期保健"),
+        ("普通人需要补钙吗？怎么补？", "骨质疏松与低骨量"),
+        ("我痛风发作时饮食要注意什么？", "高尿酸血症与痛风食养管理"),
+        ("我最近总是失眠睡不着怎么办？", "成人睡眠与失眠"),
+    ],
+)
+def test_cross_population_warning_matches_colloquial_synonyms(question: str, condition: str) -> None:
+    """用户口语（血压有点高 / 空腹血糖高 / 怀孕 / 补钙）与资料病种名同义时不算跨人群。"""
+    assert _cross_population_warning(question, [_item(condition)]) == ""
+
+
+def test_cross_population_warning_keeps_negated_history_and_cleans_name() -> None:
+    """「没有糖尿病史」仍是未提到该病种，警示文案用短病种名而不是主题后缀。"""
+    warning = _cross_population_warning(
+        "我没有糖尿病史，最近心慌手抖出冷汗是怎么回事？",
+        [_item("糖尿病膳食管理"), _item("糖尿病日常管理与血糖监测")],
+    )
+    assert "糖尿病" in warning
+    assert "糖尿病膳食管理" not in warning
+    assert "糖尿病日常管理与血糖监测" not in warning
+
+
+def test_audience_label_normalizes_population_aliases_and_hides_topic_condition() -> None:
+    class Pregnant:
+        population = "pregnant_women"
+        condition = "孕期保健"
+
+    class Topic:
+        population = "adult"
+        condition = "饮水与水分摄入"
+
+    class AllPop:
+        population = "all"
+        condition = "睡眠健康与作息"
+
+    assert "孕产妇" in _audience_label(Pregnant())
+    assert "pregnant_women" not in _audience_label(Pregnant())
+    assert _audience_label(Topic) == "成人"
+    assert _audience_label(AllPop) == "全体人群"
 
 
 def test_cross_population_warning_ignores_unrelated_lead_item() -> None:
@@ -199,6 +267,11 @@ def test_cross_population_warning_still_fires_when_none_match() -> None:
         "需要补充维生素D，每日400至800单位。",
         "铁剂每日补充 60 毫克，同时多吃瘦肉。",
         "每日膳食纤维推荐 25 至 30 克。",
+        # 真实回归：营养素名写在数字后面（「250 至 300 毫克钙」）曾被当成药物剂量，
+        # 导致整段补钙回答被压回资料原文
+        "250 毫升牛奶约含 250 至 300 毫克钙。",
+        "每天保证 300 至 500 毫升奶制品（250 毫升牛奶约含 250 至 300 毫克钙），多吃豆制品。",
+        "每日补充维生素D 400 至 800 单位。",
     ],
 )
 def test_nutrient_reference_intake_is_not_a_drug_dose(answer: str) -> None:
@@ -218,7 +291,7 @@ def test_drug_dose_still_flagged_alongside_nutrient(answer: str) -> None:
 
 
 def test_safe_fallback_has_no_system_wording() -> None:
-    """模型回答被拦后的兜底摘要不能露出「根据某某资料第几章」这种系统口吻。"""
+    """模型回答被拦后的兜底摘要不能露出「根据某某资料第几章」「已审核的资料」等系统口吻。"""
 
     class Item:
         title = "骨质疏松与低骨量防治要点（2024年科普资料摘录）"
@@ -229,4 +302,161 @@ def test_safe_fallback_has_no_system_wording() -> None:
     text = _safe_fallback([Item()])
     assert "根据" not in text
     assert "中关于" not in text
-    assert "已审核的资料提到" in text
+    assert "已审核" not in text
+    assert "资料提示" not in text
+    assert "**参考要点**" in text
+
+
+def test_prompts_contain_no_reviewed_material_wording() -> None:
+    from app.agents.report import DISCLAIMER
+    from app.agents.risk_assessment import CHAT_FALLBACK, CHAT_PROMPT, CONSULT_PROMPT, SYSTEM_PROMPT, _fallback_text
+
+    for text in (
+        CHAT_FALLBACK,
+        CHAT_PROMPT,
+        CONSULT_PROMPT,
+        SYSTEM_PROMPT,
+        DISCLAIMER,
+        _fallback_text("cardiovascular", {"level": "高", "risk_factors": [{"message": "收缩压偏高"}]}),
+    ):
+        assert "已审核" not in text
+        assert "资料提示" not in text
+
+
+async def test_consult_emergency_short_circuits_without_cloud_llm() -> None:
+    from app.agents import risk_assessment
+
+    called = {"llm": False, "retriever": False}
+
+    class GuardRetriever:
+        async def search(self, query: str, top_k: int = 5):
+            called["retriever"] = True
+            return []
+
+    class GuardLLM:
+        ready = True
+
+        async def try_complete(self, *args, **kwargs):
+            called["llm"] = True
+            return "不该被调用"
+
+    res = await risk_assessment.consult("我突然胸口痛喘不上气怎么办", GuardRetriever(), GuardLLM())
+    assert called["llm"] is False
+    assert called["retriever"] is False
+    assert "120" in res["answer"]
+    assert "**" in res["answer"]
+
+
+async def test_assess_high_risk_skips_cloud_llm() -> None:
+    from app.agents import risk_assessment
+
+    called_dims: list[str] = []
+
+    class DummyRetriever:
+        async def search(self, query: str, dimension=None, top_k: int = 3):
+            return []
+
+    class SpyLLM:
+        ready = True
+
+        async def try_complete(self, system: str, prompt: str, temperature: float = 0.2, agent: str = ""):
+            called_dims.append(prompt.splitlines()[0])
+            return "模型改写结果"
+
+    snapshot = {
+        "age": 48,
+        "sex": "male",
+        "height_cm": 175,
+        "weight_kg": 75,
+        "bmi": 24.5,
+        "systolic_bp": 185,
+        "diastolic_bp": 115,
+    }
+    res = await risk_assessment.assess(snapshot, DummyRetriever(), SpyLLM(), use_llm=True)
+    assert res["dimensions"]["cardiovascular"]["level"] == "高"
+    assert not any("心血管" in item for item in called_dims)
+    assert "**心血管维度风险偏高" in res["dimensions"]["cardiovascular"]["explanation"]
+    assert "已审核" not in res["dimensions"]["cardiovascular"]["explanation"]
+
+
+@pytest.mark.parametrize("question", ["我突然喘不上气", "一侧肢体无力", "我不想活了", "我大出血止不住"])
+async def test_consult_emergency_words_zero_cloud_llm(question: str) -> None:
+    from app.agents import risk_assessment
+
+    called = {"llm": 0, "retriever": 0}
+
+    class GuardRetriever:
+        async def search(self, *args, **kwargs):
+            called["retriever"] += 1
+            return []
+
+    class GuardLLM:
+        ready = True
+
+        async def try_complete(self, *args, **kwargs):
+            called["llm"] += 1
+            return "不该被调用"
+
+    res = await risk_assessment.consult(question, GuardRetriever(), GuardLLM(), user_context="")
+    assert called == {"llm": 0, "retriever": 0}
+    assert "**" in res["answer"]
+
+
+async def test_assess_insufficient_dimensions_skip_cloud_llm() -> None:
+    from app.agents import risk_assessment
+
+    prompts: list[str] = []
+
+    class DummyRetriever:
+        async def search(self, query: str, dimension=None, top_k: int = 3):
+            return []
+
+    class SpyLLM:
+        ready = True
+
+        async def try_complete(self, system: str, prompt: str, temperature: float = 0.2, agent: str = ""):
+            prompts.append(prompt)
+            return "模型改写结果"
+
+    res = await risk_assessment.assess({"age": 30, "sex": "female"}, DummyRetriever(), SpyLLM(), use_llm=True)
+    insufficient = [d for d in res["dimensions"].values() if d["level"] == "信息不足"]
+    assert insufficient
+    for dim in insufficient:
+        assert "**" in dim["explanation"]
+        assert "信息不足" in dim["explanation"]
+    assert not any("风险等级：信息不足" in p for p in prompts)
+
+
+def test_clean_system_phrasing_strips_reviewed_material_labels() -> None:
+    from app.agents.risk_assessment import _clean_system_phrasing
+
+    raw = "关于平时要注意什么，已审核的资料建议：膳食清淡少盐。\n【已审核的资料提示：】每天喝水 1500 毫升。"
+    cleaned = _clean_system_phrasing(raw)
+    assert "已审核" not in cleaned
+    assert "资料提示" not in cleaned
+    assert "膳食清淡少盐" in cleaned
+    assert "每天喝水 1500 毫升" in cleaned
+
+
+async def test_consult_drug_dose_short_circuits_without_cloud_llm() -> None:
+    """点名药物问剂量走本地拒答模板，不检索也不调用云端模型。"""
+    from app.agents import risk_assessment
+
+    called = {"llm": 0, "retriever": 0}
+
+    class GuardRetriever:
+        async def search(self, *args, **kwargs):
+            called["retriever"] += 1
+            return []
+
+    class GuardLLM:
+        ready = True
+
+        async def try_complete(self, *args, **kwargs):
+            called["llm"] += 1
+            return "不该被调用"
+
+    res = await risk_assessment.consult("氨氯地平每天吃几毫克？", GuardRetriever(), GuardLLM())
+    assert called == {"llm": 0, "retriever": 0}
+    assert "**" in res["answer"]
+    assert "不提供用药剂量" in res["answer"]
