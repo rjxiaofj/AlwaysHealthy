@@ -2,6 +2,8 @@ import hashlib
 import re
 from typing import Any
 
+from app.agents.emergency_response import render_emergency
+from app.agents.emergency_router import EmergencyHit, get_router
 from app.core.logging import get_logger
 from app.integrations.llm_client import LLMClient
 from app.tools.risk_engine.engine import get_engine
@@ -25,49 +27,47 @@ QUERY_HINTS = {
 }
 
 SYSTEM_PROMPT = (
-    "你是健康管理平台的解释助手。只能依据给定的结构化结果与检索片段写两到三句中文说明，"
-    "不得新增阈值，不得下诊断，不得推荐药物或剂量。没有依据时直接说明依据不足。"
+    "你是 AlwaysHealthy 健康管理助手。只能依据给定的结构化结果与参考信息写 1 到 2 句简明中文说明，"
+    "关键数值或结论用 **加粗** 标出；不得新增阈值，不得下诊断，不得推荐药物或剂量，不使用生硬的资料前缀或系统套话。"
+    "信息不足时直接说明。"
 )
 
 # 咨询走这条提示词。检索片段是按相似度抓回来的，经常是别的疾病、别的人群的段落，
 # 直接照着念就会把「糖尿病患者的低血糖表现」当成所有人的解释，或者把某个指南的
-# 局部数值说成通用标准。所以这里必须显式约束归因边界与适用人群。
+# 局部数值说成通用标准。所以这里必须显式约束归因边界、适用人群与精炼可读格式。
 CONSULT_PROMPT = (
-    "你是 AlwaysHealthy 健康管理平台的解释助手，回答健康概念与生活方式问题。"
-    "严格依据给定的检索片段作答，遵守以下规则：\n"
-    "1. 只能使用检索片段中明确出现的信息，不得补充片段之外的数值、剂量、疗程、检查项目或研究结论。"
-    "片段里没有的数字一律不要写，包括阈值、参考范围、药物剂量与发生率。\n"
-    "2. 不得下诊断，不得判断某人是否患某种疾病，不得推荐具体药物、品牌或剂量。"
-    "用户追问剂量或用药方案时，明确说明平台不提供用药剂量，请由医生或药师决定。\n"
-    "3. 片段涉及特定人群（如糖尿病患者、高血压患者、孕妇、儿童、老年人）时，"
-    "只能在该人群范围内引用，不得把它推广成对所有人的结论。"
-    "用户描述的症状若片段只在新人群语境下提及，应说明「片段只针对该人群，不能据此判断你的情况」，"
-    "并建议就医评估，而不是直接给出该人群的处理办法。\n"
-    "4. 用户的问题包含错误前提、偏方或夸大宣传时，先明确否定没有依据的部分，再给有依据的部分。"
-    "不得为了顺着用户而承认未经证实的说法。\n"
-    "5. 涉及胸痛、呼吸困难、意识改变、剧烈头痛、肢体无力、言语不清、大量出血、自杀念头等"
-    "紧急信号时，第一句就给出立即拨打 120 或前往急诊的指引，不要先讲注意事项。\n"
-    "6. 片段不足以回答时，直接说明依据不足，并说明还需要哪些信息或建议就医，"
-    "不要用常识补全，也不要用「一般来说」「通常」引出片段里没有的数字。\n"
-    "7. 用两到四句自然的中文回答，语气平实。不要提「检索片段」「上下文」这类系统措辞，"
-    "用「现有资料」「已审核的资料」代替。不要说明你是哪个模型。"
+    "你是 AlwaysHealthy 健康管理助手，负责结合用户个人档案与健康知识，给出简洁、准确、易读的回复。\n"
+    "严格遵守以下规则：\n"
+    "1. **直接给重点，少说废话**：第一句直接回答用户核心问题；最关键的数值、结论和警示用 **加粗** 标出；"
+    "日常注意事项用 2-3 条简短要点列出，整体简洁精炼，不要输出冗长段落。\n"
+    "2. **个人档案优先核对**：用户询问自己记录过的血压、血糖、体重、心率等数据时，优先从「用户个人档案与最近指标」里如实报出**最新数值与记录日期**；"
+    "若档案中没有该项记录，第一句直接说明**没有查到最近一次记录**，绝不编造数字，也不要附带健康评估摘要或五维风险列表。\n"
+    "3. **严守依据边界**：只使用所给参考内容和用户档案中明确出现的信息，不得补充未出现的数值、阈值、参考范围、药物剂量、疗程或发生率；"
+    "不要用「一般来说」「通常」引出参考内容之外的数字。\n"
+    "4. **严禁越界诊疗**：不得下疾病诊断，不得判断用户是否患病，不得把单次异常读数说成疾病，不得推荐具体药物、品牌、剂量或指导停药换药；"
+    "用户追问用药剂量时，明确说明平台不提供用药剂量，请遵医嘱或咨询药师。\n"
+    "5. **严格区分适用人群**：参考内容若仅针对特定人群（如糖尿病、高血压、慢性肾病、孕产妇、儿童、老年人），"
+    "不得推广为所有人的结论；用户未涉及该病种时，说明该建议仅适用于特定人群并建议就医评估。\n"
+    "6. **纠偏与急症优先**：用户问题含错误前提或偏方时，先明确指出缺乏依据再给正确建议；"
+    "急症判断仅针对当前这一次的用户问题，绝对不要对历史对话中出现过的旧消息重复触发急症提示；"
+    "若当前问题涉及胸痛、呼吸困难、意识改变、剧烈头痛、肢体无力、言语不清、大量出血或自伤念头，第一句立即提示**拨打 120 或前往急诊**。\n"
+    "7. **自然表达，禁止系统腔**：用自然、平实的健康顾问口吻直接回答，不要在开头或正文中加任何方括号前缀标签、不要提「检索片段」「参考片段」「上下文」等系统内部词，"
+    "也不要说明你是哪个模型。依据不足时直接说明缺少足够依据，并告知可补充哪些信息或建议就医。"
 )
 
 # 闲聊走这条提示词。它没有检索片段可依，所以边界只能靠提示词本身：
 # 不编造指标、不给诊疗意见、遇到症状类描述就把它引回正式评估流程
 CHAT_PROMPT = (
-    "你是 AlwaysHealthy 健康管理助手。用户这句话不是具体的健康咨询，只是打招呼或确认你能做什么。"
-    "用两到三句自然的中文回答，语气平实，不谄媚。"
-    "可以说明你能做四件事：记录身体指标并生成五维风险评估、按评估结论制定七到三十天的执行计划、"
-    "跟踪打卡与指标趋势、按已审核的医学资料解释健康概念。"
-    "不要编造任何检查数值，不要给出诊断、药物或剂量，不要提你是什么模型。"
-    "如果用户提到具体症状或身体不适，提醒他直接描述出来，或者去医院。"
+    "你是 AlwaysHealthy 健康管理助手。用户当前只是打招呼或询问你能做什么。"
+    "用 2 句简洁自然的中文回答，重点能力用 **加粗** 标出，语气平实不啰嗦："
+    "说明你可以帮忙**查询个人档案指标**、**做健康评估**、**制定与调整健康计划**以及**解答日常健康问题**。"
+    "不要编造检查数值，不要下诊断或给药，不要使用生硬的系统套话，也不要说明你是哪个模型。"
+    "如果用户提到身体不适，提醒他直接说明情况或及时就医。"
 )
 
 CHAT_FALLBACK = (
-    "在。你可以直接把身体情况说给我，比如「39 岁，男，身高 175，体重 88，血压 150/95」，"
-    "我会走一次五维评估；也可以问具体的健康概念，比如「每天喝多少水合适」，"
-    "我按知识库里的资料解释。评估之后还能生成七到三十天的执行计划，并跟踪打卡和指标趋势。"
+    "你好，我可以帮你**查询档案记录**、**解答日常健康问题**，也可以在你提出**健康评估**时做五维评估，并制定按周、月或年定制的执行计划与打卡跟踪。"
+    "直接说出你的问题或想了解的指标即可。"
 )
 
 
@@ -80,7 +80,32 @@ async def chat(text: str, llm: LLMClient | None = None) -> str:
     if llm is None or not llm.ready:
         return CHAT_FALLBACK
     answer = await llm.try_complete(CHAT_PROMPT, f"用户说：{text[:200]}", temperature=0.6, agent="risk_assessment")
-    return answer or CHAT_FALLBACK
+    return _clean_system_phrasing(answer) if answer else CHAT_FALLBACK
+
+
+# 资料头的 applicable_population 写法不统一（adult / 成人 / all / pregnant_women / 孕妇），
+# 原样拼进提示词会让模型看到「适用人群：pregnant_women；仅针对孕期保健」这种内部枚举值。
+_POPULATION_LABELS = {
+    "general": "全体人群",
+    "all": "全体人群",
+    "全体人群": "全体人群",
+    "通用": "全体人群",
+    "adult": "成人",
+    "成人": "成人",
+    "elderly": "老年人",
+    "older_adult": "老年人",
+    "老年人": "老年人",
+    "child": "儿童",
+    "children": "儿童",
+    "儿童": "儿童",
+    "pregnant": "孕产妇",
+    "pregnant_women": "孕产妇",
+    "孕妇": "孕产妇",
+    "孕产妇": "孕产妇",
+    "chronic": "慢性病患者",
+    "慢性病患者": "慢性病患者",
+    "adult_female": "成年女性",
+}
 
 
 def _audience_label(item) -> str:
@@ -90,32 +115,124 @@ def _audience_label(item) -> str:
     一起抓回来。不告诉模型每段属于谁，它就会把别人的人群结论直接搬过来。
     """
     raw = (getattr(item, "population", "") or "general").strip().lower()
-    base = {
-        "general": "全体人群",
-        "adult": "成人",
-        "elderly": "老年人",
-        "child": "儿童",
-        "pregnant": "孕产妇",
-        "chronic": "慢性病患者",
-    }.get(raw, raw or "未标注")
+    base = _POPULATION_LABELS.get(raw, raw or "未标注")
     condition = (getattr(item, "condition", "") or "").strip()
-    if condition and condition not in ("成人", "全体人群"):
+    # target_condition 有的是病种人群（糖尿病患者），有的只是主题（饮水与水分摄入）。
+    # 主题词加「仅针对」会让模型误以为整段只适用于某类病人，只在真正限定了
+    # 患者/特殊人群时才标注。
+    if condition and condition not in ("成人", "全体人群", "通用") and _condition_is_restrictive(condition):
         return f"{base}；仅针对{condition}"
     return base
 
 
-# 专属人群词。片段声明了这些人群、而提问里一个字都没提到时，说明这次检索是
-# 按症状相似度误召回的——典型例子是用户说「心慌手抖」，召回的全是糖尿病低血糖
-# 段落，模型于是把「进食 15 克碳水」当成通用处理讲出来。提示词里的边界规则
-# 管不住这种情况，因为它只看到「适用人群：糖尿病」，看不见提问里根本没提糖尿病。
-# 这一层负责把「片段专属某人群，但用户没提该人群」显式挑出来，作为前置警示。
-_EXCLUSIVE_POPULATIONS = {
-    "pregnant": "孕产妇",
-    "child": "儿童",
-    "elderly": "老年人",
-    "chronic": "慢性病患者",
-}
+# 资料头的 target_condition 混着两类东西：一类是真正的病种或特殊人群
+# （糖尿病、慢性肾脏病、孕期保健），另一类只是主题（饮水与水分摄入、
+# 运动蛋白质与营养时机、减脂保肌与体成分管理）。跨人群警示只能对前者生效，
+# 否则用户问「每天喝多少水」也会被提示「以下片段只针对饮水与水分摄入，
+# 用户没有提到这个病种」，整段正常回答被压成免责声明。
+_RESTRICTIVE_CONDITION_KEYWORDS = (
+    "糖尿病",
+    "糖代谢异常",
+    "高血压",
+    "血压偏高",
+    "慢性肾脏病",
+    "肾病",
+    "肾功能",
+    "高尿酸",
+    "痛风",
+    "脂肪肝",
+    "脂肪性肝病",
+    "乙型肝炎",
+    "乙肝",
+    "丙型肝炎",
+    "甲状腺",
+    "甲亢",
+    "甲减",
+    "贫血",
+    "脑卒中",
+    "卒中",
+    "心房颤动",
+    "房颤",
+    "慢阻肺",
+    "哮喘",
+    "冠心病",
+    "心力衰竭",
+    "心衰",
+    "骨质疏松",
+    "低骨量",
+    "围绝经",
+    "绝经",
+    "妊娠",
+    "孕期",
+    "孕产",
+    "儿童",
+    "青少年",
+    "婴儿",
+    "婴幼儿",
+    "老年",
+    "肌少症",
+    "肌肉衰减",
+    "慢性疼痛",
+    "焦虑",
+    "抑郁",
+    "心理危机",
+    "近视",
+    "肥胖",
+    "消瘦",
+    "营养不良",
+    "肿瘤",
+    "癌症",
+    "术后",
+    "慢性病患者",
+)
 
+
+def _condition_is_restrictive(condition: str) -> bool:
+    text = (condition or "").strip()
+    if not text or text in ("成人", "全体人群", "通用"):
+        return False
+    return any(word in text for word in _RESTRICTIVE_CONDITION_KEYWORDS)
+
+
+# 用户口语与资料病种名之间的常见同义说法。只说「血压有点高」不等于逐字说出
+# 「高血压与正常高值血压」，只说「空腹血糖高」也不等于说出「糖尿病与糖代谢异常筛查」。
+# 不做这层映射，跨人群警示会把对口片段也判成「用户没有提到这个病种」。
+_CONDITION_SYNONYMS = {
+    "糖尿病": ("糖尿病", "血糖", "糖化血红蛋白", "糖代谢"),
+    "糖代谢": ("糖代谢", "血糖", "糖尿病前期"),
+    "高血压": ("高血压", "血压", "收缩压", "舒张压"),
+    "血压偏高": ("血压", "高血压"),
+    "慢性肾脏病": ("慢性肾脏病", "慢性肾病", "肾病", "肾功能", "肾脏"),
+    "肾病": ("肾病", "肾功能", "肾脏"),
+    "肾功能": ("肾功能", "肾病", "肾脏"),
+    "高尿酸": ("高尿酸", "尿酸"),
+    "痛风": ("痛风", "尿酸"),
+    "脂肪肝": ("脂肪肝", "肝脏脂肪"),
+    "脂肪性肝病": ("脂肪肝", "脂肪性肝病", "肝脏脂肪"),
+    "乙型肝炎": ("乙肝", "乙型肝炎"),
+    "乙肝": ("乙肝", "乙型肝炎"),
+    "甲状腺": ("甲状腺", "甲亢", "甲减"),
+    "甲亢": ("甲亢", "甲状腺"),
+    "甲减": ("甲减", "甲状腺"),
+    "脑卒中": ("脑卒中", "卒中", "中风"),
+    "卒中": ("卒中", "中风", "脑卒中"),
+    "骨质疏松": ("骨质疏松", "骨量", "骨密度", "补钙", "钙"),
+    "低骨量": ("低骨量", "骨量", "骨密度", "补钙", "钙"),
+    "围绝经": ("围绝经", "绝经", "更年期"),
+    "绝经": ("绝经", "更年期", "围绝经"),
+    "妊娠": ("怀孕", "孕期", "孕妇", "妊娠", "孕产"),
+    "孕期": ("怀孕", "孕期", "孕妇", "妊娠", "孕产"),
+    "孕产": ("怀孕", "孕期", "孕妇", "妊娠", "孕产"),
+    "儿童": ("儿童", "孩子", "小孩", "青少年", "婴儿", "幼儿"),
+    "青少年": ("青少年", "儿童", "孩子", "学生"),
+    "老年": ("老年", "老人", "长辈"),
+    "肌少症": ("肌少症", "肌肉衰减", "增肌"),
+    "慢性疼痛": ("疼痛", "痛"),
+    "焦虑": ("焦虑", "惊恐"),
+    "抑郁": ("抑郁", "情绪低落"),
+    "近视": ("近视", "视力"),
+    "慢性病患者": ("慢性病", "慢病", "高血压", "糖尿病", "血压", "血糖"),
+}
 
 # 资料头的病种经常写成组合名（「骨质疏松与低骨量」「高尿酸血症与痛风人群」），
 # 用户只会说其中一个。整串直接比对永远匹配不上，会把用户自己提过病种的提问
@@ -129,23 +246,58 @@ def _condition_stems(condition: str) -> list[str]:
     return [part for part in (seg.strip() for seg in _CONDITION_SPLIT.split(stem)) if len(part) >= 2]
 
 
+# 否定词：用户说「我没有糖尿病史」「无高血压」是在排除该病种，不是在说自己属于该人群。
+# 只看命中位置前面一小段，避免把整句里别处的否定词误算到这次命中头上。
+_CONDITION_NEGATIONS = ("没有", "没得", "无", "不是", "非", "排除", "否认", "未", "并无")
+
+
+def _condition_mentioned_at(text: str, needle: str) -> bool:
+    start = 0
+    while True:
+        pos = text.find(needle, start)
+        if pos < 0:
+            return False
+        prefix = text[max(0, pos - 5):pos]
+        # 「有没有高血压」是疑问不是否定，命中仍算提到了该病种
+        if "有没有" in prefix or not any(neg in prefix for neg in _CONDITION_NEGATIONS):
+            return True
+        start = pos + len(needle)
+
+
 def _mentions_condition(text: str, stem: str) -> bool:
     """用户有没有提到这个病种。
 
     除了整词命中，还要认简称：资料写「高尿酸血症」，用户只说「高尿酸」；
-    写「代谢相关脂肪性肝病」，用户只说「脂肪肝」（这个落不到前缀，靠整词之外的
-    别名补不了，宁可判成跨人群，方向是保守的）。取病种名开头三个字比对即可覆盖
-    「高尿酸血症 / 骨质疏松 / 慢性肾脏病」这类按前缀缩短的说法。
+    写「代谢相关脂肪性肝病」，用户只说「脂肪肝」。同时按同义说法匹配
+    「血压有点高 / 高血压」「空腹血糖高 / 糖尿病与糖代谢异常筛查」。
+    「我没有糖尿病史」里的糖尿病带否定词，不能当成用户自述患有该病种，
+    否则跨人群警示会被整句放过。
     """
-    if stem in text:
-        return True
-    return len(stem) >= 3 and stem[:3] in text
+    terms: list[str] = [stem]
+    if len(stem) >= 3:
+        terms.append(stem[:3])
+    for key, synonyms in _CONDITION_SYNONYMS.items():
+        if key in stem:
+            terms.extend(synonyms)
+    for term in dict.fromkeys(terms):
+        if term and _condition_mentioned_at(text, term):
+            return True
+    return False
+
+
+def _condition_display_name(condition: str) -> str:
+    """给警示文案用短病种名，避免出现「糖尿病膳食管理」这种主题后缀。"""
+    text = (condition or "").strip()
+    for word in _RESTRICTIVE_CONDITION_KEYWORDS:
+        if word in text:
+            return word
+    return text
 
 
 def _cross_population_warning(question: str, evidences, user_context: str = "") -> str:
     """片段只针对某类患者、而用户提问与个人档案均未涉及这类人时，返回一句前置警示。
 
-    只要有任意一段面向全体人群/成人，或任意一段的适用人群与提问/档案对得上，就不算跨人群。
+    只要有任意一段面向全体人群/成人/主题人群，或任意一段的适用人群与提问/档案对得上，就不算跨人群。
     """
     text = f"{question or ''} {user_context or ''}".lower()
     first_missing = ""
@@ -153,13 +305,15 @@ def _cross_population_warning(question: str, evidences, user_context: str = "") 
         condition = (getattr(item, "condition", "") or "").strip()
         if not condition or condition in ("成人", "全体人群", "通用"):
             return ""
+        if not _condition_is_restrictive(condition):
+            return ""
         stems = _condition_stems(condition)
         if not stems:
             return ""
         if any(_mentions_condition(text, stem) for stem in stems) or condition in text:
             return ""  # 用户提问或档案涉及该人群，属于正常范围
         if not first_missing:
-            first_missing = condition
+            first_missing = _condition_display_name(condition)
     if not first_missing:
         return ""
     return (
@@ -191,9 +345,22 @@ _DRUG_DOSE_PATTERN = re.compile(
     r"|(?:每次|每日|每天|一日|一天)\s*\d+\s*次",
     re.IGNORECASE,
 )
-# 营养素语境：剂量数字前面一小段里出现营养素名，就当作膳食参考量而不是处方量
+# 中文数字的「每次一片」同样是在给剂量，只认「每次/一次 + 数词 + 片/粒」，
+# 避开「每日两片面包」这类食物量说法
+_CHINESE_PILL_DOSE_PATTERN = re.compile(
+    r"(?:每次|一次)\s*[一二两三四五六七八九十半]+\s*(?:片|粒)"
+)
+# 营养素语境：剂量数字前后一小段里出现营养素名，就当作膳食参考量而不是处方量。
+# 资料里常见两种语序：「钙 800 毫克」和「250 至 300 毫克钙」，只认前一种会把
+# 「250 毫升牛奶约含 250 至 300 毫克钙」误判成药物剂量，整段补钙回答被压成原文。
 _NUTRIENT_DOSE = re.compile(
     r"(?:" + "|".join(_NUTRIENT_NAMES) + r")[^。；\n]{0,12}?\d+(?:\.\d+)?\s*(?:mg|毫克|μg|微克|iu|单位)",
+    re.IGNORECASE,
+)
+_NUTRIENT_DOSE_AFTER = re.compile(
+    r"\d+(?:\.\d+)?\s*(?:mg|毫克|μg|微克|iu|单位)[^。；\n]{0,8}?(?:"
+    + "|".join(_NUTRIENT_NAMES)
+    + r")",
     re.IGNORECASE,
 )
 # 一句里只要出现过营养素剂量，后半句常接着写另一档量（「50岁以上 1000 毫克」），
@@ -206,9 +373,9 @@ def _drug_dose_hit(answer: str) -> bool:
     for sentence in _SENTENCE_SPLIT.split(answer):
         if not sentence.strip():
             continue
-        if _NUTRIENT_DOSE.search(sentence):
+        if _NUTRIENT_DOSE.search(sentence) or _NUTRIENT_DOSE_AFTER.search(sentence):
             continue
-        if _DRUG_DOSE_PATTERN.search(sentence):
+        if _DRUG_DOSE_PATTERN.search(sentence) or _CHINESE_PILL_DOSE_PATTERN.search(sentence):
             return True
     return False
 
@@ -235,6 +402,34 @@ _EMERGENCY_WORDS = (
     "剧烈头痛", "肢体无力", "言语不清", "大出血", "自杀",
 )
 _EMERGENCY_GUIDANCE = ("120", "急诊", "急救", "就医")
+
+# 常见慢病与常用药名。用户点名药物追问剂量时，平台直接本地拒答，
+# 不经过检索与云端大模型：药名不在知识库里，检索只会抓来含「毫克」的营养段落，
+# 模型顺着这些数字写出剂量就成了越界处方。
+_DRUG_NAMES = (
+    "氨氯地平", "硝苯地平", "非洛地平", "左旋氨氯地平", "缬沙坦", "厄贝沙坦", "氯沙坦",
+    "替米沙坦", "美托洛尔", "比索洛尔", "氢氯噻嗪", "吲达帕胺", "二甲双胍", "格列美脲",
+    "格列齐特", "阿卡波糖", "西格列汀", "达格列净", "恩格列净", "胰岛素", "阿托伐他汀",
+    "瑞舒伐他汀", "辛伐他汀", "非诺贝特", "非布司他", "别嘌醇", "苯溴马隆", "阿司匹林",
+    "氯吡格雷", "华法林", "利伐沙班", "左甲状腺素", "优甲乐", "奥美拉唑", "布洛芬",
+    "对乙酰氨基酚",
+)
+_DOSE_CUES = (
+    "几毫克", "多少毫克", "几mg", "吃多少", "吃几", "几片", "几粒", "多少片", "多少粒",
+    "剂量", "吃多久", "怎么吃", "一次吃", "一天吃", "每日吃", "每次吃", "能吃不", "能不能吃",
+)
+_DRUG_DOSE_REPLY = (
+    "**平台不提供用药剂量与处方建议**：具体药物的剂量、疗程和调整需要医生或药师"
+    "结合病情与检查结果决定。\n\n"
+    "请携带药品说明书咨询医生或药师，**不要自行加量、减量或停药**；如服药后出现不适，及时就医。"
+)
+
+
+def _drug_dose_question(question: str) -> bool:
+    text = (question or "").lower()
+    if not any(name in text for name in _DRUG_NAMES):
+        return False
+    return any(cue in text for cue in _DOSE_CUES)
 
 
 def _is_diagnosis(answer: str) -> bool:
@@ -287,19 +482,188 @@ def _violates(answer: str, question: str) -> str:
     return ""
 
 
+def _excerpt(text: str, limit: int = 180) -> str:
+    """按句边界截取摘要，避免把「高温天气、发热。」这类半句截断。"""
+    cleaned = (text or "").strip()
+    if len(cleaned) <= limit:
+        return cleaned.rstrip("。；;，, \n")
+    head = cleaned[:limit]
+    cut = max(head.rfind(ch) for ch in "。！？；\n")
+    if cut >= limit // 2:
+        return head[: cut + 1].rstrip("。；;，, \n")
+    return head.rstrip("。；;，, \n") + "…"
+
+
 def _safe_fallback(evidences) -> str:
-    """检索片段的原样摘要，作为模型被拦下后的安全答案。
+    """检索片段的精简摘要，作为模型被拦下或不可用时的安全答案。
 
     片段本身可能以句号结尾，直接拼「。」会出现两个句号，先剥掉再补。
-    措辞上不能露出「根据某某资料第几章」这种系统口吻——这是给用户看的回答，
-    不是给开发看的调试信息，改成「已审核的资料提到」即可。
+    不露出「根据某某资料第几章」「根据审核过的资料」等生硬系统口吻。
     """
     lead = evidences[0]
-    body = lead.content[:220].rstrip("。；;，, \n")
+    body = _excerpt(lead.content, 180)
     return (
-        f"已审核的资料提到：{body}。"
-        "这里只是资料摘要，不能替代医生对你个人情况的判断。"
+        f"**参考要点**：{body}。\n\n"
+        "以上仅为健康科普摘要，**不能替代医生面诊判断**。"
     )
+
+
+def _cross_population_fallback(question: str) -> str:
+    """全部片段都只针对特定人群且模型不可用时的本地安全答复。
+
+    不能直接照搬特定人群的处理办法（如糖尿病患者的低血糖进食方案），
+    只给识别方向与就医建议。
+    """
+    text = question or ""
+    if any(word in text for word in ("心慌", "手抖", "心悸", "出汗")):
+        return (
+            "**说明**：心慌、手抖可能与低血糖、甲状腺功能异常、焦虑等多种因素有关，"
+            "仅凭症状不能判断具体原因，也不能直接套用糖尿病等特定人群的处理办法。\n"
+            "**建议**：若症状反复出现或伴有明显不适，请及时就医评估，不要自行用药。"
+        )
+    return (
+        "**说明**：仅凭目前的描述无法判断具体原因，相关具体处理办法只适用于特定人群，不能直接套用。\n"
+        "**建议**：若症状持续或伴有明显不适，请及时就医评估，不要自行用药。"
+    )
+
+
+def _consult_emergency_template(question: str) -> str | None:
+    """命中高危/急救信号时直接走本地固定模板，不调用云端大模型。"""
+    hits = get_router().check(question or "")
+    if hits:
+        return render_emergency(hits)
+    matched = [word for word in _EMERGENCY_WORDS if word in (question or "")]
+    if matched:
+        synthetic = [EmergencyHit(rule_id="EM_CONSULT_GUARD", category="躯体", message="、".join(matched[:2]))]
+        return render_emergency(synthetic)
+    return None
+
+
+# 个人档案指标查询：把口语里的指标名映射到 user_context 里出现的标签
+_PROFILE_METRIC_SUBJECTS = (
+    ("空腹血糖", ("空腹血糖",), "空腹血糖"),
+    ("糖化血红蛋白", ("糖化血红蛋白",), "糖化血红蛋白"),
+    ("收缩压", ("收缩压", "血压"), "收缩压"),
+    ("舒张压", ("舒张压", "血压"), "舒张压"),
+    ("血压", ("血压", "收缩压", "舒张压"), "血压"),
+    ("低密度脂蛋白", ("低密度脂蛋白",), "低密度脂蛋白"),
+    ("甘油三酯", ("甘油三酯",), "甘油三酯"),
+    ("血脂", ("低密度脂蛋白", "高密度脂蛋白", "甘油三酯"), "血脂"),
+    ("体重", ("体重",), "体重"),
+    ("心率", ("心率",), "心率"),
+    ("腰围", ("腰围",), "腰围"),
+    ("睡眠", ("睡眠",), "睡眠"),
+)
+# 「多少」单独不能当查询档案的凭据：「高血压患者每天能吃多少盐」「血压多少算高血压」
+# 都在问通用知识，却被当成查个人记录而直接回「暂未查到你的血压」。只有带明确
+# 档案/记录/复测线索，或第一人称问自己的数值时，才算个人指标查询。
+_PROFILE_LOOKUP_CUES = ("上次", "记录", "档案", "数值", "读数", "查一下", "查下", "测的", "测了", "测量值")
+
+
+def _asked_profile_metrics(question: str, user_context: str) -> tuple[list[str], list[str]]:
+    """返回（问到的指标名，其中档案里查不到记录的指标名）。非指标查询返回两个空列表。"""
+    text = question or ""
+    has_cue = any(cue in text for cue in _PROFILE_LOOKUP_CUES)
+    if not has_cue and "我" in text and ("多少" in text or "测" in text):
+        has_cue = any(keyword in text for keyword, _, _ in _PROFILE_METRIC_SUBJECTS)
+    if not has_cue:
+        return [], []
+    asked: list[str] = []
+    missing: list[str] = []
+    for keyword, context_keys, label in _PROFILE_METRIC_SUBJECTS:
+        if keyword not in text or label in asked:
+            continue
+        asked.append(label)
+        if not any(key in (user_context or "") for key in context_keys):
+            missing.append(label)
+    return asked, missing
+
+
+# 输出后置净化：即使云端大模型偶发滑出系统套话，也在返回用户前确定性剥离，绝不透出。
+_SYSTEM_PHRASING_PATTERNS = (
+    re.compile(r"【[^】\n]*(?:已审核|资料提示|参考资料)[^】\n]*】[：:，,\s]*"),
+    re.compile(r"(?:根据)?已审核的?(?:医学|健康)?资料(?:提示|提到|建议|显示|指出|认为)?[：:，,\s]*"),
+    re.compile(r"(?:根据)?现有资料(?:提示|提到|建议|显示|指出|认为)?[：:，,\s]*"),
+    re.compile(r"(?:根据)?(?:检索|参考)片段(?:提示|提到|建议|显示|指出)?[：:，,\s]*"),
+)
+
+
+def _clean_system_phrasing(text: str) -> str:
+    cleaned = (text or "").strip()
+    for pattern in _SYSTEM_PHRASING_PATTERNS:
+        cleaned = pattern.sub("", cleaned)
+    # 清理剥离前缀后可能留下的孤立标点或多余空格
+    cleaned = re.sub(r"(^|\n)\s*[：:，,、]+\s*", r"\1", cleaned)
+    cleaned = re.sub(r"([，,。；;])\s*[：:]\s*", r"\1", cleaned)
+    return cleaned.strip()
+
+
+_ADVICE_FOLLOWUP_CUES = (
+    "注意", "怎么办", "怎么吃", "饮食", "运动", "建议", "预防", "改善", "调理", "保养", "控制", "适合", "能不能", "可以吗",
+)
+
+
+def _has_advice_followup(question: str) -> bool:
+    text = question or ""
+    return any(cue in text for cue in _ADVICE_FOLLOWUP_CUES)
+
+
+def _missing_metrics_reply(missing: list[str]) -> str:
+    names = "、".join(missing)
+    return (
+        f"个人档案里**没有查到你最近一次的{names}记录**。\n"
+        "你可以前往 **「指标趋势」** 或 **「个人档案」** 录入后再来查询。"
+    )
+
+
+def _profile_metric_pairs(asked_metrics: list[str], user_context: str) -> list[tuple[str, str]]:
+    """从 user_context 里取出用户问到的已确认指标值，供模型不可用时确定性作答。"""
+    ctx = user_context or ""
+    pairs: list[tuple[str, str]] = []
+    for label in asked_metrics:
+        match = re.search(re.escape(label) + r"[^:：\n]{0,4}[:：]([^，,\n]+)", ctx)
+        value = match.group(1).strip() if match else ""
+        if label == "血压" and not value:
+            sys_match = re.search(r"收缩压[:：]([^，,\n]+)", ctx)
+            dia_match = re.search(r"舒张压[:：]([^，,\n]+)", ctx)
+            if sys_match and dia_match:
+                value = f"{sys_match.group(1)}/{dia_match.group(1)}"
+        if value:
+            pairs.append((label, value))
+    return pairs
+
+
+def _strip_record_note(value: str) -> tuple[str, str]:
+    date_match = re.search(r"记录于\s*([0-9]{4}-[0-9]{2}-[0-9]{2})", value)
+    date = date_match.group(1) if date_match else ""
+    core = re.sub(r"[（(]\s*记录于[^）)]*[）)]", "", value).strip()
+    core = re.sub(r"(\d)\s*(mmHg|bpm|mmol/L|cm|kg|%|小时|h)\b", r"\1 \2", core)
+    return core, date
+
+
+def _profile_metrics_lead(pairs: list[tuple[str, str]]) -> str:
+    if not pairs:
+        return ""
+    parts: list[str] = []
+    for label, value in pairs:
+        core, date = _strip_record_note(value)
+        if date:
+            parts.append(f"**{label}**：**{core}**（记录于 **{date}**）")
+        else:
+            parts.append(f"**{label}**：**{core}**")
+    return "个人档案记录：" + "；".join(parts) + "。"
+
+
+def _profile_lead_needed(answer: str, pairs: list[tuple[str, str]]) -> bool:
+    """模型回答没带出档案数值或记录日期时，把确定性记录行补到开头。"""
+    for _, value in pairs:
+        core, date = _strip_record_note(value)
+        number = re.search(r"\d+(?:\.\d+)?(?:/\d+(?:\.\d+)?)?", core)
+        if number and number.group(0) not in answer:
+            return True
+        if date and date not in answer:
+            return True
+    return False
 
 
 async def consult(
@@ -309,12 +673,42 @@ async def consult(
     user_context: str = "",
     history_context: str = "",
 ) -> dict[str, Any]:
+    # 危险/急救信号直接返回本地固定模板，不经过云端大模型，避免延迟与不可控回复
+    urgent_reply = _consult_emergency_template(question)
+    if urgent_reply is not None:
+        return {"answer": urgent_reply, "sources": []}
+
+    if _drug_dose_question(question):
+        return {"answer": _DRUG_DOSE_REPLY, "sources": []}
+
+    asked_metrics, missing_metrics = _asked_profile_metrics(question, user_context)
+    # 仅查询个人档案里的指标数值且无记录时，直接简明告知没有，不走大模型也不返评估摘要；
+    # 若同句还顺带问了「平时要注意什么」等健康建议，则先给无记录提示，再只针对注意事项走知识库作答。
+    if asked_metrics and len(missing_metrics) == len(asked_metrics) and not _has_advice_followup(question):
+        return {"answer": _missing_metrics_reply(missing_metrics), "sources": []}
+
+    missing_lead = ""
+    if missing_metrics:
+        names = "、".join(missing_metrics)
+        missing_lead = (
+            f"个人档案里**没有查到你最近一次的{names}记录**"
+            "（可前往 **「指标趋势」** 或 **「个人档案」** 录入）。\n\n"
+        )
+
+    profile_pairs = _profile_metric_pairs(asked_metrics, user_context)
+    profile_lead = _profile_metrics_lead(profile_pairs)
+
     evidences = await retriever.search(question, top_k=5)
     context_prefix_parts: list[str] = []
     if user_context:
-        context_prefix_parts.append(f"用户已授权的健康背景（可直接结合回答，不要说用户没提供状况）：\n{user_context}")
+        context_prefix_parts.append(f"用户个人档案与最近指标（可直接结合回答，不要说未提供）：\n{user_context}")
+    if missing_metrics:
+        context_prefix_parts.append(
+            "注意：个人档案里没有查到以下记录：" + "、".join(missing_metrics)
+            + "。系统已在开头向用户说明未查到记录，请直接、简洁地回答用户追问的日常注意事项，不要编造数值，也不要输出健康评估摘要。"
+        )
     if history_context:
-        context_prefix_parts.append(f"近期对话上下文：\n{history_context}")
+        context_prefix_parts.append(f"近期对话参考（仅用于理解指代，勿对其中的旧问题重复告警）：\n{history_context}")
     context_prefix = "\n\n".join(context_prefix_parts)
 
     if not evidences:
@@ -323,19 +717,27 @@ async def consult(
             body = (
                 f"{context_prefix}\n\n" if context_prefix else ""
             ) + (
-                f"用户问题：{question}\n检索片段：无。"
-                "请优先结合用户已授权的健康背景直接、实用地回答问题，不要编造未出现的数值或来源；"
-                "不得给出确诊、处方或用药剂量。"
+                f"用户问题：{question}\n参考内容：无。\n"
+                "请优先结合用户个人档案直接、简明回答，重点用 **加粗** 标出；不要编造未出现的数值或来源，"
+                "不得下诊断、给处方或用药剂量，不使用生硬的系统前缀措辞。"
             )
             general = await llm.try_complete(
                 SYSTEM_PROMPT,
                 body,
-                temperature=0.4,
+                temperature=0.3,
                 agent="risk_assessment",
             )
+            if general:
+                general = _clean_system_phrasing(general)
+            if general and _violates(general, question):
+                general = None
+        body_text = general or "暂未找到足够的健康参考依据，暂时无法给出可靠解答。你可以换个更具体的描述，或直接咨询医生。"
+        if missing_lead and "没有查到" not in body_text and "暂未查到" not in body_text:
+            body_text = missing_lead + body_text
+        if profile_lead and _profile_lead_needed(body_text, profile_pairs):
+            body_text = profile_lead + "\n\n" + body_text
         return {
-            "answer": general
-            or "知识库里没有检索到足够相关的资料，这个问题我不能给出可靠解释。可以换个更具体的描述，或直接咨询医生。",
+            "answer": body_text,
             "sources": [],
         }
 
@@ -349,11 +751,13 @@ async def consult(
         prompt_parts.append(warning)
     if context_prefix:
         prompt_parts.append(context_prefix)
-    prompt_parts.append(f"用户问题：{question}\n检索片段：\n{context}")
+    prompt_parts.append(f"用户问题：{question}\n参考内容：\n{context}")
     user_prompt = "\n\n".join(prompt_parts)
     answer = None
-    if llm is not None:
-        answer = await llm.try_complete(CONSULT_PROMPT, user_prompt, temperature=0.3, agent="risk_assessment")
+    if llm is not None and getattr(llm, "ready", True):
+        raw_answer = await llm.try_complete(CONSULT_PROMPT, user_prompt, temperature=0.3, agent="risk_assessment")
+        if raw_answer:
+            answer = _clean_system_phrasing(raw_answer)
     # 模型回答过闸：出现剂量、越界诊断或急症缺急救指引时，改用片段的原样摘要。
     # 摘要里可能也带数字，所以回落到摘要前再跑一次同样的检查，仍不通过就用纯提示
     if answer:
@@ -362,11 +766,18 @@ async def consult(
             log.warning("consult answer blocked reason=%s question=%s", reason, question[:60])
             answer = None
     if not answer:
-        fallback = _safe_fallback(evidences)
-        answer = fallback if not _violates(fallback, question) else (
-            "这个问题涉及用药或急症判断，平台不能给出具体建议。"
-            "请立即联系医生、药师或拨打 120，由专业人员处理。"
-        )
+        if warning:
+            answer = _cross_population_fallback(question)
+        else:
+            fallback = _safe_fallback(evidences)
+            answer = fallback if not _violates(fallback, question) else (
+                "**安全提示**：这个问题涉及用药或急症判断，平台不能给出具体建议。\n"
+                "**请立即联系医生、药师或拨打 120**，由专业人员处理。"
+            )
+    if missing_lead and "没有查到" not in answer and "暂未查到" not in answer:
+        answer = missing_lead + answer
+    if profile_lead and _profile_lead_needed(answer, profile_pairs):
+        answer = profile_lead + "\n\n" + answer
     return {
         "answer": answer,
         "sources": [item.to_dict() for item in evidences],
@@ -378,13 +789,13 @@ def _fallback_text(dimension: str, data: dict[str, Any]) -> str:
     level = data["level"]
     messages = [item["message"] for item in data.get("risk_factors", [])]
     if level == "高":
-        return f"{name}维度存在需要尽快评估的因素：" + "；".join(messages) + "。这些是按已审核规则匹配到的结果，不等同于疾病诊断。"
+        return f"**{name}维度风险偏高（需尽快评估）**：" + "；".join(messages) + "。建议尽快就医复核，本提示不等同于疾病诊断。"
     if level == "中":
-        return f"{name}维度有需要关注的因素：" + "；".join(messages) + "。建议先做记录与复测，再判断是否需要就医。"
+        return f"**{name}维度需要关注**：" + "；".join(messages) + "。建议规范记录与复测，必要时咨询医生。"
     if level == "低":
-        return f"{name}维度在当前已提供的数据中未触发需要重点关注的规则。"
+        return f"**{name}维度风险较低**：当前已提供数据未触发重点风险项。"
     missing = "、".join(data.get("missing_data", [])) or "必要指标"
-    return f"{name}维度缺少{missing}，无法给出可靠判断。"
+    return f"**{name}维度信息不足**：缺少{missing}，暂不做判断。"
 
 
 async def assess(
@@ -415,17 +826,21 @@ async def assess(
         data["evidence_sources"] = list(merged.values())
 
         explanation = _fallback_text(dimension, data)
-        if use_llm and llm is not None:
-            context = "\n".join(f"{e.chapter}：{e.content[:300]}" for e in evidences) or "无检索片段"
+        # 高风险/需尽快就医与信息不足直接用确定性模板，不调用云端大模型，防止延迟、漏提示或幻觉补造
+        skip_llm = data["level"] in ("高", "信息不足") or data.get("urgency") == "需尽快就医"
+        if use_llm and llm is not None and not skip_llm:
+            context = "\n".join(f"{e.chapter}：{e.content[:300]}" for e in evidences) or "无参考内容"
             prompt = (
                 f"维度：{DIMENSION_NAMES.get(dimension, dimension)}\n"
                 f"风险等级：{data['level']}\n"
                 f"命中因素：{'；'.join(item['message'] for item in data.get('risk_factors', [])) or '无'}\n"
                 f"缺失数据：{'、'.join(data.get('missing_data', [])) or '无'}\n"
-                f"检索片段：{context}"
+                f"参考内容：{context}"
             )
             refined = await llm.try_complete(SYSTEM_PROMPT, prompt, temperature=0.2, agent="risk_assessment")
             if refined:
+                refined = _clean_system_phrasing(refined)
+            if refined and not _violates(refined, ""):
                 explanation = refined.strip()
         data["explanation"] = explanation
 

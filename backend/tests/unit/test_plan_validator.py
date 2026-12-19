@@ -32,12 +32,35 @@ def test_duration_below_seven_days_rejected():
     draft = build_draft(days=6)
     result = plan_validator.validate(draft)
     assert result["ok"] is False
-    assert any("7 到 30" in item for item in result["errors"])
+    assert any("7 到 1095" in item for item in result["errors"])
 
 
-def test_duration_above_thirty_days_rejected():
-    draft = build_draft(days=31)
-    assert plan_validator.validate(draft)["ok"] is False
+def test_non_multiple_of_seven_rejected():
+    for bad in (5, 10, 15, 31, 45, 1096):
+        draft = build_draft(days=bad)
+        result = plan_validator.validate(draft)
+        assert result["ok"] is False, f"expected {bad} to fail validation"
+
+
+def test_multiples_of_seven_months_and_years_accepted():
+    for good in (7, 14, 21, 28, 30, 35, 60, 90, 180, 365, 730, 1095):
+        draft = build_draft(days=good, tasks_per_day=1)
+        result = plan_validator.validate(draft)
+        assert result["ok"] is True, f"expected {good} to pass validation: {result['errors']}"
+
+
+def test_normalize_duration_and_label():
+    assert plan_validator.normalize_duration(5) == 7
+    assert plan_validator.normalize_duration(10) == 14
+    assert plan_validator.normalize_duration(30) == 30
+    assert plan_validator.normalize_duration(90) == 90
+    assert plan_validator.normalize_duration(365) == 365
+    assert plan_validator.normalize_duration(2000) == 1095
+    assert plan_validator.format_duration_label(14) == "14天"
+    assert plan_validator.format_duration_label(30) == "30天"
+    assert plan_validator.format_duration_label(90) == "3个月"
+    assert plan_validator.format_duration_label(365) == "1年"
+    assert plan_validator.format_duration_label(730) == "2年"
 
 
 def test_task_outside_period_rejected():

@@ -3,7 +3,7 @@ from typing import Any
 
 from app.agents.risk_assessment import DIMENSION_NAMES
 
-DISCLAIMER = "本报告基于你自行提供的信息与已审核规则生成，仅供健康管理参考，不构成疾病诊断或治疗方案。"
+DISCLAIMER = "本报告基于你自行提供的信息与健康评估规则生成，仅供健康管理参考，不构成疾病诊断或治疗方案。"
 
 LEVEL_TEXT = {"低": "低风险", "中": "需要关注", "高": "高风险", "信息不足": "信息不足"}
 
