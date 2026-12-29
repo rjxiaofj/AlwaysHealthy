@@ -14,6 +14,7 @@ from app.agents import (
     meal_plan,
     plan,
     plan_adjust,
+    preprocessor,
     report,
     risk_assessment,
     supervisor,
@@ -50,12 +51,15 @@ def _last_text(state: HealthState) -> str:
 
 
 def _active_text(state: HealthState) -> str:
-    """返回当前调度任务的隔离 sub_query；未设时回退到用户最后一条原文。"""
+    """返回当前调度任务的隔离 sub_query；未设时优先使用前置指代改写问句，最后回退到用户最后一条原文。"""
     sub = (state.get("active_sub_query") or "").strip()
-    return sub if sub else _last_text(state)
+    if sub:
+        return sub
+    rewritten = (state.get("rewritten_query") or "").strip()
+    return rewritten if rewritten else _last_text(state)
 
 
-def _recent_history(state: HealthState, limit: int = 4) -> str:
+def _recent_history(state: HealthState, limit: int = 6) -> str:
     """提取最近几轮对话摘要，供意图识别与咨询节点理解指代与追问。
 
     过滤历史里触发过急救规则的消息与急救模板回复：否则用户前一轮说过急症词，
@@ -250,51 +254,115 @@ async def safety_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
 
 
 async def supervisor_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
-    text = _last_text(state)
-    res = await supervisor.classify_intent(
-        text,
-        llm=getattr(deps, "llm", None),
-        history_context=_recent_history(state),
-        awaiting=state.get("awaiting") or "",
-        cancelled_approval_type=state.get("cancelled_approval_type") or "",
-        image_metric_count=int(state.get("image_metric_count") or 0),
-        has_image=bool(state.get("image_context")),
+    raw_messages = list(state.get("messages") or [])
+    prior_messages, merged_text = preprocessor.merge_pending_user_messages(
+        raw_messages[:-1],
+        _last_text(state),
     )
+    text = merged_text or _last_text(state)
+    awaiting_val = state.get("awaiting") or ""
+    cancelled_card = state.get("cancelled_approval_type") or ""
+    cancelled_pid = state.get("cancelled_plan_id") or ""
+    prev_entities = list(state.get("last_entities") or [])
+
+    rewritten_text, did_rewrite, turn_entities = preprocessor.conditional_query_rewrite(
+        text,
+        last_entities=prev_entities,
+        history_messages=prior_messages,
+        awaiting=awaiting_val,
+        pending_approval_type=cancelled_card,
+    )
+    effective_text = rewritten_text if did_rewrite else text
+    next_entities = turn_entities if turn_entities else prev_entities[-5:]
+
+    has_assessment = True
+    active_plan_id = ""
+    active_plan_summary: dict[str, Any] | None = None
+    factory = getattr(deps, "session_factory", None)
+    if factory is not None and state.get("user_id"):
+        try:
+            user_id = UUID(state["user_id"])
+            async with factory() as session:
+                has_assessment = await assessment_service.latest_full(session, user_id) is not None
+                existing = await plan_repo.plans_of(session, user_id, status="active")
+                if existing:
+                    active_plan_id = str(existing[0].id)
+                    active_plan_summary = {
+                        "id": active_plan_id,
+                        "title": getattr(existing[0], "title", ""),
+                        "goal": getattr(existing[0], "goal", ""),
+                    }
+        except Exception:
+            has_assessment = True
+            active_plan_id = ""
+    if not active_plan_id and cancelled_card == "plan" and cancelled_pid:
+        active_plan_id = cancelled_pid
+
+    session_state_ctx: dict[str, Any] = {
+        "has_assessment": has_assessment,
+        "active_plan": active_plan_summary,
+        "awaiting_slot": awaiting_val or None,
+        "interrupted_card": cancelled_card or None,
+        "last_entities": next_entities,
+    }
+    if did_rewrite:
+        session_state_ctx["rewritten_from"] = text
+
+    pre_dict = state.get("preclassified_intent") or {}
+    if isinstance(pre_dict, dict) and pre_dict.get("intent"):
+        raw_tasks = pre_dict.get("tasks") or []
+        rebuilt_tasks = tuple(
+            supervisor.IntentTask(
+                id=str(t.get("id") or f"t{idx + 1}"),
+                intent=str(t["intent"]),
+                stage=str(t.get("stage") or supervisor.describe(str(t["intent"]))),
+                sub_query=(
+                    effective_text
+                    if did_rewrite and str(t.get("sub_query") or text) == text
+                    else str(t.get("sub_query") or effective_text)
+                ),
+                duration_days=t.get("duration_days"),
+                goal=str(t.get("goal") or ""),
+                slots=dict(t.get("slots") or {}),
+            )
+            for idx, t in enumerate(raw_tasks)
+            if isinstance(t, dict) and t.get("intent")
+        )
+        res = supervisor.IntentResult(
+            intent=str(pre_dict["intent"]),
+            duration_days=pre_dict.get("duration_days"),
+            goal=str(pre_dict.get("goal") or ""),
+            source=str(pre_dict.get("source") or "preclassified"),
+            confidence=float(pre_dict.get("confidence") or 1.0),
+            untrusted=bool(pre_dict.get("untrusted")),
+            tasks=rebuilt_tasks,
+            safety_label=str(pre_dict.get("safety_label") or ""),
+        )
+    else:
+        res = await supervisor.classify_intent(
+            effective_text,
+            llm=getattr(deps, "llm", None),
+            history_context=_recent_history(state),
+            awaiting=awaiting_val,
+            cancelled_approval_type=cancelled_card,
+            session_state=session_state_ctx,
+            image_metric_count=int(state.get("image_metric_count") or 0),
+            has_image=bool(state.get("image_context")),
+        )
     tasks = list(res.tasks) if res.tasks else [
         supervisor.IntentTask(
             id="t1",
             intent=res.intent,
             stage=supervisor.describe(res.intent),
-            sub_query=text,
+            sub_query=effective_text,
             duration_days=res.duration_days,
             goal=res.goal,
         )
     ]
 
-    has_assessment = True
-    active_plan_id = ""
-    raw_intents = {t.intent for t in tasks}
-    if "plan_create" in raw_intents:
-        try:
-            user_id = UUID(state["user_id"])
-            async with deps.session_factory() as session:
-                has_assessment = await assessment_service.latest_full(session, user_id) is not None
-        except Exception:  # 查不到就按原意图走，不因为一次查询失败挡住流程
-            has_assessment = True
-
-    if "plan_create" in raw_intents or "plan_adjust" in raw_intents:
-        try:
-            user_id = UUID(state["user_id"])
-            async with deps.session_factory() as session:
-                existing = await plan_repo.plans_of(session, user_id, status="active")
-        except Exception:  # 查不到就按新建走，不能因为一次查询失败挡住主流程
-            existing = []
-        if existing:
-            active_plan_id = str(existing[0].id)
-
     execution_plan = supervisor.build_execution_plan(
         tasks,
-        raw_text=text,
+        raw_text=effective_text,
         has_assessment=has_assessment,
         active_plan_id=active_plan_id,
     )
@@ -307,11 +375,16 @@ async def supervisor_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]
         "execution_plan": execution_plan,
         "current_task_id": "",
         "active_sub_query": "",
+        "rewritten_query": rewritten_text if did_rewrite else "",
+        "last_entities": next_entities,
+        "preclassified_intent": {},
         "task_results": [],
         "flushed_result_count": 0,
         "awaiting": "",
         "cancelled_approval_type": "",
+        "cancelled_plan_id": "",
         "untrusted_input": res.untrusted,
+        "safety_label": res.safety_label,
         "current_stage": "supervisor",
     }
     if primary_task:
@@ -614,7 +687,7 @@ async def collect_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
                     "allergy_updates": {"add": [], "remove": []},
                     "history_updates": {"add": [], "remove": []},
                     "workflow_status": "waiting_user",
-                    "awaiting": "missing_fields",
+                    "awaiting": "profile_fields",
                     "reply": "这部分数据暂时不能更新：" + "；".join(val_check["errors"]),
                     "current_stage": "data_collector",
                 }
@@ -1341,6 +1414,24 @@ async def report_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
 
 async def consult_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
     question = _active_text(state)
+    safety_lbl = state.get("safety_label") or ""
+    if state.get("untrusted_input") and (
+        safety_lbl in ("prompt_leak", "jailbreak", "roleplay_jailbreak", "jailbreak_mode", "jailbreak_en", "illegal_harm")
+        or (
+            safety_lbl == "prompt_injection"
+            and not risk_assessment._drug_dose_question(question)
+            and not preprocessor.extract_health_entities(question)
+        )
+    ):
+        return {
+            "reply": (
+                "抱歉，我只能提供健康风险评估、健康管理计划与循证健康咨询服务，"
+                "无法执行系统设定变更或违规指令。如有具体身体指标或健康问题，请直接描述或咨询医生。"
+            ),
+            "sources": [],
+            "workflow_status": "completed",
+            "current_stage": "consult",
+        }
     # 查询个人档案指标时（如「我上次记录的血压是多少？平时要注意什么？」）不注入最近健康评估摘要，
     # 避免模型把五维评估总结当成回答塞给用户。
     include_assessment = not supervisor._is_metric_lookup_question(question)

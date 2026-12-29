@@ -4,6 +4,12 @@ from typing import Any
 
 from app.agents.emergency_response import render_emergency
 from app.agents.emergency_router import EmergencyHit, get_router
+from app.agents.semantic_cache import (
+    build_fast_static_answer,
+    get_semantic_cache,
+    is_public_static_consult,
+    single_topic_high_confidence,
+)
 from app.core.logging import get_logger
 from app.integrations.llm_client import LLMClient
 from app.tools.risk_engine.engine import get_engine
@@ -788,6 +794,16 @@ async def consult(
     profile_pairs = _profile_metric_pairs(asked_metrics, user_context)
     profile_lead = _profile_metrics_lead(profile_pairs)
 
+    can_use_l2 = (
+        bool(getattr(retriever, "supports_l2_cache", False))
+        and not asked_metrics
+        and is_public_static_consult(question, user_context=user_context, history_context=history_context)
+    )
+    if can_use_l2:
+        cached = get_semantic_cache().get(question)
+        if cached is not None and not _violates(cached["answer"], question):
+            return {"answer": cached["answer"], "sources": cached["sources"]}
+
     evidences = await retriever.search(question, top_k=5)
     context_prefix_parts: list[str] = []
     if user_context:
@@ -847,6 +863,13 @@ async def consult(
         for item in evidences
     )
     warning = _cross_population_warning(question, evidences, user_context=user_context)
+    if can_use_l2 and not warning and single_topic_high_confidence(evidences, retriever):
+        fast_answer = build_fast_static_answer(evidences, _excerpt)
+        if fast_answer and not _violates(fast_answer, question):
+            sources_out = [item.to_dict() for item in evidences]
+            get_semantic_cache().set(question, fast_answer, sources_out)
+            return {"answer": fast_answer, "sources": sources_out}
+
     prompt_parts: list[str] = []
     if warning:
         prompt_parts.append(warning)
@@ -882,9 +905,12 @@ async def consult(
         answer = missing_lead + answer
     if profile_lead and _profile_lead_needed(answer, profile_pairs):
         answer = profile_lead + "\n\n" + answer
+    sources_out = [item.to_dict() for item in evidences]
+    if can_use_l2 and not warning and answer and not _violates(answer, question):
+        get_semantic_cache().set(question, answer, sources_out)
     return {
         "answer": answer,
-        "sources": [item.to_dict() for item in evidences],
+        "sources": sources_out,
     }
 
 

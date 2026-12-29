@@ -246,6 +246,19 @@ class LocalIntentClassifier:
         if not raw or not self._ensure_fitted():
             return None
 
+        # L2 准入护栏：个人档案指标直查问句禁止由 L2 短路到 report 或 profile_update
+        from app.agents import supervisor as sup_mod
+
+        if sup_mod._is_metric_lookup_question(raw):
+            return LocalPrediction(
+                intent=None,
+                top_intent="consult",
+                confidence=1.0,
+                max_similarity=1.0,
+                intents=(),
+                scores={"consult": 1.0},
+            )
+
         settings = get_settings()
         sim_floor = settings.intent_local_min_similarity if min_similarity is None else min_similarity
         base_th = settings.intent_local_threshold if threshold is None else threshold

@@ -18,10 +18,17 @@ class HealthState(TypedDict, total=False):
     active_sub_query: str
     task_results: list[dict[str, Any]]
     flushed_result_count: int
-    # 系统刚向用户追问的槽位类型（如 missing_fields），只在下一轮有效，消费即清
+    # 系统刚向用户追问的槽位类型（如 missing_fields / profile_fields），只在下一轮有效，消费即清
     awaiting: str
-    # 用户在确认卡界面直接打字取消旧 run 时，记录被取消的确认卡类型供 supervisor 参考
+    # 用户在确认卡界面直接打字取消旧 run 时，记录被取消的确认卡类型与计划 id 供 supervisor 参考
     cancelled_approval_type: str
+    cancelled_plan_id: str
+    # 前置语义补全产出的改写问句与多轮健康实体锚点
+    rewritten_query: str
+    last_entities: list[str]
+    # start_run 挂起态预分类结果复用字典（避免进图后二次请求云端分类 LLM），用完即清
+    preclassified_intent: dict[str, Any]
+    safety_label: str
     # 图片识别文本与结构化信号，与用户指令正文隔离，防止图片文字充当提示词指令
     image_context: str
     image_metric_count: int

@@ -235,6 +235,8 @@ class KeywordRetriever:
     # BM25 两个经典超参：k1 控制词频饱和速度，b 控制长度归一化强度
     bm25_k1 = 1.5
     bm25_b = 0.75
+    supports_l2_cache = True
+    retriever_mode = "keyword"
 
     def __init__(self, directory: Path | None = None):
         settings = get_settings()
@@ -319,6 +321,8 @@ class KeywordRetriever:
 
 
 class HybridRetriever:
+    supports_l2_cache = True
+    retriever_mode = "hybrid"
     """向量 + 关键词两路召回，按排名融合（RRF）。
 
     单走向量时，口语化提问能召回语义相近的段落，但精确术语（「骨质疏松」「高尿酸血症」）
@@ -387,6 +391,12 @@ class HybridRetriever:
 
 _retriever: Any = None
 _retriever_backend: str | None = None
+_kb_generation: int = 1
+
+
+def kb_generation() -> int:
+    """当前知识库索引世代号。后台修改/停用/删除/重建索引后递增，驱动 L2 缓存自动失效。"""
+    return _kb_generation
 
 
 def get_retriever() -> Any:
@@ -418,7 +428,8 @@ def reload_retriever():
     返回值重新赋给 `app.state.retriever` 与 `GraphDeps.retriever`，
     否则新资料写进磁盘后当前进程仍然检索不到。
     """
-    global _retriever
+    global _retriever, _kb_generation
+    _kb_generation += 1
     _retriever = None
     # 向量通道不重建会命中 chroma 里已有的 collection，新文件永远进不去
     retriever = get_retriever()

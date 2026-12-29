@@ -170,18 +170,23 @@ async def runs_of_conversation(session: AsyncSession, conversation_id: UUID) -> 
 LIVE_RUN_STATUSES = ("running", "waiting_user")
 
 
-async def has_waiting_run(session: AsyncSession, user_id: UUID, conversation_id: UUID) -> bool:
-    """检查当前用户的该会话是否存在挂起的 waiting_user 确认卡。"""
-    row = await session.scalar(
-        select(WorkflowRun.id)
+async def waiting_run_of(session: AsyncSession, user_id: UUID, conversation_id: UUID) -> WorkflowRun | None:
+    """获取当前用户在该会话下最近一条挂起的 waiting_user 运行记录（含确认卡类型与目标计划元数据）。"""
+    return await session.scalar(
+        select(WorkflowRun)
         .where(
             WorkflowRun.conversation_id == conversation_id,
             WorkflowRun.user_id == user_id,
             WorkflowRun.status == "waiting_user",
         )
+        .order_by(WorkflowRun.started_at.desc())
         .limit(1)
     )
-    return row is not None
+
+
+async def has_waiting_run(session: AsyncSession, user_id: UUID, conversation_id: UUID) -> bool:
+    """检查当前用户的该会话是否存在挂起的 waiting_user 确认卡。"""
+    return (await waiting_run_of(session, user_id, conversation_id)) is not None
 
 
 async def cancel_live_runs(session: AsyncSession, conversation_id: UUID) -> int:

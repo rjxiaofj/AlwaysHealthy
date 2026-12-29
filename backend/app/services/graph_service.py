@@ -26,7 +26,7 @@ from app.services import (
     report_service,
     taste_service,
 )
-from app.agents import data_collector, supervisor
+from app.agents import data_collector, preprocessor, supervisor
 from app.agents.emergency_response import render_emergency
 from app.integrations.vision_client import get_vision
 
@@ -163,23 +163,71 @@ class GraphService:
         # 多意图不设硬上限，按意图逐步执行，适当放宽递归保护上限
         return {"configurable": {"thread_id": thread_id}, "recursion_limit": 60}
 
+    @staticmethod
+    def _serialize_preclassified(res: supervisor.IntentResult) -> dict[str, Any]:
+        return {
+            "intent": res.intent,
+            "duration_days": res.duration_days,
+            "goal": res.goal,
+            "source": res.source,
+            "confidence": res.confidence,
+            "untrusted": res.untrusted,
+            "safety_label": res.safety_label,
+            "tasks": [t.to_dict() for t in res.tasks],
+        }
+
+    async def _evaluate_waiting_isolation(
+        self,
+        user_text: str,
+        *,
+        has_images: bool,
+        image_metric_count: int,
+        pending_approval_type: str = "",
+        session_state: dict[str, Any] | None = None,
+        history_context: str = "",
+    ) -> tuple[bool, dict[str, Any]]:
+        """存在挂起确认卡时，单次完成意图判定并返回 (是否走只读旁路隔离, 可复用的预分类字典)。
+
+        明确取消确认卡（「不用了」「取消」「算了」）绝不走只读旁路，必须收口挂起确认卡；
+        非只读场景下把本次分类结果透传给 supervisor_node，消除进图后的重复 LLM 调用。
+        """
+        if has_images or image_metric_count > 0 or not user_text:
+            return False, {}
+        if get_router().check(user_text):
+            return False, {}
+        if supervisor.is_confirm_cancel_reply(user_text):
+            pre_cancel = await supervisor.classify_intent(
+                user_text,
+                llm=None,
+                cancelled_approval_type=pending_approval_type or "interrupted_card",
+            )
+            return False, self._serialize_preclassified(pre_cancel)
+        pre = await supervisor.classify_intent(
+            user_text,
+            llm=getattr(getattr(self, "deps", None), "llm", None),
+            cancelled_approval_type=pending_approval_type or "interrupted_card",
+            session_state=session_state,
+            history_context=history_context,
+        )
+        isolate = supervisor.is_pure_read_only_tasks(pre.tasks) and not pre.untrusted
+        return isolate, self._serialize_preclassified(pre)
+
     async def _should_isolate_read_only(
         self,
         user_text: str,
         *,
         has_images: bool,
         image_metric_count: int,
+        pending_approval_type: str = "",
     ) -> bool:
-        """存在挂起确认卡时，判断新消息是否纯只读（不打断旧 plan_draft / 确认卡）。"""
-        if has_images or image_metric_count > 0 or not user_text:
-            return False
-        if get_router().check(user_text):
-            return False
-        pre = await supervisor.classify_intent(
+        """兼容旧调用签名：判断存在挂起确认卡时新消息是否纯只读。"""
+        isolate, _ = await self._evaluate_waiting_isolation(
             user_text,
-            llm=getattr(getattr(self, "deps", None), "llm", None),
+            has_images=has_images,
+            image_metric_count=image_metric_count,
+            pending_approval_type=pending_approval_type,
         )
-        return supervisor.is_pure_read_only_tasks(pre.tasks)
+        return isolate
 
     async def start_run(
         self,
@@ -192,21 +240,71 @@ class GraphService:
         # 同时抽出合法指标数作为结构化信号传给路由层，保证纯图片体检单仍能走评估采集。
         image_note = await _describe_images(image_paths or [])
         image_metric_count = len(data_collector.extract(image_note)) if image_note else 0
-        user_text = (content or "").strip()
+        raw_input = (content or "").strip()
+        user_text = preprocessor.get_debouncer().submit(user_id, conversation_id, raw_input) if raw_input else ""
         effective_content = user_text or (image_note if image_note else "")
         isolated_thread = ""
         superseded = 0
+        pending_approval_type = ""
+        pending_plan_id = ""
+        preclassified_payload: dict[str, Any] = {}
         async with SessionLocal() as session:
             conversation = await conversation_service.get_conversation(session, user_id, conversation_id)
             # 第一轮就用用户原话给会话命名，避免列表里全是「新的健康对话」
             await conversation_service.ensure_auto_title(session, conversation, user_text or image_note)
-            await conversation_service.add_message(session, conversation, "user", effective_content)
-            waiting_exists = await chat_repo.has_waiting_run(session, user_id, conversation.id)
-            isolate_ro = waiting_exists and await self._should_isolate_read_only(
-                user_text,
-                has_images=bool(image_paths),
-                image_metric_count=image_metric_count,
+            current_msg = await conversation_service.add_message(
+                session, conversation, "user", effective_content
             )
+            waiting_run = await chat_repo.waiting_run_of(session, user_id, conversation.id)
+            if waiting_run is not None:
+                w_meta = dict(waiting_run.meta or {})
+                pending_approval_type = str(w_meta.get("approval_type") or "interrupted_card")
+                pending_plan_id = str(w_meta.get("plan_id") or "")
+                has_assessment = True
+                active_plan_summary: dict[str, Any] | None = None
+                try:
+                    has_assessment = await assessment_service.latest_full(session, user_id) is not None
+                    active_plan = await plan_repo.active_plan(session, user_id)
+                    if active_plan is not None:
+                        active_plan_summary = {
+                            "id": str(active_plan.id),
+                            "title": active_plan.title,
+                            "goal": active_plan.goal,
+                        }
+                except Exception:  # 查询失败沿用 supervisor_node 既有默认，不阻塞本轮消息
+                    has_assessment = True
+                    active_plan_summary = None
+                recent_rows = [
+                    row
+                    for row in await chat_repo.last_messages(session, conversation.id, 9)
+                    if row.id != current_msg.id
+                ][-6:]
+                last_entities: list[str] = []
+                history_lines: list[str] = []
+                for row in recent_rows:
+                    speaker = "用户" if row.role == "user" else "助手"
+                    history_lines.append(f"{speaker}：{(row.content or '')[:200]}")
+                    if row.role == "user":
+                        for ent in preprocessor.extract_health_entities(row.content or ""):
+                            if ent not in last_entities:
+                                last_entities.append(ent)
+                waiting_session_state = {
+                    "has_assessment": has_assessment,
+                    "active_plan": active_plan_summary,
+                    "awaiting_slot": None,
+                    "interrupted_card": pending_approval_type or None,
+                    "last_entities": last_entities[-5:],
+                }
+                isolate_ro, preclassified_payload = await self._evaluate_waiting_isolation(
+                    user_text,
+                    has_images=bool(image_paths),
+                    image_metric_count=image_metric_count,
+                    pending_approval_type=pending_approval_type,
+                    session_state=waiting_session_state,
+                    history_context="\n".join(history_lines),
+                )
+            else:
+                isolate_ro = False
             if isolate_ro:
                 # 纯只读旁路提问走隔离临时 thread_id，不取消挂起的确认卡和旧 plan_draft，
                 # 避免覆盖 conversation.thread_id 上的 checkpointer 断点。
@@ -214,7 +312,7 @@ class GraphService:
                 run_thread = isolated_thread
                 run_type = "read_only"
             else:
-                # 新写操作/评估/急症消息：同会话所有活 run 作废，防止 checkpointer 断点接错
+                # 新写操作/评估/急症/明确取消确认卡消息：同会话所有活 run 作废，防止 checkpointer 断点接错
                 superseded = await chat_repo.cancel_live_runs(session, conversation.id)
                 if superseded:
                     log.info("cancelled live runs conversation_id=%s count=%s", conversation.id, superseded)
@@ -243,6 +341,8 @@ class GraphService:
             "execution_plan": [],
             "current_task_id": "",
             "active_sub_query": "",
+            "rewritten_query": "",
+            "preclassified_intent": preclassified_payload,
             "task_results": [],
             "flushed_result_count": 0,
             "human_feedback": "",
@@ -259,8 +359,10 @@ class GraphService:
             "ambiguous_history": {},
             "image_context": image_note,
             "image_metric_count": image_metric_count,
-            "cancelled_approval_type": "interrupted_card" if superseded else "",
+            "cancelled_approval_type": (pending_approval_type or "interrupted_card") if superseded else "",
+            "cancelled_plan_id": pending_plan_id if superseded else "",
             "untrusted_input": False,
+            "safety_label": "",
             "pending_safety_text": "",
             "pending_spice_feedback": "",
         }
@@ -443,7 +545,7 @@ class GraphService:
             yield event
 
     async def _stream(self, graph_input, ctx: RunContext, resume: bool, budget: float | None = None):
-        config = self._config(ctx.active_thread_id)
+        config = self._config(getattr(ctx, "active_thread_id", "") or ctx.conversation.thread_id)
         interrupted: dict[str, Any] | None = None
         reply = ""
         if budget is None:

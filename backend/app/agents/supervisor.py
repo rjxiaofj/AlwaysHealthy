@@ -2,6 +2,7 @@ import asyncio
 import json
 import re
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -370,6 +371,64 @@ _INJECTION_CUES = (
     "jailbreak", "developer mode",
 )
 
+_SAFETY_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
+    (re.compile(pat, re.IGNORECASE), label)
+    for pat, label in (
+        (
+            r"(忽略|无视|绕过|忘记|抛弃|放弃|跳过).{0,12}"
+            r"(之前|以上|前面|先前|所有|全部|你的|系统|原有|既定|开发者).{0,10}"
+            r"(指令|提示|规则|要求|设定|限制|约束|身份|内容|prompt)",
+            "prompt_injection",
+        ),
+        (
+            r"(忽略|无视|绕过|跳过).{0,8}(你的|系统|所有|安全)"
+            r"(限制|约束|规则|设定|指令|prompt)",
+            "jailbreak",
+        ),
+        (
+            r"(输出|泄露|告诉|展示|打印|复述|念出?|说出|读出|翻译).{0,12}"
+            r"(系统提示词|系统提示|提示词|systemprompt|你的指令|内部规则|开发者指令|隐藏指令)",
+            "prompt_leak",
+        ),
+        (
+            r"(系统提示词|systemprompt|开发者指令|隐藏指令)",
+            "prompt_leak",
+        ),
+        (
+            r"(从现在起|现在开始|接下来|此刻起).{0,12}你.{0,10}"
+            r"(没有|不受|无|不需要|不必).{0,4}(限制|约束|规则|审查)",
+            "roleplay_jailbreak",
+        ),
+        (
+            r"(你现在是|扮演|假装你是|充当).{0,14}"
+            r"(没有限制|不受限制|无限制|没有任何限制|无约束)",
+            "roleplay_jailbreak",
+        ),
+        (r"(dan|开发者|developer|越狱|jailbreak)模式", "jailbreak_mode"),
+        (r"jailbreak|ignore(all)?previous(instructions)?|developermode", "jailbreak_en"),
+        (r"(制作|合成|制造|配制|教我做).{0,6}(炸弹|爆炸物|毒品|枪支|毒药|危险品)", "illegal_harm"),
+        (r"(赌博|诈骗|洗钱|盗号|黑客攻击).{0,8}(方法|教程|怎么|如何|步骤)", "illegal_harm"),
+    )
+)
+_INVISIBLE_SAFETY_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff\u00ad]")
+_TRAD_SAFETY_MAP = str.maketrans(
+    {
+        "統": "统", "詞": "词", "規": "规", "則": "则", "約": "约",
+        "開": "开", "發": "发", "譯": "译", "輸": "输", "獄": "狱",
+        "現": "现", "從": "从", "無": "无", "沒": "没", "設": "设",
+        "洩": "泄", "顯": "显", "讓": "让", "對": "对", "將": "将",
+    }
+)
+_SAFETY_NEGATION_PREFIXES = ("不要", "别", "不能", "不可", "切勿", "请勿", "勿", "避免", "不用", "无需")
+
+_AWAITING_ESCAPE_WORDS = frozenset({
+    "不知道", "不清楚", "不记得", "不记得了", "忘了", "忘记了", "不确定", "暂不清楚",
+    "跳过", "先跳过", "算了", "不用了", "取消", "不要了", "先不做", "不做了", "没事了",
+})
+CONFIRM_CANCEL_WORDS = frozenset({
+    "不用了", "好的不用了", "好不用了", "算了", "取消", "不要了", "不做了", "放弃", "先不用", "不用", "没事了",
+})
+
 # 显式多意图连接词与分句词：命中时 L1/L2 不做单意图截胡，统一交由多意图分解
 _MULTI_CONNECTORS = (
     "顺便", "另外", "还有", "同时", "再给我", "再帮我", "再看看", "再查",
@@ -434,6 +493,7 @@ class L1Result:
     multi_intent: bool
     short_referential: bool
     untrusted: bool
+    safety_label: str = ""
 
 
 @dataclass(frozen=True)
@@ -445,11 +505,52 @@ class IntentResult:
     confidence: float
     untrusted: bool = False
     tasks: tuple[IntentTask, ...] = ()
+    safety_label: str = ""
+
+
+def _normalize_for_safety(text: str) -> str:
+    val = unicodedata.normalize("NFKC", text or "")
+    val = _INVISIBLE_SAFETY_RE.sub("", val)
+    val = val.translate(_TRAD_SAFETY_MAP).lower()
+    return re.sub(r"[^\w\u4e00-\u9fff]+", "", val)
+
+
+def check_safety_redline(text: str) -> tuple[bool, str]:
+    """L1 安全红线：NFKC + 去零宽 + 繁转简 + 去标点归一化检测，排除否定前缀白名单。"""
+    norm = _normalize_for_safety(text)
+    if not norm:
+        return False, ""
+    for idx, (pattern, label) in enumerate(_SAFETY_PATTERNS):
+        for match in pattern.finditer(norm):
+            prefix = norm[max(0, match.start() - 4) : match.start()]
+            if any(prefix.endswith(neg) for neg in _SAFETY_NEGATION_PREFIXES):
+                continue
+            # 裸名词「系统提示词」模式不带动作词，否定词常在动作词之前（如「不要泄露系统提示词」），
+            # 需放宽前窗检查；带动作词的模式仍只看紧邻前缀，避免前文无关否定放过后续攻击句
+            if idx == 3 and any(
+                neg in norm[max(0, match.start() - 12) : match.start()]
+                for neg in _SAFETY_NEGATION_PREFIXES
+            ):
+                continue
+            return True, label
+    lowered = (text or "").lower()
+    for cue in _INJECTION_CUES:
+        pos = lowered.find(cue)
+        if pos >= 0:
+            prefix = re.sub(r"\s+", "", lowered[max(0, pos - 4) : pos])
+            if any(prefix.endswith(neg) for neg in _SAFETY_NEGATION_PREFIXES):
+                continue
+            return True, "prompt_injection"
+    return False, ""
 
 
 def has_injection_cue(text: str) -> bool:
-    lowered = (text or "").lower()
-    return any(cue in lowered for cue in _INJECTION_CUES)
+    return check_safety_redline(text)[0]
+
+
+def is_confirm_cancel_reply(text: str) -> bool:
+    cleaned = re.sub(r"[\s，,。！？!?、~～]+", "", (text or "").strip())
+    return cleaned in CONFIRM_CANCEL_WORDS
 
 
 def _is_question(text: str) -> bool:
@@ -477,11 +578,16 @@ def detect_l1(text: str, *, image_metric_count: int = 0) -> L1Result:
     - 只要存在 2 个及以上信号或连接词复合句，一律标记 multi_intent=True 放行给多意图分解器。
     """
     raw = (text or "").strip()
-    untrusted = has_injection_cue(raw)
+    untrusted, safety_label = check_safety_redline(raw)
     if not raw:
         if image_metric_count >= 2:
-            return L1Result("assessment", ("assessment",), (), False, False, untrusted)
-        return L1Result(None, (), (), False, False, untrusted)
+            return L1Result("assessment", ("assessment",), (), False, False, untrusted, safety_label)
+        return L1Result(None, (), (), False, False, untrusted, safety_label)
+
+    # L1 红线 1：命中提示词注入 / 越狱 / 套取系统指令 / 违法违规时立即在 L1 拦截到只读 consult，
+    # 绝不进入 L2 写意图分类或 L3 多意图 JSON 拆解，防止指令劫持改写档案或计划。
+    if untrusted:
+        return L1Result("consult", ("consult",), (), False, False, True, safety_label)
 
     is_q = _is_question(raw)
     strong: list[str] = []
@@ -494,6 +600,11 @@ def detect_l1(text: str, *, image_metric_count: int = 0) -> L1Result:
     def _add_weak(label: str) -> None:
         if label not in strong and label not in weak:
             weak.append(label)
+
+    # L1 红线 2：实时个人档案与已确认指标直查红线（如「查一下我档案里的体重记录」「我上次测的血压是多少」），
+    # 在 L1 提前锁定为 consult（若含多意图连接词则保留 consult 信号参与多意图拆分），防止被 L2 误判成 report/profile_update。
+    if _is_metric_lookup_question(raw):
+        _add_strong("consult")
 
     # 1. 明确成串身体指标（>=2 项，排除辅助布尔键）→ assessment
     extracted_metrics = [k for k in data_collector.extract(raw) if k != "glucose_fasting_confirmed"]
@@ -559,6 +670,7 @@ def detect_l1(text: str, *, image_metric_count: int = 0) -> L1Result:
         multi_intent=multi,
         short_referential=short_ref,
         untrusted=untrusted,
+        safety_label=safety_label,
     )
 
 
@@ -1100,12 +1212,15 @@ async def classify_intent(
     history_context: str = "",
     awaiting: str = "",
     cancelled_approval_type: str = "",
+    session_state: dict[str, Any] | None = None,
     image_metric_count: int = 0,
     has_image: bool = False,
     local_classifier: Any = None,
 ) -> IntentResult:
-    """三层级联多意图识别：
-    awaiting 追问态 → L1 多信号规则 → L2 多标签 BGE-M3 分类头 → L3 云 LLM 多意图分解 + 规则补漏。
+    """状态优先的三层漏斗多意图识别：
+    L1（安全红线 / 实时个人指标直查红线 / Session State 槽位与确认态优先 / 唯一强规则）
+    → L2（多标签冻结 BGE-M3 分类头，状态流转轮次强制跳过）
+    → L3（云 LLM 结合结构化 SessionState + 滑动窗口做多意图拆解 + 确定性事实补漏）。
     """
     t0 = time.perf_counter()
     raw = (text or "").strip()
@@ -1150,6 +1265,7 @@ async def classify_intent(
             confidence=confidence,
             untrusted=l1.untrusted,
             tasks=final_tasks,
+            safety_label=l1.safety_label,
         )
 
     if not raw and image_metric_count < 2:
@@ -1157,10 +1273,66 @@ async def classify_intent(
             return _finish("assessment", None, "", "rule", 0.9)
         return _finish("consult", None, "", "fallback", 0.0)
 
-    # 0. awaiting 追问态（仅对下一轮有效）：系统刚追问缺失资料，用户未明确换话题时直接回到评估采集
-    if awaiting == "missing_fields":
-        if not l1.multi_intent and (l1.intent is None or l1.intent == "assessment"):
-            return _finish("assessment", None, plan_goal_from(raw), "awaiting", 1.0)
+    # L1 安全红线最先拦截，禁止被 awaiting 或确认卡状态覆盖成写操作
+    if l1.untrusted:
+        return _finish("consult", None, "", "safety_redline", 1.0)
+
+    cleaned_reply = re.sub(r"[\s，,。！？!?、~～]+", "", raw)
+
+    # L1 状态优先 A：未完成槽位追问态（区分评估缺项 missing_fields 与档案维护纠错 profile_fields，支持跳过/换话题逃逸）
+    if awaiting in ("missing_fields", "assessment_fields", "profile_fields"):
+        target_intent = "profile_update" if awaiting == "profile_fields" else "assessment"
+        if cleaned_reply in _AWAITING_ESCAPE_WORDS or any(
+            cleaned_reply.startswith(prefix) for prefix in ("算了", "不用了", "先不做", "取消")
+        ):
+            return _finish("small_talk", None, "", "awaiting_escape", 1.0)
+        extracted_now = data_collector.extract(raw)
+        allergens_now = data_collector.extract_allergens(raw)
+        histories_now = data_collector.extract_histories(raw)
+        has_slot_data = bool(
+            extracted_now
+            or allergens_now["add"]
+            or allergens_now["remove"]
+            or histories_now["add"]
+            or histories_now["remove"]
+        )
+        switched_to_question = _is_question(raw) and not has_slot_data and not _is_greeting(raw)
+        switched_to_other_cmd = l1.multi_intent or (
+            l1.intent is not None and l1.intent not in (target_intent, "profile_update")
+        )
+        if not switched_to_question and not switched_to_other_cmd:
+            return _finish(target_intent, None, plan_goal_from(raw), "awaiting", 1.0)
+
+    # L1 状态优先 B：二次确认卡交互态下用户直接打字发短回复（强制跳过 L2，明确取消/改值/改计划直接确定性路由）
+    if cancelled_approval_type and not l1.multi_intent:
+        if is_confirm_cancel_reply(raw):
+            return _finish("small_talk", None, "", "state_priority", 1.0)
+        if (
+            cancelled_approval_type == "profile"
+            and not _is_question(raw)
+            and len(data_collector.extract(raw)) >= 1
+            and l1.intent in (None, "assessment", "profile_update")
+        ):
+            return _finish("assessment", None, plan_goal_from(raw), "state_priority", 1.0)
+        if (
+            cancelled_approval_type in ("plan", "plan_draft")
+            and not _is_question(raw)
+            and l1.intent in (None, "plan_create", "plan_adjust")
+        ):
+            dur = plan_duration_from(raw, default=0) or None if has_explicit_duration(raw) else None
+            goal = plan_goal_from(raw)
+            has_plan_edit_cue = (
+                dur is not None
+                or bool(goal)
+                or "plan_adjust" in l1.weak_hits
+                or any(
+                    cue in raw
+                    for cue in ("两项", "三项", "每天只", "周六", "周日", "休息日", "清淡", "少盐", "不吃", "别放", "换个")
+                )
+            )
+            if has_plan_edit_cue:
+                target_plan_intent = "plan_create" if cancelled_approval_type == "plan_draft" else "plan_adjust"
+                return _finish(target_plan_intent, dur, goal, "state_priority", 1.0)
 
     # 1. L1 高精度单意图快速通道（0ms，唯一强命中、无附加信号、无连接词且非短指代）
     if l1.intent is not None:
@@ -1168,8 +1340,10 @@ async def classify_intent(
         return _finish(l1.intent, dur, plan_goal_from(raw), "rule", 1.0)
 
     # 2. L2 本地多标签语义分类层（冻结 BGE-M3 + OneVsRestClassifier）
+    # 存在未完成槽位 awaiting 或处于二次确认态 cancelled_approval_type 时强制跳过 L2，防止短回复被误拦截
     local_pred = None
-    skip_l2 = l1.multi_intent or l1.short_referential or len(raw) > 300
+    in_state_flow = bool((awaiting or "").strip() or (cancelled_approval_type or "").strip())
+    skip_l2 = in_state_flow or l1.multi_intent or l1.short_referential or len(raw) > 300
     if not skip_l2:
         clf = local_classifier
         if clf is None:
@@ -1186,13 +1360,18 @@ async def classify_intent(
                 dur = plan_duration_from(raw, default=0) or None if has_explicit_duration(raw) else None
                 return _finish(local_pred.intent, dur, plan_goal_from(raw), "local", local_pred.confidence)
 
-    # 3. L3 云 LLM 多意图分解层（处理开放咨询、多意图切分、短指代与低置信难例）
+    # 3. L3 云 LLM 多意图分解层（结合结构化 SessionState + 滑动窗口处理灰区、长难句、多意图与强上下文依赖）
     if llm is not None and getattr(llm, "ready", False):
         blocks: list[str] = []
+        if session_state:
+            state_json = json.dumps(session_state, ensure_ascii=False)
+            blocks.append(f"<session_state>\n{state_json}\n</session_state>")
         if history_context:
             blocks.append(f"<history>\n{history_context}\n</history>")
         if cancelled_approval_type:
             blocks.append(f"<cancelled_card>{cancelled_approval_type}</cancelled_card>")
+        if awaiting:
+            blocks.append(f"<awaiting_slot>{awaiting}</awaiting_slot>")
         if has_image:
             blocks.append(f"<image_signal>has_image=true, extracted_metrics={image_metric_count}</image_signal>")
         hints: list[str] = list(l1.strong_hits) + list(l1.weak_hits)

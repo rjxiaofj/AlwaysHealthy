@@ -1177,3 +1177,14 @@ CI 上一向是绿的、只要 25 秒，因为 `.env` 不入库、密钥为空�
 | RT-FULL | 合并 4 条修复分支后全量后端 `pytest` + 契约 + 四份新增红队套件 + `test_e2e.py` | 全部新增/契约/关联/E2E 用例通过，无跨轨道冲突 | 合并后契约+红队+可穿戴+E2E 专项 286 passed（全量 1399 passed / 1 既有失败）；既有失败 `test_change_card.py::test_counts_exclude_meals` 位于本轮未触碰的 `plan_diff` 计数口径 | `tests/regression/test_change_card.py::test_counts_exclude_meals`（既有未触碰模块） |
 | RT-DIFF | `test_plan_diff.py` + `test_change_card.py`（补修 `diff_tasks` 合并计数） | `counts.changed + added + removed == structural` 且时间改动/多日删除按合并行数计数 | 符合，18 passed，全量后端 1,400/1,400 全部通过 | 无 |
 | RT-FE | 前端 `npm test` / `npm run type-check` / `npm run build`（含 `redirect.spec.ts` 新增绕过载荷） | 全部测试、类型检查与生产构建通过 | 符合，38 文件 431 项单测全过，`vue-tsc` 0 错，`vite build` 3.42s 通过 | 无 |
+
+## 2026-12-29 前置语义补全与三层漏斗独立测试验证
+
+| 编号 | 输入 | 期望 | 实际 | 失败位置 |
+|---|---|---|---|---|
+| HYB-BASE-01 | 改动前基线跑 16 个核心回归文件 `pytest ... -q` | 核心回归全绿 | 303 passed / 2 failed / 2 skipped；失败现象：`test_workflow_timeout.py` 两例抛 `AttributeError: 'types.SimpleNamespace' object has no attribute 'active_thread_id'`，根因：`GraphService._stream` 直接读 `ctx.active_thread_id` 未兼容仅含 `conversation.thread_id` 的上下文桩 | `tests/regression/test_workflow_timeout.py`（`_stream` 行） |
+| HYB-PRE-01 | `pytest tests/unit/test_hybrid_intent_architecture.py -v`（首轮） | 新增套件全部通过 | 48 passed / 1 failed；失败现象：「我对花生过敏」+「帮我做个7天计划」合并为半角逗号而非中文逗号，根因：`coalesce_messages` 末尾二次 `clean_text` 触发 NFKC 将全角逗号归一为半角 | `backend/app/agents/preprocessor.py::coalesce_messages` |
+| HYB-PRE-02 | 最终代码 `pytest tests/unit/test_hybrid_intent_architecture.py -v` | 新增套件全部通过，退出码 0 | 符合：49 passed，退出码 0 | 无 |
+| HYB-R-01 | 指定 16 个核心回归文件 `pytest ... -q` | 全部通过 | 符合：305 passed / 0 failed / 2 skipped，退出码 0 | 无 |
+| HYB-E-01 | `pytest tests/contract/test_frontend_types.py tests/e2e/test_e2e.py -q` | 契约与全链路全部通过 | 符合：123 passed，退出码 0 | 无 |
+| HYB-FULL-01 | 后端全量 `pytest -q` | 全量通过 | 符合：1428 passed / 0 failed / 2 skipped（523.84s），退出码 0 | 无 |
