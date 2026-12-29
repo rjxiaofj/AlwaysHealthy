@@ -23,7 +23,7 @@ import UserAvatar from '@/components/UserAvatar.vue'
 import { useToastStore } from '@/stores/toast'
 import { isAbortError } from '@/utils/abort'
 import { type AgentTraceStep, applyNodeProgress, createInitialTrace, finalizeTrace } from '@/utils/agentTrace'
-import { parseChatSegments } from '@/utils/chatFormat'
+import { parseChatBlocks } from '@/utils/chatFormat'
 import { weekdayLabel } from '@/utils/datetime'
 import { shouldSubmitOnEnter } from '@/utils/keyboard'
 import { categoryLabel, tasteClass } from '@/views/planLogic'
@@ -132,6 +132,16 @@ const traceAfterHistory = ref<Record<string, ArchivedTrace>>({})
 const unanchoredTrace = ref<ArchivedTrace | null>(null)
 const sourcesExpanded = ref<Record<string, boolean>>({})
 const confirmation = ref<ConfirmationPayload | null>(null)
+
+interface ClarifyCardData {
+  topic: string
+  prompt: string
+  options: string[]
+  placeholder: string
+}
+const clarifySelected = ref<string[]>([])
+const clarifyNote = ref('')
+const clarifySubmittedFor = ref('')
 
 function resetTrace() {
   manualStopping = false
@@ -277,6 +287,8 @@ async function loadConversations() {
 async function openConversation(id: string) {
   activeId.value = id
   confirmation.value = null
+  clarifySelected.value = []
+  clarifyNote.value = ''
   resetPlanDetail()
   resetTrace()
   conversationDrawer.value = false
@@ -564,6 +576,8 @@ async function send() {
   manualStopping = false
   if (!activeId.value) await newConversation()
   const content = input.value.trim()
+  clarifySelected.value = []
+  clarifyNote.value = ''
   const files = imageFiles.value.slice()
   const previews = imagePreviews.value.slice()
   input.value = ''
@@ -809,6 +823,72 @@ function imagesOf(item: ChatMessage): string[] {
 }
 
 /** 修改记录卡：meta 是后端写的结构化快照，类型在组件里收口 */
+function clarifyCardOf(item: ChatMessage): ClarifyCardData | null {
+  if (item.role !== 'assistant') return null
+  const raw = item.meta?.clarify_card
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const record = raw as Record<string, unknown>
+  const topic = typeof record.topic === 'string' ? record.topic.trim() : ''
+  const options = Array.isArray(record.options)
+    ? record.options
+        .filter((opt): opt is string => typeof opt === 'string' && !!opt.trim())
+        .map((opt) => opt.trim())
+    : []
+  if (!topic || !options.length) return null
+  return {
+    topic,
+    prompt:
+      typeof record.prompt === 'string' && record.prompt.trim()
+        ? record.prompt
+        : '点选符合你的情况，或直接补充细节：',
+    options,
+    placeholder:
+      typeof record.placeholder === 'string' && record.placeholder
+        ? record.placeholder
+        : '也可以补充持续时间、近期血压/血糖或伴随表现',
+  }
+}
+
+const lastVisibleAssistantId = computed(() => {
+  for (let i = visibleMessages.value.length - 1; i >= 0; i -= 1) {
+    const item = visibleMessages.value[i]
+    if (item.role === 'assistant' && !changeCardOf(item) && !isPlanActivatedMessage(item)) return item.id
+  }
+  return ''
+})
+
+function shouldShowClarifyCard(item: ChatMessage): boolean {
+  return (
+    !!clarifyCardOf(item) &&
+    item.id === lastVisibleAssistantId.value &&
+    item.id !== clarifySubmittedFor.value &&
+    !sending.value &&
+    !confirmation.value
+  )
+}
+
+const canSubmitClarify = computed(() => clarifySelected.value.length > 0 || clarifyNote.value.trim().length > 0)
+
+function toggleClarifyOption(option: string) {
+  const idx = clarifySelected.value.indexOf(option)
+  if (idx >= 0) clarifySelected.value.splice(idx, 1)
+  else clarifySelected.value.push(option)
+}
+
+async function submitClarifyCard(item: ChatMessage) {
+  const card = clarifyCardOf(item)
+  if (!card || !canSubmitClarify.value || sending.value) return
+  const parts = [...clarifySelected.value]
+  const note = clarifyNote.value.trim()
+  if (note) parts.push(note)
+  const composed = `关于我前面说的${card.topic}：${parts.join('；')}`
+  clarifySelected.value = []
+  clarifyNote.value = ''
+  clarifySubmittedFor.value = item.id
+  input.value = composed
+  await send()
+}
+
 function changeCardOf(item: ChatMessage): ChangeCardMeta | null {
   if (item.message_type !== 'change_card') return null
   const meta = item.meta as unknown as ChangeCardMeta
@@ -1153,8 +1233,8 @@ onBeforeUnmount(() => {
 
           <div
             v-else
-            class="whitespace-pre-wrap rounded-[14px] px-4 py-3 text-[13px] leading-relaxed"
-            :class="item.role === 'user' ? 'max-w-[75%] md:max-w-[50%]' : 'min-w-0 max-w-[85%] flex-1 md:max-w-[50%]'"
+            class="rounded-[14px] px-4 py-3 text-[13px] leading-relaxed"
+            :class="item.role === 'user' ? 'whitespace-pre-wrap max-w-[75%] md:max-w-[50%]' : 'min-w-0 max-w-[85%] flex-1 break-words md:max-w-[50%]'"
             :style="
               item.role === 'user'
                 ? { background: 'var(--color-primary)', color: 'var(--color-bg)' }
@@ -1165,12 +1245,25 @@ onBeforeUnmount(() => {
             "
           >
             <template v-if="item.role === 'user'">{{ item.content }}</template>
-            <template v-else>
-              <template v-for="(seg, segIndex) in parseChatSegments(item.content)" :key="segIndex">
-                <strong v-if="seg.bold" class="font-semibold">{{ seg.text }}</strong>
-                <template v-else>{{ seg.text }}</template>
+            <div v-else class="flex flex-col gap-1.5">
+              <template v-for="(block, blockIndex) in parseChatBlocks(item.content)" :key="blockIndex">
+                <div v-if="block.type === 'list'" class="flex items-start gap-1.5 pl-1">
+                  <span class="shrink-0" aria-hidden="true">•</span>
+                  <span class="min-w-0 flex-1">
+                    <template v-for="(seg, segIndex) in block.segments" :key="segIndex">
+                      <strong v-if="seg.bold" class="font-semibold">{{ seg.text }}</strong>
+                      <template v-else>{{ seg.text }}</template>
+                    </template>
+                  </span>
+                </div>
+                <p v-else class="m-0">
+                  <template v-for="(seg, segIndex) in block.segments" :key="segIndex">
+                    <strong v-if="seg.bold" class="font-semibold">{{ seg.text }}</strong>
+                    <template v-else>{{ seg.text }}</template>
+                  </template>
+                </p>
               </template>
-            </template>
+            </div>
             <div v-if="imagesOf(item).length" class="mt-2 flex flex-wrap gap-2">
               <img
                 v-for="(src, i) in imagesOf(item)"
@@ -1234,6 +1327,55 @@ onBeforeUnmount(() => {
           <div v-if="item.role === 'user'" class="mt-0.5 shrink-0">
             <UserAvatar :size="28" />
           </div>
+          </div>
+
+          <!-- 模糊主诉补充说明卡：只对最后一条可见助手消息展示，非阻塞，可直接忽略 -->
+          <div
+            v-if="shouldShowClarifyCard(item) && clarifyCardOf(item)"
+            class="flex items-start justify-start gap-2"
+          >
+            <div class="w-[28px] shrink-0" aria-hidden="true" />
+            <div
+              class="min-w-0 max-w-[85%] flex-1 rounded-[14px] border px-4 py-3 md:max-w-[50%]"
+              :style="{ background: 'var(--color-bg-secondary)', borderColor: 'var(--color-border)' }"
+              data-testid="clarify-card"
+            >
+              <p class="m-0 text-[12px] font-medium">{{ clarifyCardOf(item)!.prompt }}</p>
+              <div class="mt-2.5 flex flex-wrap gap-1.5">
+                <button
+                  v-for="option in clarifyCardOf(item)!.options"
+                  :key="option"
+                  type="button"
+                  class="chip chip-btn"
+                  :class="{ 'is-selected': clarifySelected.includes(option) }"
+                  :aria-pressed="clarifySelected.includes(option)"
+                  data-testid="clarify-option"
+                  @click="toggleClarifyOption(option)"
+                >
+                  {{ option }}
+                </button>
+              </div>
+              <input
+                v-model="clarifyNote"
+                type="text"
+                class="field mt-2.5 h-9 w-full text-[12px]"
+                :placeholder="clarifyCardOf(item)!.placeholder"
+                data-testid="clarify-input"
+                @keydown.enter.prevent="submitClarifyCard(item)"
+              />
+              <div class="mt-2.5 flex items-center justify-between gap-2">
+                <span class="text-[11px]" :style="{ color: 'var(--color-text-tertiary)' }">可多选，也可只补充文字</span>
+                <button
+                  type="button"
+                  class="btn btn-primary !px-3 !py-1.5 text-[12px]"
+                  :disabled="!canSubmitClarify || sending"
+                  data-testid="clarify-submit"
+                  @click="submitClarifyCard(item)"
+                >
+                  补充并继续分析
+                </button>
+              </div>
+            </div>
           </div>
 
           <!-- 无可见助手回复（如弹出确认卡或执行中断）时，将该轮轨迹挂在用户消息下方持久保留 -->
@@ -1554,13 +1696,28 @@ onBeforeUnmount(() => {
             />
             <div
               v-if="streamingText"
-              class="whitespace-pre-wrap rounded-[14px] border px-4 py-3 text-[13px] leading-relaxed"
+              class="break-words rounded-[14px] border px-4 py-3 text-[13px] leading-relaxed"
               :style="{ background: 'var(--color-bg-secondary)', borderColor: 'var(--color-border)' }"
             >
-              <template v-for="(seg, segIndex) in parseChatSegments(streamingText)" :key="segIndex">
-                <strong v-if="seg.bold" class="font-semibold">{{ seg.text }}</strong>
-                <template v-else>{{ seg.text }}</template>
-              </template>
+              <div class="flex flex-col gap-1.5">
+                <template v-for="(block, blockIndex) in parseChatBlocks(streamingText)" :key="blockIndex">
+                  <div v-if="block.type === 'list'" class="flex items-start gap-1.5 pl-1">
+                    <span class="shrink-0" aria-hidden="true">•</span>
+                    <span class="min-w-0 flex-1">
+                      <template v-for="(seg, segIndex) in block.segments" :key="segIndex">
+                        <strong v-if="seg.bold" class="font-semibold">{{ seg.text }}</strong>
+                        <template v-else>{{ seg.text }}</template>
+                      </template>
+                    </span>
+                  </div>
+                  <p v-else class="m-0">
+                    <template v-for="(seg, segIndex) in block.segments" :key="segIndex">
+                      <strong v-if="seg.bold" class="font-semibold">{{ seg.text }}</strong>
+                      <template v-else>{{ seg.text }}</template>
+                    </template>
+                  </p>
+                </template>
+              </div>
             </div>
           </div>
         </div>

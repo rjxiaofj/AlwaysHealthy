@@ -383,6 +383,10 @@ class HybridRetriever:
                     condition=base.condition,
                 )
             )
+        # 相对相关性底线：榜首一定保留，明显低于榜首的长尾不再凑数进 sources
+        if results:
+            top_score = results[0].score
+            results = [item for item in results if item.score >= top_score * 0.65]
         return results
 
     async def search(self, query: str, dimension: str | None = None, top_k: int = 5) -> list[Evidence]:

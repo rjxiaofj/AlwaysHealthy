@@ -2,6 +2,7 @@ import hashlib
 import re
 from typing import Any
 
+from app.agents import clarifier
 from app.agents.emergency_response import render_emergency
 from app.agents.emergency_router import EmergencyHit, get_router
 from app.agents.semantic_cache import (
@@ -44,12 +45,13 @@ SYSTEM_PROMPT = (
 CONSULT_PROMPT = (
     "你是 AlwaysHealthy 健康管理助手，负责结合用户个人档案与健康知识，给出简洁、准确、易读的回复。\n"
     "严格遵守以下规则：\n"
-    "1. **直接给重点，少说废话**：第一句直接回答用户核心问题；最关键的数值、结论和警示用 **加粗** 标出；"
-    "日常注意事项用 2-3 条简短要点列出，整体简洁精炼，不要输出冗长段落。\n"
+    "1. **结构清晰、直接给重点**：第一句用一句话加粗给出**核心结论**；随后用 `- **关键词**：简洁要点` 分条列出日常注意事项"
+    "（最多 4 条，每条一句话，不堆叠长段落）；若用户描述偏泛、缺少判断所需的关键信息，在末尾附 1-2 个简短澄清反问。\n"
     "2. **个人档案优先核对**：用户询问自己记录过的血压、血糖、体重、心率等数据时，优先从「用户个人档案与最近指标」里如实报出**最新数值与记录日期**；"
     "若档案中没有该项记录，第一句直接说明**没有查到最近一次记录**，绝不编造数字，也不要附带健康评估摘要或五维风险列表。\n"
     "3. **严守依据边界**：只使用所给参考内容和用户档案中明确出现的信息，不得补充未出现的数值、阈值、参考范围、药物剂量、疗程或发生率；"
-    "不要用「一般来说」「通常」引出参考内容之外的数字。\n"
+    "不要用「一般来说」「通常」引出参考内容之外的数字。参考资料里提到的特定触发场景（如突然站起、翻身、空腹、运动后）若用户并未提及，"
+    "只能作为「可能相关的情况」客观说明，严禁表述成用户已经经历或正在发生的事实。\n"
     "4. **严禁越界诊疗**：不得下疾病诊断，不得判断用户是否患病，不得把单次异常读数说成疾病，不得推荐具体药物、品牌、剂量或指导停药换药；"
     "用户追问用药剂量时，明确说明平台不提供用药剂量，请遵医嘱或咨询药师。\n"
     "5. **严格区分适用人群**：参考内容若仅针对特定人群（如糖尿病、高血压、慢性肾病、孕产妇、儿童、老年人），"
@@ -591,16 +593,30 @@ def _excerpt(text: str, limit: int = 180) -> str:
 
 
 def _safe_fallback(evidences) -> str:
-    """检索片段的精简摘要，作为模型被拦下或不可用时的安全答案。
+    """检索片段的要点摘要，作为模型被拦下或不可用时的安全答案。
 
-    片段本身可能以句号结尾，直接拼「。」会出现两个句号，先剥掉再补。
-    不露出「根据某某资料第几章」「根据审核过的资料」等生硬系统口吻。
+    按完整句切分成短列表，不半句截断，也不露出资料审核或检索等系统口吻。
     """
-    lead = evidences[0]
-    body = _excerpt(lead.content, 180)
+    points: list[str] = []
+    seen: set[str] = set()
+    for item in evidences[:2]:
+        raw = str(getattr(item, "content", "") or "")
+        for piece in re.split(r"[。！？；\n]+", raw):
+            sentence = re.sub(r"^[\s\-•*]+", "", piece).strip().rstrip("，,：:")
+            if len(sentence) < 8 or sentence in seen:
+                continue
+            seen.add(sentence)
+            points.append(sentence)
+            if len(points) >= 4:
+                break
+        if len(points) >= 3:
+            break
+    if not points:
+        points.append("现有资料未给出足够具体的要点，建议结合个人情况咨询医生")
+    bullets = "\n".join(f"- {point}。" for point in points[:4])
     return (
-        f"**参考要点**：{body}。\n\n"
-        "以上仅为健康科普摘要，**不能替代医生面诊判断**。"
+        f"**参考要点**\n{bullets}\n\n"
+        "以上仅为健康科普摘要，**不能替代医生面诊判断**。如症状持续或加重，请及时就医评估。"
     )
 
 
@@ -782,6 +798,22 @@ async def consult(
     # 若同句还顺带问了「平时要注意什么」等健康建议，则先给无记录提示，再只针对注意事项走知识库作答。
     if asked_metrics and len(missing_metrics) == len(asked_metrics) and not _has_advice_followup(question):
         return {"answer": _missing_metrics_reply(missing_metrics), "sources": []}
+
+    # 模糊主诉走确定性澄清模板，绕过公共语义缓存与云端模型，避免补造用户未提及的诱因
+    if not asked_metrics:
+        plan = clarifier.detect_vague_symptom(
+            question,
+            history_context=history_context,
+            user_context=user_context,
+        )
+        if plan is not None:
+            candidates = await retriever.search(question, top_k=3)
+            related = clarifier.filter_topic_sources(plan.topic, candidates, limit=2)
+            return {
+                "answer": plan.answer,
+                "sources": [item.to_dict() for item in related],
+                "clarify_card": plan.card,
+            }
 
     missing_lead = ""
     if missing_metrics:

@@ -221,6 +221,10 @@ class VectorRetriever:
         for index, chunk_id in enumerate(result["ids"][0]):
             meta = result["metadatas"][0][index]
             distance = result["distances"][0][index] if result.get("distances") else 0.0
+            # cosine 距离转相似度后过滤低相关长尾，避免无关主题凑进引用来源
+            score = round(1 - float(distance), 4)
+            if score < 0.45:
+                continue
             evidences.append(
                 Evidence(
                     source_id=meta["source_id"],
@@ -231,7 +235,7 @@ class VectorRetriever:
                     dimension=meta["dimension"],
                     chapter=meta.get("chapter", ""),
                     content=result["documents"][0][index],
-                    score=round(1 - float(distance), 4),
+                    score=score,
                     population=meta.get("population") or "general",
                     condition=meta.get("condition") or "",
                 )

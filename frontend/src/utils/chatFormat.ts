@@ -31,3 +31,29 @@ export function parseChatSegments(raw: string): ChatTextSegment[] {
   }
   return segments
 }
+
+export interface ChatBlock {
+  type: 'paragraph' | 'list'
+  segments: ChatTextSegment[]
+}
+
+/**
+ * 把纯文本回复拆成段落与列表块，行内仍复用 `parseChatSegments` 解析加粗。
+ * 模板用 v-for 渲染原生标签，不使用 v-html。
+ */
+export function parseChatBlocks(raw: string): ChatBlock[] {
+  const source = raw || ''
+  if (!source.trim()) return []
+  const blocks: ChatBlock[] = []
+  for (const rawLine of source.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line) continue
+    const listMatch = line.match(/^(?:- |• )(.+)$/)
+    if (listMatch) {
+      blocks.push({ type: 'list', segments: parseChatSegments(listMatch[1]) })
+    } else {
+      blocks.push({ type: 'paragraph', segments: parseChatSegments(line) })
+    }
+  }
+  return blocks
+}

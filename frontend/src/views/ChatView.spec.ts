@@ -1362,6 +1362,21 @@ describe('助手重点加粗安全渲染', () => {
     expect(wrapper.find('[data-testid="agent-trace-list"]').exists()).toBe(false)
   })
 
+  it('流式输出按列表与段落分块渲染加粗', async () => {
+    const gate = deferred()
+    mocks.streamMessage.mockImplementation(async (_id: string, _content: string, onEvent: (e: string, d: Record<string, unknown>) => void) => {
+      onEvent('token', { content: '**核心结论**\n- **要点**：多喝水' })
+      await gate.promise
+    })
+    const { wrapper } = await mountChat()
+    await sendMessage(wrapper, '怎么喝水')
+    expect(wrapper.text()).toContain('核心结论')
+    expect(wrapper.text()).toContain('要点')
+    expect(wrapper.findAll('strong').map((node) => node.text())).toContain('要点')
+    gate.resolve()
+    await flushPromises()
+  })
+
   it('参考依据默认折叠并带单行跑马灯预览，点击展开后按条分行去重显示 [1] [2] 索引', async () => {
     mocks.messages.mockResolvedValue([
       {
@@ -1399,6 +1414,93 @@ describe('助手重点加粗安全渲染', () => {
     await wrapper.find('[data-testid="sources-toggle"]').trigger('click')
     await wrapper.vm.$nextTick()
     expect(wrapper.find('[data-testid="sources-list"]').exists()).toBe(false)
+  })
+})
+
+describe('模糊主诉补充说明卡片', () => {
+  const card = {
+    topic: '头晕',
+    prompt: '点选符合你的情况，或直接补充细节：',
+    options: ['天旋地转的感觉', '头昏昏沉沉', '眼前发黑发虚', '持续好几天了'],
+    placeholder: '也可以补充持续时间、近期血压/血糖或伴随表现',
+  }
+
+  it('只对最后一条可见助手消息展示卡片，多选芯片加补充文字提交后发送拼合句子并收起', async () => {
+    mocks.messages.mockResolvedValue([
+      {
+        id: 'a1',
+        role: 'assistant',
+        content: '第一条含卡回复',
+        message_type: 'text',
+        meta: { clarify_card: { ...card, prompt: '历史卡片提示词' } },
+        created_at: '2026-12-29T08:00:00Z',
+      },
+      { id: 'u1', role: 'user', content: '我最近有点头晕', message_type: 'text', meta: {}, created_at: '2026-12-29T08:01:00Z' },
+      {
+        id: 'a2',
+        role: 'assistant',
+        content: '**常见可能方向**\n- **血压与循环**：血压波动',
+        message_type: 'text',
+        meta: { clarify_card: card },
+        created_at: '2026-12-29T08:01:05Z',
+      },
+    ])
+    mocks.streamMessage.mockImplementation(async () => {})
+
+    const { wrapper } = await mountChat()
+
+    expect(wrapper.findAll('[data-testid="clarify-card"]')).toHaveLength(1)
+    expect(wrapper.text()).not.toContain('历史卡片提示词')
+    expect(wrapper.text()).toContain(card.prompt)
+
+    const submit = wrapper.find('[data-testid="clarify-submit"]')
+    expect((submit.element as HTMLButtonElement).disabled).toBe(true)
+
+    const options = wrapper.findAll('[data-testid="clarify-option"]')
+    await options[0].trigger('click')
+    await options[2].trigger('click')
+    expect((wrapper.find('[data-testid="clarify-submit"]').element as HTMLButtonElement).disabled).toBe(false)
+
+    await wrapper.find('[data-testid="clarify-input"]').setValue('持续大约十分钟')
+    mocks.messages.mockResolvedValue([
+      { id: 'u1', role: 'user', content: '我最近有点头晕', message_type: 'text', meta: {}, created_at: '2026-12-29T08:01:00Z' },
+      { id: 'a2', role: 'assistant', content: '上一轮澄清', message_type: 'text', meta: { clarify_card: card }, created_at: '2026-12-29T08:01:05Z' },
+      { id: 'u2', role: 'user', content: '关于我前面说的头晕：天旋地转的感觉；眼前发黑发虚；持续大约十分钟', message_type: 'text', meta: {}, created_at: '2026-12-29T08:02:00Z' },
+      { id: 'a3', role: 'assistant', content: '补充后的分析回复', message_type: 'text', meta: {}, created_at: '2026-12-29T08:02:05Z' },
+    ])
+    await wrapper.find('[data-testid="clarify-submit"]').trigger('click')
+    await flushPromises()
+
+    expect(mocks.streamMessage).toHaveBeenCalledTimes(1)
+    expect(mocks.streamMessage.mock.calls[0][1]).toBe('关于我前面说的头晕：天旋地转的感觉；眼前发黑发虚；持续大约十分钟')
+    expect(wrapper.find('[data-testid="clarify-card"]').exists()).toBe(false)
+  })
+
+  it('仅填写自由补充也能提交，发送中卡片不展示', async () => {
+    mocks.messages.mockResolvedValue([
+      {
+        id: 'a1',
+        role: 'assistant',
+        content: '请补充细节',
+        message_type: 'text',
+        meta: { clarify_card: card },
+        created_at: '2026-12-29T08:00:00Z',
+      },
+    ])
+    const gate = deferred()
+    mocks.streamMessage.mockImplementation(async () => {
+      await gate.promise
+    })
+    const { wrapper } = await mountChat()
+
+    await wrapper.find('[data-testid="clarify-input"]').setValue('这几天午睡后明显')
+    await wrapper.find('[data-testid="clarify-submit"]').trigger('click')
+    expect(mocks.streamMessage).toHaveBeenCalledTimes(1)
+    expect(mocks.streamMessage.mock.calls[0][1]).toBe('关于我前面说的头晕：这几天午睡后明显')
+    expect(wrapper.find('[data-testid="clarify-card"]').exists()).toBe(false)
+
+    gate.resolve()
+    await flushPromises()
   })
 })
 

@@ -419,8 +419,13 @@ async def dispatcher_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]
                     "stage": finished_task["stage"] if finished_task else (state.get("user_intent") or ""),
                     "reply": reply_text,
                     "sources": list(state.get("sources") or []),
+                    "clarify_card": state.get("clarify_card") or {},
                 }
             )
+
+    carried_card = state.get("clarify_card") or next(
+        (r["clarify_card"] for r in results if r.get("clarify_card")), {}
+    )
 
     # 2. 查找剩余待执行任务
     pending = [item for item in plan_items if item.get("status") == "pending"]
@@ -431,6 +436,7 @@ async def dispatcher_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]
             "current_task_id": "",
             "active_sub_query": "",
             "user_intent": "synthesize",
+            "clarify_card": carried_card,
             "current_stage": "dispatcher",
         }
 
@@ -455,6 +461,7 @@ async def dispatcher_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]
             "workflow_status": "running",
             "reply": "",
             "sources": [],
+            "clarify_card": carried_card,
             "current_stage": "dispatcher",
         }
 
@@ -477,6 +484,7 @@ async def dispatcher_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]
         "workflow_status": "running",
         "reply": "",
         "sources": [],
+        "clarify_card": carried_card,
         "approval_status": "",
         "human_feedback": "",
         "plan_draft": {},
@@ -535,6 +543,7 @@ async def read_batch_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]
             "stage": stage,
             "reply": (res.get("reply") or "").strip(),
             "sources": list(res.get("sources") or []),
+            "clarify_card": res.get("clarify_card") or {},
         }
 
     batch_out = await asyncio.gather(*(_run_one(item) for item in running))
@@ -546,10 +555,13 @@ async def read_batch_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]
     batch_replies: list[str] = []
     merged_sources: list[dict[str, Any]] = []
     seen_src: set[str] = set()
+    batch_card: dict[str, Any] = {}
     for entry in batch_out:
         if entry["reply"]:
             results.append(entry)
             batch_replies.append(entry["reply"])
+        if entry.get("clarify_card") and not batch_card:
+            batch_card = entry["clarify_card"]
         for src in entry["sources"]:
             key = str(src.get("source_id") or src.get("title") or src)
             if key not in seen_src:
@@ -568,6 +580,7 @@ async def read_batch_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]
         "active_sub_query": "",
         "reply": "\n\n".join(batch_replies),
         "sources": merged_sources,
+        "clarify_card": batch_card or state.get("clarify_card") or {},
         "current_stage": "read_batch",
     }
 
@@ -598,9 +611,13 @@ async def synthesizer_node(state: HealthState, deps: GraphDeps) -> dict[str, Any
     if status not in ("waiting_user", "failed"):
         status = "completed"
 
+    clarify_card = state.get("clarify_card") or next(
+        (r["clarify_card"] for r in results if r.get("clarify_card")), {}
+    )
     return {
         "reply": final_reply,
         "sources": merged_sources,
+        "clarify_card": clarify_card,
         "flushed_result_count": len(results),
         "workflow_status": status,
         "current_stage": "synthesizer",
@@ -1449,12 +1466,21 @@ async def consult_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
         user_context=user_context,
         history_context=history_context,
     )
-    return {
+    card = result.get("clarify_card") or {}
+    update: dict[str, Any] = {
         "reply": result["answer"],
-        "sources": result["sources"],
+        "sources": result.get("sources") or [],
+        "clarify_card": card,
         "workflow_status": "completed",
         "current_stage": "consult",
     }
+    topic = str(card.get("topic") or "").strip()
+    if topic:
+        entities = list(state.get("last_entities") or [])
+        if topic not in entities:
+            entities.append(topic)
+        update["last_entities"] = entities[-6:]
+    return update
 
 
 async def chat_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:

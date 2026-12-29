@@ -36,6 +36,8 @@ class HealthState(TypedDict, total=False):
     workflow_status: Literal["running", "waiting_user", "completed", "failed"]
     current_stage: str
     reply: str
+    # 模糊主诉澄清卡片元数据，随 assistant 消息 meta 落库，不进确认卡状态机
+    clarify_card: dict[str, Any]
 
     profile_snapshot: dict[str, Any]
     profile_version: int

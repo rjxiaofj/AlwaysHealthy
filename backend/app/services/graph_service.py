@@ -337,6 +337,7 @@ class GraphService:
             "workflow_status": "running",
             "retry_count": 0,
             "emergency_triggered": False,
+            "clarify_card": {},
             # 同一 thread 的 state 会被下一轮复用，每轮清掉上一轮残留
             "execution_plan": [],
             "current_task_id": "",
@@ -1048,17 +1049,20 @@ class GraphService:
             if conversation:
                 conversation.updated_at = datetime.now(UTC)
             if reply:
+                message_meta: dict[str, Any] = {
+                    "stage": values.get("current_stage", ""),
+                    "sources": values.get("sources", []),
+                    "overall_level": (values.get("risk_result") or {}).get("overall_level"),
+                }
+                if values.get("clarify_card"):
+                    message_meta["clarify_card"] = values["clarify_card"]
                 await conversation_service.add_message(
                     session,
                     ctx.conversation,
                     "assistant",
                     reply,
                     message_type="emergency" if values.get("emergency_triggered") else "text",
-                    meta={
-                        "stage": values.get("current_stage", ""),
-                        "sources": values.get("sources", []),
-                        "overall_level": (values.get("risk_result") or {}).get("overall_level"),
-                    },
+                    meta=message_meta,
                 )
             await session.commit()
 

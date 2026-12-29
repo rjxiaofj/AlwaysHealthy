@@ -1198,3 +1198,13 @@ CI 上一向是绿的、只要 25 秒，因为 `.env` 不入库、密钥为空�
 | STOP-FE-01 | 前端 `npm test` | 全部单测含新增 3 条停止用例通过 | 符合：40 文件 456 passed（ChatView.spec.ts 55 passed），退出码 0 | 无 |
 | STOP-FE-02 | 前端 `npm run type-check` | vue-tsc 无类型错误 | 符合：0 错误，退出码 0 | 无 |
 | STOP-FE-03 | 前端 `npm run build` | vite 生产构建通过 | 符合：built in 7.93s，退出码 0 | 无 |
+
+## 2026-12-29 模糊主诉澄清卡片与问答反幻觉改造分层验证
+
+| 编号 | 输入 | 期望 | 实际 | 失败位置 |
+|---|---|---|---|---|
+| QA-CLARIFY-01 | `pytest tests/unit/test_consult_qa_quality.py -v`（7 主题模糊症状在线/离线双模式、防误触发护栏、二轮补充精准作答、4 组科普单句、档案指标有/无记录、检索相关性、急症/剂量红线、节点透传与 API 两轮 `meta.clarify_card` 落库） | 20+ 场景全部通过且零假定诱因（无「从卧位或坐位突然站起」） | 符合：51 passed / 0 failed（18.32s），退出码 0 | 无 |
+| QA-CLARIFY-02 | 后端全量 `pytest -q` | 全量测试（含新增 51 项、契约与 E2E）全部通过 | 符合：1477 passed / 0 failed / 2 skipped（482.40s），退出码 0 | 无 |
+| QA-CLARIFY-03 | 前端 `npm test` | 全量单测含 `parseChatBlocks` 与澄清卡交互新用例全部通过 | 符合：40 文件 462 passed（ChatView.spec.ts 58 项、chatFormat.spec.ts 7 项），退出码 0 | 无 |
+| QA-CLARIFY-04 | 前端 `npm run type-check` | vue-tsc 无类型错误 | 符合：0 错误，退出码 0 | 无 |
+| QA-CLARIFY-05 | 前端 `npm run build` | vite 生产构建通过 | 符合：built in 7.60s，退出码 0 | 无 |
