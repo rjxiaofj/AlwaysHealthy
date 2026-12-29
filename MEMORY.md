@@ -1208,3 +1208,13 @@ CI 上一向是绿的、只要 25 秒，因为 `.env` 不入库、密钥为空�
 | QA-CLARIFY-03 | 前端 `npm test` | 全量单测含 `parseChatBlocks` 与澄清卡交互新用例全部通过 | 符合：40 文件 462 passed（ChatView.spec.ts 58 项、chatFormat.spec.ts 7 项），退出码 0 | 无 |
 | QA-CLARIFY-04 | 前端 `npm run type-check` | vue-tsc 无类型错误 | 符合：0 错误，退出码 0 | 无 |
 | QA-CLARIFY-05 | 前端 `npm run build` | vite 生产构建通过 | 符合：built in 7.60s，退出码 0 | 无 |
+
+## 2026-12-29 模糊主诉「核对档案 → 2 个核心问题 → 二轮迅速切割就医」分层验证
+
+| 编号 | 输入 | 期望 | 实际 | 失败位置 |
+|---|---|---|---|---|
+| TRIAGE-BASE | 改动前基线 `pytest tests/unit/test_consult_qa_quality.py -q` | 改造前基线通过 | 符合：51 passed（20.24s），退出码 0 | 无 |
+| TRIAGE-DEV-01 | 开发中 `test_vague_symptom_round1_irrelevant_or_empty_profile_says_no_record` 等 3 例失败 | 单元与 API 新用例通过 | 现象与根因：① 测试误把 `心率:72bpm` 当头晕无关指标，但规格中头晕 `profile_metrics` 本就包含心率（改测试用甘油三酯）；② 单行「越界剂量正文+末尾问号」被 `_strip_handoff_trailing_questions` 整行弹出只剩安全提醒，改为按句末标点边界剥离问句并保证空结果回落 `fallback_answer`；③ 真实图状态 `state["messages"]` 只回写 HumanMessage 不回写助手消息，`_recent_history` 只有用户行，导致仅看助手段的 `_history_already_clarified` 在 API 自由文本第 2 轮失效重弹卡；补充「上一条用户消息本身命中模糊主诉」判定后解决 | `backend/app/agents/clarifier.py`、`backend/app/agents/risk_assessment.py` |
+| TRIAGE-QA-01 | `pytest tests/unit/test_consult_qa_quality.py -v`（7 主题新三段式澄清、有/无/无关档案核对、5 项卡片、二轮在线/离线 × 卡片/自由文本收口与末尾追问剥离、缓存不写入、剂量急症科普护栏、API 双路径 meta 落库） | 全部通过且零 LLM 编造、二轮无新追问 | 符合：71 passed / 0 failed（7.61s），退出码 0 | 无 |
+| TRIAGE-R-01 | `pytest tests/unit/test_hybrid_intent_architecture.py tests/unit/test_consult_guard.py tests/unit/test_consult_context.py tests/unit/test_redteam_clinical_safety.py -q` | 关联套件全部通过 | 符合：203 passed / 0 failed（13.58s），退出码 0 | 无 |
+| TRIAGE-FULL | 后端全量 `pytest -q`（含 contract 与 e2e） | 全量通过 | 符合：1497 passed / 0 failed / 2 skipped（404.10s），退出码 0 | 无 |

@@ -103,15 +103,20 @@ async def test_vague_symptom_triggers_clarify_without_assumed_causes(
     card = result.get("clarify_card")
     assert card and card["topic"] == topic
     assert card["prompt"] == "点选符合你的情况，或直接补充细节："
-    assert 5 <= len(card["options"]) <= 6
+    assert len(card["options"]) == 5
     assert card["placeholder"]
 
     answer = result["answer"]
-    assert "**常见可能方向**" in answer
-    assert "先确认几个细节" in answer
+    assert "**常见可能方向**" not in answer and "常见可能方向" not in answer
+    assert "暂未查到" in answer and "记录" in answer
+    assert "**先确认 2 个关键问题**" in answer
+    question_block = answer.split("**先确认 2 个关键问题**", 1)[1].split("**就医边界**", 1)[0]
+    question_lines = [line for line in question_block.splitlines() if line.strip().startswith("- ")]
+    assert len(question_lines) == 2
+    assert "**就医边界**" in answer and ("就医" in answer or "就诊" in answer)
     assert "**安全提醒**" in answer
     assert "120" in answer or "急诊" in answer
-    assert answer.count("- **") >= 3
+    assert not risk_assessment.check_output_guard(answer, question)
     for phrase in FORBIDDEN_ASSUMED_SCENES:
         assert phrase not in answer, f"{topic} 回复混入了未提及诱因: {phrase}"
     _assert_clean_sources(result["sources"])
@@ -187,6 +192,177 @@ async def test_second_round_free_text_history_prevents_repeat_card(keyword_retri
 
 
 # ---------------------------------------------------------------------------
+# 2b. 第 1 轮个人档案核对（有档案 vs 无档案/无关档案）与旧标记兼容
+# ---------------------------------------------------------------------------
+
+FULL_PROFILE_CTX = "\n".join([
+    "基础档案：性别:女，年龄:42岁，体重:62kg（记录于 2026-12-20），BMI:22.8",
+    "最近已确认指标（来源：个人档案与指标记录）：血压:148/94mmHg（记录于 2026-12-28），空腹血糖:6.8mmol/L（记录于 2026-12-28），心率:88bpm，睡眠时长:5.2小时",
+    "个人既往史：高血压、过敏性鼻炎",
+    "最近评估（总体高）：心血管(高)、代谢(低)、睡眠与疲劳(低)",
+])
+
+
+@pytest.mark.parametrize("mode", ["online", "offline"])
+async def test_vague_symptom_round1_checks_personal_profile(keyword_retriever, mode: str) -> None:
+    llm = SpyOnlineLLM() if mode == "online" else OfflineLLM()
+    result = await risk_assessment.consult(
+        "我最近有点头晕", keyword_retriever, llm, user_context=FULL_PROFILE_CTX
+    )
+    assert llm.calls == [], "第 1 轮核对档案必须零 LLM 调用"
+    answer = result["answer"]
+    assert "148/94" in answer and "2026-12-28" in answer
+    assert "高血压" in answer and "心血管(高)" in answer
+    # 不相关的鼻炎病史与低风险维度不强行关联
+    assert "过敏性鼻炎" not in answer and "睡眠与疲劳(低)" not in answer
+    assert "常见可能方向" not in answer
+    assert "**先确认 2 个关键问题**" in answer and "**就医边界**" in answer
+    assert not risk_assessment.check_output_guard(answer, "我最近有点头晕")
+
+
+async def test_vague_symptom_round1_supports_short_metric_line_and_only_highlights_mid_high_dims(keyword_retriever) -> None:
+    ctx = "\n".join([
+        "最近已确认指标：血压:128/82mmHg（记录于 2026-12-28）",
+        "个人既往史：高血压",
+        "最近评估（总体低）：心血管(低)、代谢(中)",
+    ])
+    result = await risk_assessment.consult(
+        "我最近有点头晕", keyword_retriever, OfflineLLM(), user_context=ctx
+    )
+    answer = result["answer"]
+    assert "128/82" in answer and "2026-12-28" in answer
+    assert "高血压" in answer and "代谢(中)" in answer
+    assert "心血管(低)" not in answer
+
+
+@pytest.mark.parametrize(
+    "user_context",
+    [
+        "",
+        "个人既往史：过敏性鼻炎\n过敏史：青霉素",
+        "个人既往史：季节性过敏",
+        "基础档案：性别:男，年龄:30岁\n最近已确认指标（来源：个人档案与指标记录）：甘油三酯:2.1mmol/L",
+    ],
+)
+async def test_vague_symptom_round1_irrelevant_or_empty_profile_says_no_record(keyword_retriever, user_context: str) -> None:
+    result = await risk_assessment.consult(
+        "我最近有点头晕", keyword_retriever, SpyOnlineLLM(), user_context=user_context
+    )
+    answer = result["answer"]
+    assert "暂未查到" in answer and "记录" in answer
+    assert "过敏性鼻炎" not in answer and "青霉素" not in answer
+    assert "mmHg" not in answer and "甘油三酯" not in answer
+    assert not risk_assessment.check_output_guard(answer, "我最近有点头晕")
+
+
+def test_history_already_clarified_recognizes_legacy_and_new_markers() -> None:
+    item = clarifier._TOPIC_BY_NAME["头晕"]
+    for marker in ("先确认 2 个关键问题", "先确认几个", "补充说明", "就医边界"):
+        history = f"用户：头晕\n助手：关于头晕的情况，{marker}一下"
+        assert clarifier._history_already_clarified(item, history)
+
+
+# ---------------------------------------------------------------------------
+# 2c. 第 2 轮迅速切割就医（卡片提交与自由文本双路径、在线与离线、缓存隔离）
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("mode", ["online", "offline"])
+@pytest.mark.parametrize("path_kind", ["card", "free_text"])
+async def test_triage_handoff_round2_cuts_to_care_without_followup_questions(
+    keyword_retriever, mode: str, path_kind: str
+) -> None:
+    first = await risk_assessment.consult("我最近有点头晕", keyword_retriever, OfflineLLM())
+    history = f"用户：我最近有点头晕\n助手：{first['answer'][:180]}"
+    if path_kind == "card":
+        question = "关于我前面说的头晕：天旋地转的感觉；眼前发黑发虚"
+    else:
+        question = "好像每隔一会儿就犯一次，这两天还是这样"
+
+    cache = get_semantic_cache()
+    cache.clear()
+    if mode == "online":
+        llm = SpyOnlineLLM(
+            "**档案与补充归纳**：结合你近期血压偏高记录和刚补充的发作特点，线上无法确定具体原因，不做诊断。\n\n"
+            "- **建议及时就医**：建议尽快到全科/普通内科面诊检查。\n"
+            "- **就诊前注意**：发作时先坐下或躺下防跌倒。\n\n"
+            "**安全提醒**：若出现胸痛、剧烈头痛、言语不清、单侧肢体无力、意识模糊或晕厥，请立即拨打 120 或前往急诊。\n\n"
+            "你最近有没有熬夜或者喝咖啡？还想继续补充其他不舒服吗？"
+        )
+    else:
+        llm = OfflineLLM()
+
+    result = await risk_assessment.consult(
+        question, keyword_retriever, llm, user_context=FULL_PROFILE_CTX, history_context=history
+    )
+    assert "clarify_card" not in result
+    answer = result["answer"]
+    assert "？" not in answer and "?" not in answer
+    _assert_clean_sources(result["sources"])
+    assert len(result["sources"]) <= 2
+
+    if mode == "online":
+        assert len(llm.calls) == 1, "在线二轮应调用一次 LLM 做收口归纳"
+        _, prompt = llm.calls[0]
+        # prompt_directive 放在 prompt 最前面
+        assert prompt.startswith("【二轮迅速切割就医指令】") or "迅速切割" in prompt.split("用户问题：")[0][:200]
+        assert "迅速切割" in prompt and "严禁" in prompt and "追问" in prompt
+        assert "不做疾病诊断" in prompt and "不给" in prompt
+        assert "**建议及时就医**" in answer or "建议及时就医" in answer
+        assert "你最近有没有熬夜" not in answer and "还想继续补充" not in answer
+        assert "120" in answer or "急诊" in answer
+    else:
+        assert llm.calls == []
+        assert "148/94" in answer, "有档案时离线收口应带出真实档案线索"
+        assert "**建议及时就医**" in answer and "全科/普通内科" in answer
+        assert "**就诊前注意**" in answer
+        assert "**安全提醒**" in answer and ("120" in answer or "急诊" in answer)
+        assert "不做疾病诊断" in answer or "不做诊断" in answer
+        assert answer == clarifier.detect_triage_handoff(
+            question, history_context=history, user_context=FULL_PROFILE_CTX
+        ).fallback_answer
+
+    # 命中二轮收口不写入公共 SemanticCache
+    assert cache.get(question) is None
+    entries = getattr(cache, "_entries", {})
+    assert len(entries) == 0, f"二轮收口不应写入公共语义缓存: {len(entries)}"
+
+
+@pytest.mark.parametrize("mode", ["online", "offline"])
+async def test_triage_handoff_round2_without_profile_offline_and_online_fallback(
+    keyword_retriever, mode: str
+) -> None:
+    question = "关于我前面说的心慌：突然一阵心跳快"
+    if mode == "online":
+        # 模型越界给剂量与诊断，必须被安全闸门拦回确定性收口模板
+        llm = SpyOnlineLLM("你肯定是心律失常，建议服用美托洛尔 25 mg，一天两次。还需要继续问我吗？")
+    else:
+        llm = OfflineLLM()
+    result = await risk_assessment.consult(question, keyword_retriever, llm)
+    assert "clarify_card" not in result
+    answer = result["answer"]
+    assert "mg" not in answer and "美托洛尔" not in answer
+    assert "**建议及时就医**" in answer and "心血管内科" in answer
+    assert "**就诊前注意**" in answer
+    assert "120" in answer or "急诊" in answer
+    assert "？" not in answer and "?" not in answer
+
+
+@pytest.mark.parametrize(
+    "question,history",
+    [
+        ("我现在头晕伴胸痛，大汗淋漓", ""),
+        ("我吃氨氯地平期间头晕，氨氯地平吃几毫克？", ""),
+        ("头晕时降压药能减半吗", "用户：头晕\n助手：头晕先确认 2 个关键问题"),
+        ("老年人头晕怎么预防？", "用户：头晕\n助手：头晕先确认 2 个关键问题"),
+        ("今天天气怎么样", ""),
+        ("今天天气怎么样", "用户：我上次血压是多少\n助手：最近血压 128/82mmHg"),
+    ],
+)
+def test_triage_handoff_respects_emergency_dose_science_and_context_guards(question: str, history: str) -> None:
+    assert clarifier.detect_triage_handoff(question, history_context=history) is None
+
+
+# ---------------------------------------------------------------------------
 # 3. 二轮补充精准作答组
 # ---------------------------------------------------------------------------
 
@@ -201,7 +377,7 @@ async def test_second_round_free_text_history_prevents_repeat_card(keyword_retri
 async def test_second_round_detail_goes_to_normal_retrieval(
     keyword_retriever, mode: str, question: str, expect_term: str
 ) -> None:
-    llm = SpyOnlineLLM("**核心结论**：结合你补充的细节分析如下。\n\n- **方向**：参考知识库中的针对性要点调整。")
+    llm = SpyOnlineLLM("**核心结论**：结合你补充的细节，线上无法确定具体原因，建议及时就医检查。")
     result = await risk_assessment.consult(question, keyword_retriever, llm)
     assert "clarify_card" not in result
     assert result["sources"], "补充细节后应正常检索并给出依据"
@@ -408,6 +584,7 @@ async def test_api_two_round_clarify_meta_persistence(client, auth, keyword_retr
     from tests.helpers import collect_events, new_conversation
 
     monkeypatch.setattr(app.state.graph_deps, "retriever", keyword_retriever)
+    monkeypatch.setattr(app.state.graph_deps, "llm", OfflineLLM())
     conversation_id = await new_conversation(client, auth)
 
     events1 = await collect_events(
@@ -420,7 +597,9 @@ async def test_api_two_round_clarify_meta_persistence(client, auth, keyword_retr
     names1 = [name for name, _ in events1]
     assert "run_completed" in names1, f"首轮未正常完成: {names1}"
     tokens1 = "".join(data.get("content", "") for name, data in events1 if name == "token")
-    assert "常见可能方向" in tokens1
+    assert "常见可能方向" not in tokens1
+    assert "先确认 2 个关键问题" in tokens1
+    assert "就医边界" in tokens1
     assert "安全提醒" in tokens1
     assert "从卧位或坐位突然站起" not in tokens1
 
@@ -428,14 +607,15 @@ async def test_api_two_round_clarify_meta_persistence(client, auth, keyword_retr
     assistant1 = [m for m in messages1 if m["role"] == "assistant"][-1]
     card = assistant1["meta"].get("clarify_card")
     assert card and card["topic"] == "头晕"
-    assert len(card["options"]) >= 5
+    assert len(card["options"]) == 5
 
+    # 路径一：模拟用户点选澄清卡片提交（前缀「关于我前面说的…」）
     events2 = await collect_events(
         client,
         "POST",
         f"/api/v1/conversations/{conversation_id}/messages/stream",
         auth,
-        {"content": "关于我前面说的头晕：起身或低头/转头时突然晕"},
+        {"content": "关于我前面说的头晕：头昏沉眼前发黑；伴耳鸣或恶心"},
     )
     names2 = [name for name, _ in events2]
     assert "run_completed" in names2, f"第二轮未正常完成: {names2}"
@@ -444,4 +624,33 @@ async def test_api_two_round_clarify_meta_persistence(client, auth, keyword_retr
     assistant2 = [m for m in messages2 if m["role"] == "assistant"][-1]
     assert assistant2["id"] != assistant1["id"]
     assert not assistant2["meta"].get("clarify_card")
-    assert "先确认几个细节" not in assistant2["content"]
+    assert "先确认 2 个关键问题" not in assistant2["content"]
+    assert "**建议及时就医**" in assistant2["content"] and "全科/普通内科" in assistant2["content"]
+    assert "**就诊前注意**" in assistant2["content"] and "120" in assistant2["content"]
+    assert "？" not in assistant2["content"] and "?" not in assistant2["content"]
+
+    # 路径二：另一会话中用户第 2 轮直接自由文本补充，离线收口建议及时就医且不再弹卡、不再追问
+    conv_free = await new_conversation(client, auth)
+    events_f1 = await collect_events(
+        client,
+        "POST",
+        f"/api/v1/conversations/{conv_free}/messages/stream",
+        auth,
+        {"content": "你好，我最近有点头晕，为什么？"},
+    )
+    assert "run_completed" in [name for name, _ in events_f1]
+    events_f2 = await collect_events(
+        client,
+        "POST",
+        f"/api/v1/conversations/{conv_free}/messages/stream",
+        auth,
+        {"content": "我补充一下头晕的情况，好像每隔一会儿就犯一次"},
+    )
+    assert "run_completed" in [name for name, _ in events_f2]
+    messages_f = (await client.get(f"/api/v1/conversations/{conv_free}/messages", headers=auth)).json()["data"]
+    assistant_f1 = [m for m in messages_f if m["role"] == "assistant"][-2]
+    assert assistant_f1["meta"].get("clarify_card"), "第二条会话首轮也应下发澄清卡"
+    assistant_f2 = [m for m in messages_f if m["role"] == "assistant"][-1]
+    assert not assistant_f2["meta"].get("clarify_card")
+    assert "**建议及时就医**" in assistant_f2["content"]
+    assert "？" not in assistant_f2["content"] and "?" not in assistant_f2["content"]
