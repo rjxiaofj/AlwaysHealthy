@@ -99,84 +99,9 @@ def _isolated_l2_and_local(monkeypatch):
     monkeypatch.setattr(settings, "intent_l2_cache_threshold", 0.88)
     monkeypatch.setattr(settings, "intent_l2_cache_ttl_seconds", 1800)
     monkeypatch.setattr(settings, "intent_l2_fast_consult_enabled", True)
-    monkeypatch.setattr(settings, "intent_debounce_window_ms", 0)
 
 
 # ---------- T-PRE 前置语义补全 ----------
-
-
-def test_t_pre_01_debouncer_metric_fragment_and_allergy_plan_merge():
-    deb = preprocessor.MessageDebouncer(window_ms=0)
-    deb.push("u1", "c1", "血压")
-    deb.push("u1", "c1", "150/95")
-    merged_metric = deb.flush("u1", "c1")
-    assert merged_metric == "血压 150/95"
-
-    deb.push("u1", "c1", "我对花生过敏")
-    deb.push("u1", "c1", "帮我做个7天计划")
-    merged_plan = deb.flush("u1", "c1")
-    assert merged_plan == "我对花生过敏，帮我做个7天计划"
-    assert "花生" in merged_plan or supervisor.data_collector.extract_allergens(merged_plan)["add"]
-    l1 = supervisor.detect_l1(merged_plan)
-    assert l1.multi_intent or "plan_create" in (l1.strong_hits + l1.weak_hits)
-
-
-def test_t_pre_02_debouncer_dedup_clean_and_window_expiry(monkeypatch):
-    deb = preprocessor.MessageDebouncer(window_ms=0)
-    deb.push("u1", "c1", "血压")
-    deb.push("u1", "c1", "血压")
-    deb.push("u1", "c1", "150/95\u200b")
-    deb.push("u1", "c1", "   ")
-    assert deb.flush("u1", "c1") == "血压 150/95"
-    assert deb.flush("u1", "c1") == ""
-
-    clock = [1000.0]
-    monkeypatch.setattr(preprocessor, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-    timed = preprocessor.MessageDebouncer(window_ms=200)
-    timed.push("u1", "c1", "过期碎片")
-    clock[0] += 0.25
-    timed.push("u1", "c1", "有效碎片")
-    assert timed.flush("u1", "c1") == "有效碎片"
-    timed.push("u1", "c1", "再次过期")
-    clock[0] += 0.5
-    assert timed.flush("u1", "c1") == ""
-
-
-def test_t_pre_03_debouncer_strict_user_and_conversation_isolation():
-    deb = preprocessor.MessageDebouncer(window_ms=0)
-    deb.push("user_a", "conv_1", "第一段")
-    deb.push("user_b", "conv_1", "乙用户的话")
-    deb.push("user_a", "conv_2", "甲另一会话")
-
-    assert deb.flush("user_b", "conv_1") == "乙用户的话"
-    assert deb.flush("user_a", "conv_2") == "甲另一会话"
-    assert deb.flush("user_a", "conv_1") == "第一段"
-    assert deb.flush("user_b", "conv_1") == ""
-    # submit 在 0ms 窗口下也不能串到别的 user/conversation 缓冲区
-    deb.push("user_a", "conv_1", "残留")
-    assert deb.submit("user_b", "conv_1", "新消息") == "新消息"
-    assert deb.flush("user_a", "conv_1") == "残留"
-
-
-def test_t_pre_04_merge_pending_user_messages_stops_at_assistant_boundary():
-    history = [
-        HumanMessage(content="早先问题"),
-        AIMessage(content="早先回复"),
-        {"role": "user", "content": "血压"},
-        HumanMessage(content="150/95"),
-    ]
-    rest, merged = preprocessor.merge_pending_user_messages(history, "这个要紧吗")
-    assert len(rest) == 2
-    assert rest[0].content == "早先问题"
-    assert rest[1].content == "早先回复"
-    assert "血压" in merged and "150/95" in merged and "这个要紧吗" in merged
-    # 原 history 列表不被原地修改
-    assert len(history) == 4
-
-    boundary_hist = [HumanMessage(content="未回复1"), HumanMessage(content="未回复2")]
-    rest2, merged2 = preprocessor.merge_pending_user_messages(boundary_hist, "补充")
-    assert rest2 == []
-    assert "未回复1" in merged2 and "未回复2" in merged2 and "补充" in merged2
 
 
 def test_t_pre_05_conditional_query_rewrite_followups_and_guardrails():
@@ -198,6 +123,42 @@ def test_t_pre_05_conditional_query_rewrite_followups_and_guardrails():
     ]:
         out, changed, _ = preprocessor.conditional_query_rewrite(guard_q, last_entities=["高血压"], **kwargs)
         assert out == guard_q and changed is False, (guard_q, kwargs, out)
+
+
+def test_t_pre_clean_text_and_entities_kept():
+    assert preprocessor.clean_text("  血压\u200b  150/95！！ ") == "血压 150/95!"
+    assert preprocessor.extract_health_entities("血压 150/95 合并糖尿病") == ["血压", "糖尿病"]
+
+
+async def test_t_pre_supervisor_node_no_merge_after_manual_stop(monkeypatch):
+    """上一轮手动中断留下未回复 HumanMessage 时，新一轮绝不把旧消息拼进意图或 sub_query。"""
+    old_text = "帮我制定一份14天控糖计划"
+    new_text = "高血压平时怎么吃"
+    state = {
+        "messages": [
+            AIMessage(content="上一轮回复"),
+            HumanMessage(content=old_text),
+            HumanMessage(content=new_text),
+        ],
+        "user_id": "",
+        "last_entities": [],
+    }
+    seen_texts: list[str] = []
+    orig_classify = supervisor.classify_intent
+
+    async def spy_classify(text: str, **kwargs):
+        seen_texts.append(text)
+        return await orig_classify(text, **kwargs)
+
+    monkeypatch.setattr(supervisor, "classify_intent", spy_classify)
+    out = await supervisor_node(state, SimpleNamespace(llm=None, session_factory=None))
+
+    assert seen_texts == [new_text]
+    assert out["rewritten_query"] == ""
+    sub_queries = [str(item.get("sub_query") or "") for item in out["execution_plan"]]
+    assert sub_queries and all(new_text in sq for sq in sub_queries)
+    assert all(old_text not in sq and "控糖计划" not in sq for sq in sub_queries)
+    assert "plan" not in out["user_intent"]
 
 
 # ---------- T-L1 三条红线与状态优先 ----------

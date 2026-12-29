@@ -9,6 +9,7 @@ const props = defineProps<{
   active: boolean
   expanded: boolean
   failed?: boolean
+  stopped?: boolean
   errorMessage?: string
   title?: string
   hint?: string
@@ -28,6 +29,9 @@ const headerTitle = computed(() => {
       return `${currentRunning.value.agent} · ${currentRunning.value.action}`
     }
     return props.title || '智能体协作处理中'
+  }
+  if (props.stopped) {
+    return '已手动停止'
   }
   if (props.failed) {
     return props.errorMessage ? `智能体执行中断 · ${props.errorMessage}` : '智能体执行失败，请稍后重试'
@@ -49,8 +53,8 @@ const headerSub = computed(() => {
 <template>
   <div
     class="agent-trace"
-    :class="{ 'is-active': active, 'is-collapsed': !expanded, 'is-failed': !active && failed }"
-    :role="active ? 'status' : failed ? 'alert' : undefined"
+    :class="{ 'is-active': active, 'is-collapsed': !expanded, 'is-failed': !active && failed && !stopped }"
+    :role="active ? 'status' : failed && !stopped ? 'alert' : undefined"
     :aria-live="active ? 'polite' : undefined"
     :aria-label="active ? headerTitle : undefined"
     data-testid="agent-trace-panel"
@@ -63,7 +67,7 @@ const headerSub = computed(() => {
       @click="emit('toggle')"
     >
       <span v-if="active" class="trace-spinner" aria-hidden="true" data-testid="agent-trace-spinner" />
-      <span v-else-if="failed" class="trace-fail-badge" aria-hidden="true" data-testid="agent-trace-fail-badge">!</span>
+      <span v-else-if="failed && !stopped" class="trace-fail-badge" aria-hidden="true" data-testid="agent-trace-fail-badge">!</span>
       <span v-else class="trace-done-badge" aria-hidden="true">
         <AppIcon name="check" :size="11" />
       </span>

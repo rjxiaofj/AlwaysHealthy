@@ -241,7 +241,7 @@ class GraphService:
         image_note = await _describe_images(image_paths or [])
         image_metric_count = len(data_collector.extract(image_note)) if image_note else 0
         raw_input = (content or "").strip()
-        user_text = preprocessor.get_debouncer().submit(user_id, conversation_id, raw_input) if raw_input else ""
+        user_text = preprocessor.clean_text(raw_input) if raw_input else ""
         effective_content = user_text or (image_note if image_note else "")
         isolated_thread = ""
         superseded = 0

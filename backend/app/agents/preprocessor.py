@@ -1,14 +1,12 @@
-"""前置语义补全：会话级防抖合并、健康领域实体提取与确定性条件 Query 改写。
+"""前置语义补全：文本清洗、健康领域实体提取与确定性条件 Query 改写。
 
-在进入 L1/L2/L3 漏斗前以 0ms 确定性规则消除聊天碎片化与多轮指代省略，
+在进入 L1/L2/L3 漏斗前以 0ms 确定性规则清理文本并处理多轮指代省略，
 对已含明确主体或处于槽位/确认流转中的句子保持原样，防止语义漂移。
 """
 
 from __future__ import annotations
 
 import re
-import threading
-import time
 import unicodedata
 from typing import Any, Iterable
 
@@ -18,10 +16,6 @@ _MULTI_PUNCT = re.compile(r"([，,。．.！!？?；;：:、])\1+")
 _WHITESPACE = re.compile(r"[ \t\r\f\v]+")
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _INVISIBLE_CHARS = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff\u00ad]")
-_METRIC_TAIL = re.compile(
-    r"(?:血压|收缩压|舒张压|高压|低压|空腹血糖|餐后血糖|随机血糖|血糖|糖化血红蛋白|身高|体重|腰围|心率|静息心率|血氧|睡眠|年龄)$"
-)
-_NUMBER_HEAD = re.compile(r"^(?:\d|[一二两三四五六七八九十])")
 
 
 def clean_text(text: str) -> str:
@@ -36,107 +30,6 @@ def clean_text(text: str) -> str:
     return value.strip()
 
 
-def coalesce_messages(parts: Iterable[str]) -> str:
-    """合并同一轮连续发送的碎片消息。
-
-    - 若相邻两段完全相同（网络重发），自动去重；
-    - 若前段以指标名结尾且后段以数字开头（如「血压」+「150/95」），用空格衔接保证数值抽取；
-    - 其余中文无标点断句用中文逗号衔接，保留多意图分句边界。
-    """
-    cleaned_parts: list[str] = []
-    for raw in parts:
-        piece = clean_text(raw)
-        if not piece:
-            continue
-        if cleaned_parts and cleaned_parts[-1] == piece:
-            continue
-        cleaned_parts.append(piece)
-    if not cleaned_parts:
-        return ""
-    merged = cleaned_parts[0]
-    for piece in cleaned_parts[1:]:
-        if merged[-1] in "，,。！？!?；;：:、\n":
-            merged = f"{merged}{piece}"
-        elif _METRIC_TAIL.search(merged) and _NUMBER_HEAD.search(piece):
-            merged = f"{merged} {piece}"
-        elif "\u4e00" <= merged[-1] <= "\u9fff" and (
-            "\u4e00" <= piece[0] <= "\u9fff" or _NUMBER_HEAD.search(piece)
-        ):
-            merged = f"{merged}，{piece}"
-        else:
-            merged = f"{merged} {piece}"
-    # 各分段入口已 clean_text，末尾不再二次 NFKC，避免刚拼接的中文逗号被归一成半角
-    return merged.strip()
-
-
-class MessageDebouncer:
-    """线程安全的按 user_id + conversation_id 双键隔离的会话防抖合并器。"""
-
-    def __init__(self, window_ms: int = 0) -> None:
-        self.window_ms = max(int(window_ms or 0), 0)
-        self._lock = threading.Lock()
-        self._pending: dict[str, list[tuple[float, str]]] = {}
-
-    @staticmethod
-    def _key(user_id: Any, conversation_id: Any) -> str:
-        return f"{user_id}:{conversation_id}"
-
-    def push(self, user_id: Any, conversation_id: Any, text: str) -> None:
-        now = time.monotonic()
-        key = self._key(user_id, conversation_id)
-        with self._lock:
-            self._pending.setdefault(key, []).append((now, text or ""))
-
-    def flush(self, user_id: Any, conversation_id: Any) -> str:
-        key = self._key(user_id, conversation_id)
-        with self._lock:
-            items = self._pending.pop(key, [])
-            window_ms = self.window_ms
-        if not items:
-            return ""
-        if window_ms > 0:
-            cutoff = time.monotonic() - (window_ms / 1000.0)
-            items = [(ts, txt) for ts, txt in items if ts >= cutoff]
-            if not items:
-                return ""
-        return coalesce_messages(txt for _, txt in items)
-
-    def submit(self, user_id: Any, conversation_id: Any, text: str) -> str:
-        """提交消息；window_ms <= 0 时在同锁内立即合并缓冲区碎片返回。"""
-        key = self._key(user_id, conversation_id)
-        now = time.monotonic()
-        with self._lock:
-            window_ms = self.window_ms
-            bucket = self._pending.setdefault(key, [])
-            bucket.append((now, text or ""))
-            if window_ms <= 0:
-                items = self._pending.pop(key, [])
-            else:
-                items = None
-        if window_ms <= 0:
-            return coalesce_messages(txt for _, txt in (items or []))
-        return ""
-
-    def clear(self, user_id: Any = None, conversation_id: Any = None) -> None:
-        with self._lock:
-            if user_id is None and conversation_id is None:
-                self._pending.clear()
-            else:
-                self._pending.pop(self._key(user_id, conversation_id), None)
-
-
-_SHARED_DEBOUNCER = MessageDebouncer(window_ms=0)
-_SHARED_LOCK = threading.Lock()
-
-
-def get_debouncer() -> MessageDebouncer:
-    from app.core.config import get_settings
-
-    with _SHARED_LOCK:
-        _SHARED_DEBOUNCER.window_ms = max(int(get_settings().intent_debounce_window_ms or 0), 0)
-        return _SHARED_DEBOUNCER
-
-
 def _msg_role_and_text(msg: Any) -> tuple[str, str]:
     if isinstance(msg, dict):
         role = str(msg.get("role") or msg.get("type") or "")
@@ -147,36 +40,6 @@ def _msg_role_and_text(msg: Any) -> tuple[str, str]:
     norm_role = "user" if role in ("human", "user") else "assistant"
     text = content if isinstance(content, str) else str(content)
     return norm_role, clean_text(text)
-
-
-def merge_pending_user_messages(
-    history_messages: list[Any] | None,
-    current_text: str,
-    *,
-    max_trailing: int = 3,
-) -> tuple[list[Any], str]:
-    """合并历史末尾尚未被助手回复的连续用户碎片消息与当前输入。"""
-    hist = list(history_messages or [])
-    current = clean_text(current_text)
-    if not hist:
-        return hist, current
-
-    trailing: list[str] = []
-    popped = 0
-    while hist and popped < max_trailing:
-        role, text = _msg_role_and_text(hist[-1])
-        if role != "user":
-            break
-        hist.pop()
-        popped += 1
-        if text:
-            trailing.append(text)
-    if not trailing:
-        return hist, current
-    trailing.reverse()
-    if current:
-        trailing.append(current)
-    return hist, coalesce_messages(trailing)
 
 
 # 健康领域核心实体与主题词表（别名 -> 规范实体名）

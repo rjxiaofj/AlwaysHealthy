@@ -120,6 +120,7 @@ interface ArchivedTrace {
   steps: AgentTraceStep[]
   expanded: boolean
   failed?: boolean
+  stopped?: boolean
   errorMessage?: string
 }
 const traceSteps = ref<AgentTraceStep[]>([])
@@ -133,6 +134,7 @@ const sourcesExpanded = ref<Record<string, boolean>>({})
 const confirmation = ref<ConfirmationPayload | null>(null)
 
 function resetTrace() {
+  manualStopping = false
   traceSteps.value = []
   traceExpanded.value = false
   traceFailed.value = false
@@ -186,15 +188,15 @@ function toggleUnanchoredTrace() {
   }
 }
 
-function archiveCompletedTrace(finished: AgentTraceStep[], failed: boolean, errorMessage: string) {
-  if (!finished.length && !failed) return
+function archiveCompletedTrace(finished: AgentTraceStep[], failed: boolean, errorMessage: string, stopped = false) {
+  if (!finished.length && !failed && !stopped) return
   const lastVisible = visibleMessages.value[visibleMessages.value.length - 1]
   // 只有当本轮确实落库了新的可见助手消息（位于末尾）时才挂在助手消息上方；
   // 否则（例如弹出确认卡或执行失败）挂在本轮用户消息下方，避免下一轮发新消息时被覆盖丢失
   if (!failed && lastVisible?.role === 'assistant' && !traceHistory.value[lastVisible.id]) {
     traceHistory.value = {
       ...traceHistory.value,
-      [lastVisible.id]: { steps: finished, expanded: false, failed: false, errorMessage: '' },
+      [lastVisible.id]: { steps: finished, expanded: false, failed: false, stopped, errorMessage: '' },
     }
     unanchoredTrace.value = null
     return
@@ -203,11 +205,11 @@ function archiveCompletedTrace(finished: AgentTraceStep[], failed: boolean, erro
   if (lastUser?.id) {
     traceAfterHistory.value = {
       ...traceAfterHistory.value,
-      [lastUser.id]: { steps: finished, expanded: false, failed, errorMessage },
+      [lastUser.id]: { steps: finished, expanded: false, failed, stopped, errorMessage },
     }
     unanchoredTrace.value = null
   } else {
-    unanchoredTrace.value = { steps: finished, expanded: false, failed, errorMessage }
+    unanchoredTrace.value = { steps: finished, expanded: false, failed, stopped, errorMessage }
   }
 }
 // 既往史确认卡的逐条选择。key 是候选 id，value 是三选之一；
@@ -243,6 +245,16 @@ const canSend = computed(() => (input.value.trim().length > 0 || imageFiles.valu
 // 一次只有一个流在跑。切页、重发都要把上一个掐掉，否则晚到的 token 会拼进新消息里
 let controller: AbortController | null = null
 let destroyed = false
+// 区分用户主动点「停止」与切页/新流顶替的被动 abort；runSeq 防止已停旧流的迟到收尾覆盖新流状态
+let manualStopping = false
+let runSeq = 0
+
+function stopGeneration() {
+  if (!sending.value) return
+  manualStopping = true
+  controller?.abort()
+  sending.value = false
+}
 
 function startStream(): AbortSignal {
   controller?.abort()
@@ -548,6 +560,8 @@ function clearImages() {
 
 async function send() {
   if (!canSend.value) return
+  const seq = ++runSeq
+  manualStopping = false
   if (!activeId.value) await newConversation()
   const content = input.value.trim()
   const files = imageFiles.value.slice()
@@ -589,8 +603,8 @@ async function send() {
       await streamMessage(activeId.value, content, handleEvent, startStream())
     }
   } catch (error) {
-    // 主动取消（离开页面、又发了一条）不弹提示，那是用户自己的动作
-    if (!isAbortError(error)) {
+    // 主动取消（点停止、离开页面）不弹提示也不回填原话，那是用户自己的动作
+    if (!isAbortError(error) && !manualStopping) {
       const errMsg = error instanceof Error ? error.message : '发送失败'
       traceFailed.value = true
       traceErrorMessage.value = errMsg
@@ -599,15 +613,19 @@ async function send() {
       toast.error(errMsg)
     }
   } finally {
+    if (seq !== runSeq) return
+    const stoppedByUser = manualStopping
+    manualStopping = false
     sending.value = false
     progress.value = ''
+    const partialText = streamingText.value
     streamingText.value = ''
     const finished = finalizeTrace(traceSteps.value)
-    const failed = traceFailed.value
-    const errMsg = traceErrorMessage.value
+    const failed = stoppedByUser ? false : traceFailed.value
+    const errMsg = stoppedByUser ? '' : traceErrorMessage.value
     // 先把已折叠的静态轨迹落到过渡位，避免 refreshMessages() 期间面板先消失再重现造成闪烁
-    if (finished.length || failed) {
-      unanchoredTrace.value = { steps: finished, expanded: false, failed, errorMessage: errMsg }
+    if (finished.length || failed || stoppedByUser) {
+      unanchoredTrace.value = { steps: finished, expanded: false, failed, stopped: stoppedByUser, errorMessage: errMsg }
     }
     traceSteps.value = []
     traceExpanded.value = false
@@ -617,7 +635,21 @@ async function send() {
     loadingMode.value = 'chat'
     if (!destroyed) {
       await refreshMessages()
-      archiveCompletedTrace(finished, failed, errMsg)
+      if (stoppedByUser && partialText) {
+        // 手动停止时后端不会落库半截回复，本地补一条可见助手消息避免已生成内容白白消失
+        const lastVisible = visibleMessages.value[visibleMessages.value.length - 1]
+        if (!(lastVisible?.role === 'assistant' && lastVisible.content.includes(partialText))) {
+          messages.value.push({
+            id: `local-stopped-${Date.now()}`,
+            role: 'assistant',
+            content: partialText,
+            message_type: 'text',
+            meta: {},
+            created_at: new Date().toISOString(),
+          })
+        }
+      }
+      archiveCompletedTrace(finished, failed, errMsg, stoppedByUser)
     }
   }
 }
@@ -644,6 +676,8 @@ async function resume(decision: 'approve' | 'modify' | 'reject') {
     return
   }
 
+  const seq = ++runSeq
+  manualStopping = false
   sending.value = true
   if (decision === 'modify' && (target.approval_type === 'plan' || target.approval_type === 'plan_draft')) {
     progress.value = '正在按你的要求修改计划'
@@ -707,22 +741,26 @@ async function resume(decision: 'approve' | 'modify' | 'reject') {
       resetPlanDetail()
     }
   } catch (error) {
-    if (!isAbortError(error)) {
+    if (!isAbortError(error) && !manualStopping) {
       const errMsg = error instanceof Error ? error.message : '确认失败'
       traceFailed.value = true
       traceErrorMessage.value = errMsg
       toast.error(errMsg)
     }
   } finally {
+    if (seq !== runSeq) return
+    const stoppedByUser = manualStopping
+    manualStopping = false
     sending.value = false
     progress.value = ''
+    const partialText = streamingText.value
     streamingText.value = ''
     const finished = finalizeTrace(traceSteps.value)
-    const failed = traceFailed.value
-    const errMsg = traceErrorMessage.value
+    const failed = stoppedByUser ? false : traceFailed.value
+    const errMsg = stoppedByUser ? '' : traceErrorMessage.value
     // 先把已折叠的静态轨迹落到过渡位，避免 refreshMessages() 期间面板先消失再重现造成闪烁
-    if (finished.length || failed) {
-      unanchoredTrace.value = { steps: finished, expanded: false, failed, errorMessage: errMsg }
+    if (finished.length || failed || stoppedByUser) {
+      unanchoredTrace.value = { steps: finished, expanded: false, failed, stopped: stoppedByUser, errorMessage: errMsg }
     }
     traceSteps.value = []
     traceExpanded.value = false
@@ -732,7 +770,20 @@ async function resume(decision: 'approve' | 'modify' | 'reject') {
     loadingMode.value = 'chat'
     if (!destroyed) {
       await refreshMessages()
-      archiveCompletedTrace(finished, failed, errMsg)
+      if (stoppedByUser && partialText) {
+        const lastVisible = visibleMessages.value[visibleMessages.value.length - 1]
+        if (!(lastVisible?.role === 'assistant' && lastVisible.content.includes(partialText))) {
+          messages.value.push({
+            id: `local-stopped-${Date.now()}`,
+            role: 'assistant',
+            content: partialText,
+            message_type: 'text',
+            meta: {},
+            created_at: new Date().toISOString(),
+          })
+        }
+      }
+      archiveCompletedTrace(finished, failed, errMsg, stoppedByUser)
     }
   }
 }
@@ -950,6 +1001,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   // 离开页面时把还开着的流掐掉，不然它会在后台读完再往已卸载的组件里塞数据
   destroyed = true
+  manualStopping = false
   controller?.abort()
   // 轮播定时器也要清：不停的话会一直对着已卸载的组件改状态
   stopHintRotation()
@@ -1053,6 +1105,7 @@ onBeforeUnmount(() => {
                 :steps="traceHistory[item.id].steps"
                 :active="false"
                 :expanded="traceHistory[item.id].expanded"
+                :stopped="traceHistory[item.id].stopped"
                 @toggle="toggleHistoryTrace(item.id)"
               />
             </div>
@@ -1195,6 +1248,7 @@ onBeforeUnmount(() => {
                 :active="false"
                 :expanded="traceAfterHistory[item.id].expanded"
                 :failed="traceAfterHistory[item.id].failed"
+                :stopped="traceAfterHistory[item.id].stopped"
                 :error-message="traceAfterHistory[item.id].errorMessage"
                 @toggle="toggleAfterHistoryTrace(item.id)"
               />
@@ -1494,6 +1548,7 @@ onBeforeUnmount(() => {
               :active="false"
               :expanded="unanchoredTrace.expanded"
               :failed="unanchoredTrace.failed"
+              :stopped="unanchoredTrace.stopped"
               :error-message="unanchoredTrace.errorMessage"
               @toggle="toggleUnanchoredTrace"
             />
@@ -1553,8 +1608,18 @@ onBeforeUnmount(() => {
             :disabled="sending"
             @keydown="onKeydown"
           />
-          <button class="btn btn-primary" data-testid="send-button" :disabled="!canSend" @click="send">
-            {{ sending ? '处理中' : '发送' }}
+          <button
+            v-if="sending"
+            class="btn btn-primary"
+            type="button"
+            data-testid="stop-button"
+            aria-label="停止生成"
+            @click="stopGeneration"
+          >
+            停止
+          </button>
+          <button v-else class="btn btn-primary" data-testid="send-button" :disabled="!canSend" @click="send">
+            发送
           </button>
         </div>
       </footer>

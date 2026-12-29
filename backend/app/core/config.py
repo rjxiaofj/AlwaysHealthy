@@ -75,8 +75,6 @@ class Settings(BaseSettings):
     intent_local_min_similarity: float = 0.58
     intent_local_threshold: float = 0.65
     intent_local_write_threshold: float = 0.78
-    # 前置防抖合并窗口（0ms 表示同锁即时合并缓冲碎片，不阻塞同步/SSE 请求）
-    intent_debounce_window_ms: int = 0
     # L2 公共静态科普语义缓存与单主题高置信混合检索快速拦截（仅限无个人档案耦合的通用问句）
     intent_l2_cache_enabled: bool = True
     intent_l2_cache_threshold: float = 0.88

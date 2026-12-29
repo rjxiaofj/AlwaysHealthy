@@ -255,11 +255,8 @@ async def safety_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
 
 async def supervisor_node(state: HealthState, deps: GraphDeps) -> dict[str, Any]:
     raw_messages = list(state.get("messages") or [])
-    prior_messages, merged_text = preprocessor.merge_pending_user_messages(
-        raw_messages[:-1],
-        _last_text(state),
-    )
-    text = merged_text or _last_text(state)
+    prior_messages = raw_messages[:-1]
+    text = preprocessor.clean_text(_last_text(state)) or _last_text(state)
     awaiting_val = state.get("awaiting") or ""
     cancelled_card = state.get("cancelled_approval_type") or ""
     cancelled_pid = state.get("cancelled_plan_id") or ""

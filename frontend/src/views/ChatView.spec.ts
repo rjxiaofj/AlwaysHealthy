@@ -1401,3 +1401,113 @@ describe('助手重点加粗安全渲染', () => {
     expect(wrapper.find('[data-testid="sources-list"]').exists()).toBe(false)
   })
 })
+
+describe('单轮锁输入与手动停止（方案 A）', () => {
+  it('发送中锁输入框与图片按钮，底部切换为可点击的停止按钮且不可重复发送', async () => {
+    const gate = deferred()
+    mocks.streamMessage.mockImplementation(async () => {
+      await gate.promise
+    })
+    const { wrapper } = await mountChat()
+
+    expect(wrapper.find('[data-testid="stop-button"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="send-button"]').exists()).toBe(true)
+    await sendMessage(wrapper, '我最近睡不好')
+
+    expect((wrapper.find('footer textarea').element as HTMLTextAreaElement).disabled).toBe(true)
+    expect((wrapper.find('button[aria-label="添加图片"]').element as HTMLButtonElement).disabled).toBe(true)
+    const stopBtn = wrapper.find('[data-testid="stop-button"]')
+    expect(stopBtn.exists()).toBe(true)
+    expect(stopBtn.attributes('type')).toBe('button')
+    expect(stopBtn.attributes('aria-label')).toBe('停止生成')
+    expect((stopBtn.element as HTMLButtonElement).disabled).toBe(false)
+    expect(stopBtn.text()).toBe('停止')
+    expect(wrapper.find('[data-testid="send-button"]').exists()).toBe(false)
+    expect(mocks.streamMessage).toHaveBeenCalledTimes(1)
+
+    gate.resolve()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="stop-button"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="send-button"]').exists()).toBe(true)
+  })
+
+  it('未流出正文时点击停止立即中止 signal，不回填原句不弹错误且轨迹显示已手动停止', async () => {
+    let captured: AbortSignal | undefined
+    mocks.streamMessage.mockImplementation(
+      (_id: string, _content: string, _onEvent: unknown, signal?: AbortSignal) => {
+        captured = signal
+        return new Promise<void>((_resolve, reject) => {
+          signal?.addEventListener('abort', () => reject(abortError()))
+        })
+      },
+    )
+    const { wrapper, pinia } = await mountChat()
+    await sendMessage(wrapper, '帮我分析高血压饮食注意事项')
+
+    await wrapper.find('[data-testid="stop-button"]').trigger('click')
+    expect(captured?.aborted).toBe(true)
+    expect(wrapper.text()).toContain('已手动停止')
+    await flushPromises()
+
+    expect(useToastStore(pinia).items).toHaveLength(0)
+    const textarea = wrapper.find('footer textarea')
+    expect((textarea.element as HTMLTextAreaElement).value).toBe('')
+    expect((textarea.element as HTMLTextAreaElement).disabled).toBe(false)
+    expect(wrapper.text()).toContain('已手动停止')
+    expect(wrapper.text()).not.toContain('智能体执行失败')
+    expect(wrapper.text()).not.toContain('智能体执行中断')
+    expect(wrapper.find('[data-testid="agent-trace-fail-badge"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="agent-trace-panel"]').classes()).not.toContain('is-failed')
+    expect(wrapper.find('[data-testid="stop-button"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="send-button"]').exists()).toBe(true)
+  })
+
+  it('已流出部分 token 后停止保留已生成内容并解锁输入，随后可正常发送下一条', async () => {
+    let captured: AbortSignal | undefined
+    mocks.streamMessage.mockImplementationOnce(
+      (_id: string, _content: string, onEvent: (event: string, data: Record<string, unknown>) => void, signal?: AbortSignal) => {
+        captured = signal
+        onEvent('node_progress', { node: 'safety', message: '正在进行安全检查' })
+        onEvent('token', { content: '已流出的前半段健康建议' })
+        return new Promise<void>((_resolve, reject) => {
+          signal?.addEventListener('abort', () => reject(abortError()))
+        })
+      },
+    )
+    mocks.messages.mockResolvedValue([
+      { id: 'u1', role: 'user', content: '高血压怎么调理', message_type: 'text', meta: {}, created_at: '' },
+    ])
+
+    const { wrapper, pinia } = await mountChat()
+    await sendMessage(wrapper, '高血压怎么调理')
+    expect(wrapper.text()).toContain('已流出的前半段健康建议')
+
+    await wrapper.find('[data-testid="stop-button"]').trigger('click')
+    expect(captured?.aborted).toBe(true)
+    await flushPromises()
+
+    expect(useToastStore(pinia).items).toHaveLength(0)
+    expect(wrapper.text()).toContain('已流出的前半段健康建议')
+    expect(wrapper.text()).toContain('已手动停止')
+    expect(wrapper.find('[data-testid="agent-trace-fail-badge"]').exists()).toBe(false)
+    const textarea = wrapper.find('footer textarea')
+    expect((textarea.element as HTMLTextAreaElement).value).toBe('')
+    expect((textarea.element as HTMLTextAreaElement).disabled).toBe(false)
+
+    mocks.streamMessage.mockImplementationOnce(
+      async (_id: string, _content: string, onEvent: (event: string, data: Record<string, unknown>) => void) => {
+        onEvent('token', { content: '新的完整回复' })
+      },
+    )
+    mocks.messages.mockResolvedValue([
+      { id: 'u1', role: 'user', content: '高血压怎么调理', message_type: 'text', meta: {}, created_at: '' },
+      { id: 'a1', role: 'assistant', content: '新的完整回复', message_type: 'text', meta: {}, created_at: '' },
+    ])
+    await sendMessage(wrapper, '那能吃什么水果')
+
+    expect(mocks.streamMessage).toHaveBeenCalledTimes(2)
+    expect(mocks.streamMessage.mock.calls[1][1]).toBe('那能吃什么水果')
+    expect(wrapper.text()).toContain('新的完整回复')
+    expect((wrapper.find('footer textarea').element as HTMLTextAreaElement).disabled).toBe(false)
+  })
+})

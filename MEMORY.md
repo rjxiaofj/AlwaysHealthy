@@ -1188,3 +1188,13 @@ CI 上一向是绿的、只要 25 秒，因为 `.env` 不入库、密钥为空�
 | HYB-R-01 | 指定 16 个核心回归文件 `pytest ... -q` | 全部通过 | 符合：305 passed / 0 failed / 2 skipped，退出码 0 | 无 |
 | HYB-E-01 | `pytest tests/contract/test_frontend_types.py tests/e2e/test_e2e.py -q` | 契约与全链路全部通过 | 符合：123 passed，退出码 0 | 无 |
 | HYB-FULL-01 | 后端全量 `pytest -q` | 全量通过 | 符合：1428 passed / 0 failed / 2 skipped（523.84s），退出码 0 | 无 |
+
+## 2026-12-29 去除防抖拼合与前端方案 A 手动停止分层验证
+
+| 编号 | 输入 | 期望 | 实际 | 失败位置 |
+|---|---|---|---|---|
+| STOP-BE-01 | `pytest tests/unit/test_hybrid_intent_architecture.py -v`（移除防抖测试、新增手动中断不拼合回归后） | 定向套件全部通过 | 符合：47 passed / 0 failed，退出码 0 | 无 |
+| STOP-BE-02 | 后端全量 `pytest -q` | 全量通过 | 符合：1426 passed / 0 failed / 2 skipped（432.15s），退出码 0 | 无 |
+| STOP-FE-01 | 前端 `npm test` | 全部单测含新增 3 条停止用例通过 | 符合：40 文件 456 passed（ChatView.spec.ts 55 passed），退出码 0 | 无 |
+| STOP-FE-02 | 前端 `npm run type-check` | vue-tsc 无类型错误 | 符合：0 错误，退出码 0 | 无 |
+| STOP-FE-03 | 前端 `npm run build` | vite 生产构建通过 | 符合：built in 7.93s，退出码 0 | 无 |
